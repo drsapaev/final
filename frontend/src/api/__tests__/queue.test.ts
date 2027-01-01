@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('../client', () => ({
   api: {
     get: vi.fn(),
+    getUri: vi.fn(),
     post: vi.fn(),
     put: vi.fn(),
   },
@@ -30,6 +31,7 @@ import { mapQueuePayloadDto } from '../mappers/queue';
 // members without fighting the real AxiosInstance type.
 const apiMock = api as unknown as {
   get: ReturnType<typeof vi.fn>;
+  getUri: ReturnType<typeof vi.fn>;
   post: ReturnType<typeof vi.fn>;
   put: ReturnType<typeof vi.fn>;
 };
@@ -89,6 +91,63 @@ describe('queue API', () => {
     });
     await expect(closeReceptionSlot({ ...args, dailyQueueId: 0, expectedOpenedAt })).rejects.toThrow();
     expect(apiMock.post).toHaveBeenCalledTimes(3);
+  });
+
+  it('uses a unique full-URL cache key only for fresh reception reads, even at a frozen clock', async () => {
+    const args = { specialistId: 7, targetDate: '2026-12-24' };
+    const payload = { clinic_date: args.targetDate, queues: [] };
+    apiMock.get.mockResolvedValue({ data: payload });
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-24T17:59:59Z'));
+    try {
+      await expect(fetchReceptionState(args)).resolves.toEqual(payload);
+      await expect(fetchReceptionState({ ...args, freshRead: true })).resolves.toEqual(payload);
+      await expect(fetchReceptionState({ ...args, freshRead: true })).resolves.toEqual(payload);
+      expect(apiMock.get.mock.calls[0]).toEqual([
+        '/registrar/reception', { params: { day: args.targetDate, specialist_id: 7 } },
+      ]);
+      const keys = apiMock.get.mock.calls.slice(1).map(([path, config]) => {
+        expect(path).toBe('/registrar/reception');
+        expect(config).toEqual({ params: { day: args.targetDate, specialist_id: 7,
+          _reception_fresh: expect.stringMatching(/^[0-9a-f]{32}$/) } });
+        return config.params._reception_fresh;
+      });
+      expect(new Set(keys).size).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('adds no-store only for a proven same-origin fresh Axios URL, never a cross-origin or unknown target', async () => {
+    const args = { specialistId: 7, targetDate: '2026-12-24' };
+    const payload = { clinic_date: args.targetDate, queues: [] };
+    apiMock.get.mockResolvedValue({ data: payload });
+    apiMock.getUri.mockReset();
+    const expectation = { day: args.targetDate, specialist_id: 7,
+      _reception_fresh: expect.stringMatching(/^[0-9a-f]{32}$/) };
+    const localApi = location.origin + '/api/v1/registrar/reception';
+    apiMock.getUri.mockReturnValueOnce(localApi);
+    await fetchReceptionState(args);
+    expect(apiMock.getUri).not.toHaveBeenCalled();
+    expect(apiMock.get).toHaveBeenLastCalledWith('/registrar/reception', {
+      params: { day: args.targetDate, specialist_id: 7 },
+    });
+
+    await fetchReceptionState({ ...args, freshRead: true });
+    expect(apiMock.getUri).toHaveBeenLastCalledWith({
+      url: '/registrar/reception', params: expectation,
+    });
+    expect(apiMock.get).toHaveBeenLastCalledWith('/registrar/reception', {
+      params: expectation, headers: { 'Cache-Control': 'no-store' },
+    });
+    for (const uri of ['https://other.invalid/api/v1/registrar/reception', '/api/v1/registrar/reception', undefined]) {
+      apiMock.getUri.mockReturnValueOnce(uri);
+      await fetchReceptionState({ ...args, freshRead: true });
+      expect(apiMock.get).toHaveBeenLastCalledWith('/registrar/reception', { params: expectation });
+    }
+    apiMock.getUri.mockImplementationOnce(() => { throw new Error('URL resolution unavailable'); });
+    await fetchReceptionState({ ...args, freshRead: true });
+    expect(apiMock.get).toHaveBeenLastCalledWith('/registrar/reception', { params: expectation });
   });
 
   it('validates optional call capability and forwards the exact expected queue', async () => {

@@ -18,6 +18,7 @@ import {
   Input } from '../ui/macos';
 import { getLocalDateString } from '../../utils/dateUtils';
 import { useQueueManager } from '../../hooks/useQueueManager';
+import { fetchReceptionState } from '../../api/queue';
 import type { QrData, QueueActionResponse, ReceptionQueue } from '../../types/domain/queue';
 import { queueService } from '../../services/queue';
 // UX Audit Stage 3 (Queue issue 7.1):
@@ -486,10 +487,30 @@ const ModernQueueManager = ({
     );
 
     const epoch = ++doctorQrEpoch.current;
+    const snapshotEpoch = loadEpoch.current;
     doctorQrPendingRef.current = epoch;
     setDoctorQrPending({ scope, epoch });
     setDoctorQrPresentation(null);
     try {
+      if (isRegistrarMode && clinicQrUsesServerDay) {
+        // A previously confirmed clinic day can expire before the next
+        // polling tick (or while polling is disabled). Ask the existing
+        // authoritative reception read immediately before implicit issuance.
+        // Keep the explicit date parameter: omission has different cutoff
+        // semantics on the server and is not equivalent to clinic today.
+        const fresh = await fetchReceptionState({
+          specialistId: effectiveDoctor, targetDate: effectiveDate, freshRead: true,
+        });
+        if (doctorQrEpoch.current !== epoch || selectionKeyRef.current !== selectionKey
+          || loadEpoch.current !== snapshotEpoch || !navigator.onLine) return;
+        if (fresh.clinic_date !== effectiveDate) {
+          // Never issue for a different day under an old click. Refresh the
+          // selection via its normal owner and require a fresh user action.
+          toast.info(t('misc.mqm_reception_changed'));
+          await loadQueue();
+          return;
+        }
+      }
       const data = await generateDoctorQRCode({
         specialistId: effectiveDoctor,
         targetDate: effectiveDate,

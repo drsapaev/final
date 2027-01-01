@@ -184,6 +184,125 @@ describe('implicit registrar Doctor QR date requires a current server confirmati
     await recoverAndVerify(7);
   });
 
+  it('never issues the previously confirmed implicit clinic day after midnight before the next poll', async () => {
+    // Clinic UTC+06, browser bootstrap UTC+05. At 23:59:59 clinic time,
+    // a real reception response proves the selected doctor and current day.
+    vi.setSystemTime(new Date('2026-12-24T17:59:59Z'));
+    reportedClinicDay = fallbackDay;
+    render(<Harness search="doctor=7" />);
+    await screen.findByText('SYNTHETIC-TICKET-7');
+    await waitFor(() => expect(dateInput()).toHaveValue(fallbackDay));
+    await waitFor(() => expect(qrButton()).toBeEnabled());
+    expect(mock.get).toHaveBeenCalledWith('/registrar/reception', {
+      params: { day: fallbackDay, specialist_id: '7' },
+    });
+
+    // Positive control on the still-current clinic day; only the existing
+    // rejecting mock receives it, never a real token-generation endpoint.
+    await clickQr();
+    expect(mock.post).toHaveBeenCalledTimes(1);
+    expect(mock.post).toHaveBeenCalledWith('/queue/admin/qr-tokens/generate', {
+      specialist_id: 7, department: 'cardiology', target_date: fallbackDay, expires_hours: 24,
+    });
+    const previousFresh = mock.get.mock.calls.find(([url, options]) =>
+      url === '/registrar/reception' && options?.params?._reception_fresh)?.[1]?.params?._reception_fresh;
+    expect(previousFresh).toMatch(/^[0-9a-f]{32}$/);
+    mock.post.mockClear();
+    await waitFor(() => expect(qrButton()).toBeEnabled());
+
+    const readsBeforeMidnight = mock.get.mock.calls.length;
+    vi.setSystemTime(new Date('2026-12-24T18:00:01Z'));
+    reportedClinicDay = clinicDay;
+    // Date is faked but the 60s refresh timer has not fired: deliberately
+    // prove the previously confirmed reception is still the last response.
+    expect(getLocalDateString()).toBe(fallbackDay);
+    expect(mock.get.mock.calls.length).toBe(readsBeforeMidnight);
+    expect(dateInput()).toHaveValue(fallbackDay);
+    await clickQr();
+    const afterMidnightFresh = mock.get.mock.calls.slice(readsBeforeMidnight).find(([url, options]) =>
+      url === '/registrar/reception' && options?.params?._reception_fresh)?.[1]?.params?._reception_fresh;
+    expect(afterMidnightFresh).toMatch(/^[0-9a-f]{32}$/);
+    expect(afterMidnightFresh).not.toBe(previousFresh);
+    // A fresh verification and a QR for the new day would be permissible;
+    // stale date issuance before it is categorically not.
+    expect.soft(mock.post).not.toHaveBeenCalledWith('/queue/admin/qr-tokens/generate', {
+      specialist_id: 7, department: 'cardiology', target_date: fallbackDay, expires_hours: 24,
+    });
+
+    // Recovery positive control, even on a red candidate. Manual refresh
+    // supplies the new server day and the real current selection.
+    mock.post.mockClear();
+    await recoverAndVerify(7);
+  });
+
+  it('fails closed when the click-time reception verification is unavailable, then permits a fresh click', async () => {
+    render(<Harness search="doctor=7" />);
+    await screen.findByText('SYNTHETIC-TICKET-7');
+    await waitFor(() => expect(dateInput()).toHaveValue(clinicDay));
+    await waitFor(() => expect(qrButton()).toBeEnabled());
+    const fallback = mock.get.getMockImplementation()!;
+    let clickReadAttempts = 0;
+    mock.get.mockImplementation(async (url, options) => {
+      if (url === '/registrar/reception') {
+        clickReadAttempts++;
+        throw new Error('SYNTHETIC click-time reception read failed');
+      }
+      return fallback(url, options);
+    });
+    await clickQr();
+    expect(clickReadAttempts).toBe(1);
+    expect(mock.post).not.toHaveBeenCalled();
+    mock.get.mockImplementation(fallback);
+    await waitFor(() => expect(qrButton()).toBeEnabled());
+    await clickQr();
+    expect(mock.post).toHaveBeenCalledTimes(1);
+    expect(mock.post).toHaveBeenCalledWith('/queue/admin/qr-tokens/generate', {
+      specialist_id: 7, department: 'cardiology', target_date: clinicDay, expires_hours: 24,
+    });
+  });
+
+  it('does not issue A after its click-time read resolves on the independently selected B view', async () => {
+    render(<Harness search="doctor=7" />);
+    await screen.findByText('SYNTHETIC-TICKET-7');
+    await waitFor(() => expect(dateInput()).toHaveValue(clinicDay));
+    await waitFor(() => expect(qrButton()).toBeEnabled());
+    const fallback = mock.get.getMockImplementation()!;
+    let resolveA!: (value: { data: { clinic_date: string; queues: unknown[] } }) => void;
+    const delayedA = new Promise<{ data: { clinic_date: string; queues: unknown[] } }>(
+      resolve => { resolveA = resolve; },
+    );
+    let aReadAttempts = 0;
+    mock.get.mockImplementation(async (url, options) => {
+      if (url === '/registrar/reception' && options?.params?.specialist_id === '7') {
+        aReadAttempts++;
+        return delayedA;
+      }
+      return fallback(url, options);
+    });
+    await clickQr();
+    expect(aReadAttempts).toBe(1);
+    expect(mock.post).not.toHaveBeenCalled();
+    expect(qrButton()).toBeDisabled();
+    // A second action during the outstanding admission read cannot duplicate it.
+    await clickQr();
+    expect(aReadAttempts).toBe(1);
+    fireEvent.click(screen.getByRole('button', { name: 'misc.mqm_select_doctor' }));
+    await act(async () => {
+      fireEvent.click(screen.getByRole('option', { name: /SYNTHETIC-DOCTOR-B/ }));
+    });
+    await screen.findByText('SYNTHETIC-TICKET-8');
+    await waitFor(() => expect(qrButton()).toBeEnabled());
+    await act(async () => resolveA({ data: { clinic_date: clinicDay, queues: [{
+      id: queueId(clinicDay, 7), tag: 'A1', cabinet: '11', opened_at: null, active: true, can_call_next: true,
+    }] } }));
+    expect(mock.post).not.toHaveBeenCalled();
+    await clickQr();
+    expect(mock.post).toHaveBeenCalledTimes(1);
+    expect(mock.post).toHaveBeenCalledWith('/queue/admin/qr-tokens/generate', {
+      specialist_id: 8, department: 'cardiology', target_date: clinicDay, expires_hours: 24,
+    });
+  });
+
   it('preserves the existing explicit URL-date QR path when the reception read fails', async () => {
     failedDoctor = 7;
     render(<Harness search={'doctor=7&date=' + explicitDay} />);
