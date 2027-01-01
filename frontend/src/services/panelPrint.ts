@@ -21,7 +21,7 @@ import {
   getLocale,
   parseRegistrarTimestamp,
 } from '../utils/dateUtils';
-import { finalizePrintableWindow, openPrintableWindow, type PrintableWindowResult } from '../utils/printWindow';
+import { finalizePrintableWindow, finalizeTrackedPrintableWindow, openPrintableWindow, type PrintableWindowResult } from '../utils/printWindow';
 import { normalizeIssuedQueueTicket } from '../pages/registrar/registrarHelpers';
 
 function normalizePrintableDateString(value: unknown): string | null {
@@ -1042,7 +1042,84 @@ function renderPrintableErrorWindow(printWindow: Window, error: unknown, row: Re
   }
 }
 
-export async function printPanelTicketInBrowserAsync(row: Record<string, unknown>, overrides: Record<string, unknown> = {}): Promise<any> {
+// Opt-in for callers that must not infer invocation from deferred preparation.
+export interface PanelTicketInvocationOptions {
+  waitForInvocation?: boolean;
+  signal?: AbortSignal;
+}
+
+interface PanelTicketInvocationResult {
+  opened: boolean;
+  success: boolean;
+  cancelled?: boolean;
+  error?: unknown;
+}
+
+// Same owned preparation/terminal hand-off as the tracked single-ticket
+// path: one lifecycle for single and batch, no second finalizer.
+function waitForPanelTicketInvocation(
+  printWindow: Window,
+  prepare: () => Promise<string>,
+  signal?: AbortSignal,
+): Promise<PanelTicketInvocationResult> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const settle = (result: PanelTicketInvocationResult) => {
+      if (settled) return;
+      settled = true;
+      signal?.removeEventListener('abort', cancelPreparation);
+      resolve(result);
+    };
+    const closeOwnedWindow = () => {
+      if (!printWindow.closed) {
+        try { printWindow.close(); } catch { /* best effort */ }
+      }
+    };
+    const cancelPreparation = () => {
+      if (settled) return;
+      closeOwnedWindow();
+      settle({ opened: true, success: false, cancelled: true });
+    };
+
+    signal?.addEventListener('abort', cancelPreparation, { once: true });
+    if (signal?.aborted || printWindow.closed) {
+      cancelPreparation();
+      return;
+    }
+
+    void prepare().then((html) => {
+      if (settled) return;
+      if (signal?.aborted || printWindow.closed) {
+        cancelPreparation();
+        return;
+      }
+      signal?.removeEventListener('abort', cancelPreparation);
+      finalizeTrackedPrintableWindow(printWindow, html, logger, {
+        signal,
+        onSettled: (outcome) => {
+          if (outcome.status === 'invoked') settle({ opened: true, success: true });
+          else if (outcome.status === 'cancelled') settle({ opened: true, success: false, cancelled: true });
+          else settle({ opened: true, success: false, error: outcome.error });
+        },
+      });
+    }).catch((error: unknown) => {
+      if (settled) return;
+      if (signal?.aborted || printWindow.closed) {
+        cancelPreparation();
+        return;
+      }
+      closeOwnedWindow();
+      settle({ opened: true, success: false, error });
+    });
+  });
+}
+
+export async function printPanelTicketInBrowserAsync(
+  row: Record<string, unknown>,
+  overrides: Record<string, unknown> = {},
+  options?: PanelTicketInvocationOptions,
+): Promise<any> {
+  if (options?.signal?.aborted) return { opened: false, success: false, cancelled: true };
   const printWindow = window.open('', '_blank', 'width=420,height=720');
 
   if (!printWindow) {
@@ -1050,6 +1127,9 @@ export async function printPanelTicketInBrowserAsync(row: Record<string, unknown
   }
 
   try {
+    if (options?.waitForInvocation || options?.signal) {
+      return await waitForPanelTicketInvocation(printWindow, () => buildPanelTicketPrintableHtml(row, overrides), options.signal);
+    }
     const fin = await buildAndFinalizePanelTicketWindow(printWindow, row, overrides);
     return { opened: true, success: fin.success };
   } catch (error) {
@@ -1093,12 +1173,16 @@ export function openPanelTicketBatchWindow(): Window | null {
 export async function printPanelTicketsBatchInExistingWindow(
   printWindow: Window | null,
   rows: Array<Record<string, unknown>>,
-  overrides: Record<string, unknown> = {}
+  overrides: Record<string, unknown> = {},
+  options?: PanelTicketInvocationOptions,
 ): Promise<{ opened: boolean; success: boolean; error?: unknown }> {
   if (!printWindow) {
     return { opened: false, success: false, error: new Error('Окно пакетной печати не открыто') };
   }
   try {
+    if (options?.waitForInvocation || options?.signal) {
+      return await waitForPanelTicketInvocation(printWindow, () => buildPanelTicketsBatchPrintableHtml(rows, overrides), options.signal);
+    }
     const html = await buildPanelTicketsBatchPrintableHtml(rows, overrides);
     const fin = finalizePrintableWindow(printWindow, html, logger);
     return { opened: true, success: Boolean(fin.printInvoked || fin.deferred) };

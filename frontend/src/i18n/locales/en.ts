@@ -7320,7 +7320,7 @@ const en = {
   payment: {
     timeout: 'Время ожидания истекло',
     payment_success: 'Платёж успешно завершён!',
-    all_receipts_printed: 'Все талоны напечатаны!',
+    all_receipts_printed: 'Print dialog invoked for all tickets',
     invalid_amount: 'Введите корректную сумму',
     insufficient_amount: 'Полученная сумма меньше суммы к оплате',
     refund_error: 'Ошибка: ',
@@ -11354,10 +11354,10 @@ const en = {
     // MultipleTicketsPrinter.jsx (mtp_)
     mtp_patsient: 'Пациент',
     mtp_bez_vracha: 'Без врача',
-    mtp_napechatan: 'Напечатан',
+    mtp_napechatan: 'Print dialog invoked',
     mtp_pechat: 'Печать...',
     mtp_pechat_2: 'Печать',
-    mtp_vse_talony_napechatany: 'Все талоны напечатаны',
+    mtp_vse_talony_napechatany: 'Print dialog invoked for all tickets',
     // DiagnosisSection.jsx (ds_)
     ds_diagnoz: 'Диагноз',
     ds_osnovnoy_diagnoz: 'Основной диагноз...',
