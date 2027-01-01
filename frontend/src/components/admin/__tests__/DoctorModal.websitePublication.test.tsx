@@ -256,9 +256,9 @@ describe('DoctorModal website publication editor', () => {
     );
 
     const { rerender } = render(renderDoctor(54, 'SYNTHETIC Website Doctor'));
-    const bioRu = () => screen.getByRole('textbox', { name: /Биография на русском/ });
-    const bioUz = () => screen.getByRole('textbox', { name: /Биография на узбекском/ });
-    const slug = () => screen.getByRole('textbox', { name: /Адрес страницы/ });
+    const bioRu = () => screen.getByLabelText(/Биография на русском/);
+    const bioUz = () => screen.getByLabelText(/Биография на узбекском/);
+    const slug = () => screen.getByLabelText(/Адрес страницы/);
 
     await waitFor(() => expect(api.get).toHaveBeenCalledWith('/admin/doctors/54/website-content'));
     await waitFor(() => expect(bioRu()).toHaveValue(''));
