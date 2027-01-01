@@ -2589,6 +2589,7 @@ const QueueJoin = () => {
               </div>
               <span style={{ fontSize: 'var(--mac-font-size-base)', fontWeight: 'var(--mac-font-weight-semibold)', color: 'var(--mac-accent-blue)' }}>
                 {queueInfo?.target_date ? new Date(queueInfo.target_date).toLocaleDateString('ru-RU', {
+                  timeZone: 'UTC', // target_date is a civil date, not a timestamp
                   year: 'numeric',
                   month: 'long',
                   day: 'numeric'
@@ -2946,6 +2947,7 @@ const QueueJoin = () => {
                   lineHeight: '1.4'
                 }}>
                   {t('misc.qj_appointment_day_value', { date: new Date(queueInfo.target_date).toLocaleDateString('ru-RU', {
+                    timeZone: 'UTC', // target_date is a civil date, not a timestamp
                     day: 'numeric',
                     month: 'long',
                     year: 'numeric'
