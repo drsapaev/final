@@ -7332,7 +7332,7 @@ const uzCyrl = {
   payment: {
     timeout: 'Время ожидания истекло',
     payment_success: 'Платёж успешно завершён!',
-    all_receipts_printed: 'Все талоны напечатаны!',
+    all_receipts_printed: 'Барча талонлар учун чоп этиш ойнаси чақирилди',
     invalid_amount: 'Введите корректную сумму',
     insufficient_amount: 'Полученная сумма меньше суммы к оплате',
     refund_error: 'Ошибка: ',
@@ -11362,10 +11362,10 @@ const uzCyrl = {
     // MultipleTicketsPrinter.jsx (mtp_)
     mtp_patsient: 'Пациент',
     mtp_bez_vracha: 'Без врача',
-    mtp_napechatan: 'Напечатан',
+    mtp_napechatan: 'Чоп этиш ойнаси чақирилди',
     mtp_pechat: 'Печать...',
     mtp_pechat_2: 'Печать',
-    mtp_vse_talony_napechatany: 'Все талоны напечатаны',
+    mtp_vse_talony_napechatany: 'Барча талонлар учун чоп этиш ойнаси чақирилди',
     // DiagnosisSection.jsx (ds_)
     ds_diagnoz: 'Ташхис',
     ds_osnovnoy_diagnoz: 'Асосий ташхис…',

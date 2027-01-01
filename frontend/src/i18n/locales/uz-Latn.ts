@@ -7321,7 +7321,7 @@ const uzLatn = {
   payment: {
     timeout: 'Время ожидания истекло',
     payment_success: 'Платёж успешно завершён!',
-    all_receipts_printed: 'Все талоны напечатаны!',
+    all_receipts_printed: 'Barcha talonlar uchun chop etish oynasi chaqirildi',
     invalid_amount: 'Введите корректную сумму',
     insufficient_amount: 'Полученная сумма меньше суммы к оплате',
     refund_error: 'Ошибка: ',
@@ -11351,10 +11351,10 @@ const uzLatn = {
     // MultipleTicketsPrinter.jsx (mtp_)
     mtp_patsient: 'Пациент',
     mtp_bez_vracha: 'Без врача',
-    mtp_napechatan: 'Напечатан',
+    mtp_napechatan: 'Chop etish oynasi chaqirildi',
     mtp_pechat: 'Печать...',
     mtp_pechat_2: 'Печать',
-    mtp_vse_talony_napechatany: 'Все талоны напечатаны',
+    mtp_vse_talony_napechatany: 'Barcha talonlar uchun chop etish oynasi chaqirildi',
     // DiagnosisSection.jsx (ds_)
     ds_diagnoz: 'Tashxis',
     ds_osnovnoy_diagnoz: 'Asosiy tashxis…',
