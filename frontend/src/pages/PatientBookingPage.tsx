@@ -447,6 +447,22 @@ export default function PatientBookingPage() {
   const resumeConsumed = useRef(false);
   const optionsRequestGeneration = useRef(0);
   const committedOptionsLocale = useRef<PublicBookingLocale | null>(null);
+  const lastCommittedPolicy = useRef<Pick<PublicBookingOptions, 'settings_version' | 'mode'> | null>(null);
+  useLayoutEffect(() => {
+    // The temporary null options during language reload must not erase the
+    // policy the patient previously reviewed on this page.
+    if (options) {
+      lastCommittedPolicy.current = { settings_version: options.settings_version, mode: options.mode };
+    }
+  }, [options]);
+  const requireChangedPolicyReview = useCallback((accepted: PublicBookingOptions) => {
+    const previous = lastCommittedPolicy.current;
+    if (previous && (accepted.settings_version !== previous.settings_version || accepted.mode !== previous.mode)) {
+      setNeedsPolicyReview(true);
+      setPolicyAcknowledgedVersion(null);
+      setNoticeKey('policyChanged');
+    }
+  }, []);
   // A previous language's policy refresh must not publish after a committed
   // navigation, even before the new locale's passive read effect starts.
   useLayoutEffect(() => {
@@ -518,6 +534,7 @@ export default function PatientBookingPage() {
     setErrorKey(null);
     getPublicBookingOptions(locale).then((result) => {
       if (!isCurrentOptionsRead()) return;
+      requireChangedPolicyReview(result);
       setOptions(result);
       if (resume?.kind === 'selection') {
         const selection = resume.selection;
@@ -544,7 +561,7 @@ export default function PatientBookingPage() {
       if (isCurrentOptionsRead()) setOptionsLoading(false);
     });
     return () => { active = false; };
-  }, [copy.optionsError, copy.policyChanged, copy.slotExpired, copy.unavailable, locale, resume, resumeLoaded]);
+  }, [copy.optionsError, copy.policyChanged, copy.slotExpired, copy.unavailable, locale, requireChangedPolicyReview, resume, resumeLoaded]);
 
   const eligibleDoctors = useMemo(() => {
     if (!options || !serviceSlug) return [];
@@ -881,9 +898,10 @@ export default function PatientBookingPage() {
     const preflightLocale = committedOptionsLocale.current;
     if (preflightLocale === null) return;
     const preflightGeneration = optionsRequestGeneration.current;
+    const isCurrentPreflight = () => preflightGeneration === optionsRequestGeneration.current
+      && preflightLocale === committedOptionsLocale.current;
     const discardStalePreflight = () => {
-      if (preflightGeneration === optionsRequestGeneration.current
-        && preflightLocale === committedOptionsLocale.current) return false;
+      if (isCurrentPreflight()) return false;
       // Nothing has been sent yet. Keep the current locale's accepted data and
       // require an explicit new submit rather than replaying the old click.
       if (committedOptionsLocale.current !== null) {
@@ -1000,9 +1018,12 @@ export default function PatientBookingPage() {
         sessionGeneration,
       });
     } catch {
-      setErrorKey('slotsError');
+      if (committedOptionsLocale.current !== null) {
+        if (isCurrentPreflight()) setErrorKey('slotsError');
+        else setErrorKey(current => current ?? 'slotsError');
+      }
     } finally {
-      setSubmitting(false);
+      if (committedOptionsLocale.current !== null) setSubmitting(false);
     }
   };
 
@@ -1015,6 +1036,7 @@ export default function PatientBookingPage() {
     try {
       const result = await getPublicBookingOptions(locale);
       if (!isCurrentOptionsRead()) return;
+      requireChangedPolicyReview(result);
       setOptions(result);
       if (resume?.kind === 'selection') {
         const compatible = result.compatible_pairs.some((pair) => pair.service_slug === resume.selection.serviceSlug

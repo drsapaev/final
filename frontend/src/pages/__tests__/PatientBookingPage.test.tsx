@@ -587,15 +587,17 @@ describe('PatientBookingPage', () => {
   });
 
   it.each([
-    { locale: 'ru', stage: 'options' },
-    { locale: 'uz-Latn', stage: 'options' },
-    { locale: 'ru', stage: 'availability' },
-    { locale: 'uz-Latn', stage: 'availability' },
-  ] as const)('does not submit the stale $stage preflight from $locale after switching language', async ({ locale, stage }) => {
+    { locale: 'ru', stage: 'options', policyChanged: true },
+    { locale: 'uz-Latn', stage: 'options', policyChanged: true },
+    { locale: 'ru', stage: 'availability', policyChanged: true },
+    { locale: 'uz-Latn', stage: 'availability', policyChanged: true },
+    { locale: 'ru', stage: 'options', policyChanged: false },
+    { locale: 'uz-Latn', stage: 'availability', policyChanged: false },
+  ] as const)('does not submit the stale $stage preflight from $locale after switching language (policy changed: $policyChanged)', async ({ locale, stage, policyChanged }) => {
     const ru = locale === 'ru';
     const currentCatalog: Awaited<ReturnType<typeof getPublicBookingOptions>> = {
       ...OPTIONS,
-      settings_version: 2,
+      settings_version: policyChanged ? 2 : 1,
       services: [{ slug: 'cardiology', name: 'SYNTHETIC current service' }],
       doctors: [{ slug: 'doctor-one', name: 'SYNTHETIC current doctor' }],
     };
@@ -620,7 +622,7 @@ describe('PatientBookingPage', () => {
     });
 
     mockedOptions.mockResolvedValue(currentCatalog);
-    const currentAvailability = { ...oldAvailability, settings_version: 2 };
+    const currentAvailability = { ...oldAvailability, settings_version: currentCatalog.settings_version };
     mockedAvailability.mockResolvedValue(currentAvailability);
     fireEvent.click(screen.getByRole('link', { name: ru ? 'O‘zbekcha' : 'Русский' }));
     const currentService = await screen.findByLabelText(ru ? 'Xizmat' : 'Услуга');
@@ -644,18 +646,109 @@ describe('PatientBookingPage', () => {
     expect(mockedSubmitRecovery).not.toHaveBeenCalled();
     expect(mockedCreateRequest).not.toHaveBeenCalled();
 
-    // Only an additional explicit click may create the one current attempt.
+    // A changed policy requires explicit acknowledgement before even a new click;
+    // switching language alone must not be mistaken for accepting it.
     mockedAvailability.mockResolvedValue(currentAvailability);
     const submit = screen.getByRole('button', { name: ru ? 'So‘rov yuborish' : 'Отправить заявку' });
+    const acknowledgement = ru ? 'Yangilangan shartlarni tekshirdim va davom etmoqchiman.'
+      : 'Я проверил(а) обновлённые условия и хочу продолжить.';
+    if (policyChanged) {
+      const checkbox = screen.getByRole('checkbox', { name: acknowledgement });
+      expect(checkbox).not.toBeChecked();
+      expect(submit).toBeDisabled();
+      fireEvent.click(submit);
+      expect(mockedCreateRecovery).not.toHaveBeenCalled();
+      expect(mockedSubmitRecovery).not.toHaveBeenCalled();
+      fireEvent.click(checkbox);
+      expect(checkbox).toBeChecked();
+    } else {
+      expect(screen.queryByRole('checkbox', { name: acknowledgement })).not.toBeInTheDocument();
+    }
     await waitFor(() => expect(submit).toBeEnabled());
     fireEvent.click(submit);
     await screen.findByRole('heading', { name: ru ? /So‘rov registratorga yuborildi/ : /Заявка отправлена регистратору/ });
     expect(mockedCreateRecovery).toHaveBeenCalledTimes(1);
     expect(mockedSubmitRecovery).toHaveBeenCalledTimes(1);
     expect(mockedCreateRequest).toHaveBeenCalledTimes(1);
-    expect(mockedCreateRequest.mock.calls[0][0].expected_settings_version).toBe(2);
+    expect(mockedCreateRequest.mock.calls[0][0].expected_settings_version).toBe(currentCatalog.settings_version);
     expect(mockedCreateAppointment).not.toHaveBeenCalled();
     expect(mockedResubmitRequest).not.toHaveBeenCalled();
+  });
+
+  it('requires policy acknowledgement when the old preflight settles before the new locale catalog arrives', async () => {
+    const oldRead = deferred<Awaited<ReturnType<typeof getPublicBookingOptions>>>();
+    const newRead = deferred<Awaited<ReturnType<typeof getPublicBookingOptions>>>();
+    renderPage('/ru/booking');
+    await chooseSlot();
+    const reads = mockedOptions.mock.calls.length;
+    mockedOptions.mockReturnValueOnce(oldRead.promise).mockReturnValueOnce(newRead.promise);
+    fireEvent.click(screen.getByRole('button', { name: 'Отправить заявку' }));
+    await waitFor(() => expect(mockedOptions).toHaveBeenCalledTimes(reads + 1));
+    fireEvent.click(screen.getByRole('link', { name: 'O‘zbekcha' }));
+    await waitFor(() => expect(mockedOptions).toHaveBeenCalledTimes(reads + 2));
+
+    await act(async () => { oldRead.resolve(OPTIONS as never); });
+    expect(mockedCreateRecovery).not.toHaveBeenCalled();
+    expect(mockedSubmitRecovery).not.toHaveBeenCalled();
+
+    mockedAvailability.mockImplementation(async ({ date }) => ({
+      date,
+      timezone: 'Asia/Tashkent',
+      settings_version: 2,
+      slots: ['09:00:00'],
+    }) as never);
+    await act(async () => { newRead.resolve({ ...OPTIONS, settings_version: 2 } as never); });
+    expect(await screen.findByRole('checkbox', { name: 'Yangilangan shartlarni tekshirdim va davom etmoqchiman.' })).not.toBeChecked();
+    expect(screen.getByRole('button', { name: 'So‘rov yuborish' })).toBeDisabled();
+    expect(mockedCreateRequest).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { locale: 'ru', stage: 'options', exit: 'switch' },
+    { locale: 'uz-Latn', stage: 'availability', exit: 'switch' },
+    { locale: 'ru', stage: 'options', exit: 'unmount' },
+    { locale: 'uz-Latn', stage: 'availability', exit: 'unmount' },
+  ] as const)('does not replace the current error or send after a stale $stage rejection on $exit from $locale', async ({ locale, stage, exit }) => {
+    const ru = locale === 'ru';
+    const response = deferred<void>();
+    const { unmount } = renderPage(ru ? '/ru/booking' : '/booking');
+    await chooseSlot(locale);
+    const optionsReads = mockedOptions.mock.calls.length;
+    const availabilityReads = mockedAvailability.mock.calls.length;
+    const rejectOldRead = async () => {
+      await response.promise;
+      throw new Error('synthetic old preflight rejected');
+    };
+    if (stage === 'options') mockedOptions.mockImplementationOnce(rejectOldRead);
+    else mockedAvailability.mockImplementationOnce(rejectOldRead);
+    fireEvent.click(screen.getByRole('button', { name: ru ? 'Отправить заявку' : 'So‘rov yuborish' }));
+    await waitFor(() => {
+      expect(mockedOptions).toHaveBeenCalledTimes(optionsReads + 1);
+      expect(mockedAvailability).toHaveBeenCalledTimes(availabilityReads + (stage === 'availability' ? 1 : 0));
+    });
+
+    const currentError = ru ? 'Yozilish variantlarini yuklab bo‘lmadi. Qayta urinib ko‘ring.'
+      : 'Не удалось загрузить варианты записи. Повторите попытку.';
+    if (exit === 'switch') {
+      mockedOptions.mockRejectedValueOnce(new Error('synthetic current catalog unavailable'));
+      fireEvent.click(screen.getByRole('link', { name: ru ? 'O‘zbekcha' : 'Русский' }));
+      expect(await screen.findByText(currentError, { exact: true })).toHaveAttribute('role', 'alert');
+    } else {
+      unmount();
+    }
+    const reads = mockedOptions.mock.calls.length;
+    const slotReads = mockedAvailability.mock.calls.length;
+    await act(async () => { response.resolve(); });
+    if (exit === 'switch') {
+      expect(screen.getByText(currentError, { exact: true })).toHaveAttribute('role', 'alert');
+      expect(screen.queryByText(ru ? 'Jadvalni tekshirib bo‘lmadi. Qayta urinib ko‘ring.'
+        : 'Не удалось проверить расписание. Повторите попытку.', { exact: true })).not.toBeInTheDocument();
+    }
+    expect(mockedOptions).toHaveBeenCalledTimes(reads);
+    expect(mockedAvailability).toHaveBeenCalledTimes(slotReads);
+    expect(mockedCreateRecovery).not.toHaveBeenCalled();
+    expect(mockedSubmitRecovery).not.toHaveBeenCalled();
+    expect(mockedCreateRequest).not.toHaveBeenCalled();
   });
 
   it('persists the exact serialized request before sending the mutation', async () => {
