@@ -18,6 +18,7 @@ from app.db.session import SessionLocal
 from app.models.clinic import Doctor
 from app.models.lab import (
     FINAL_INSTANCE_STATUSES,
+    LabCatalogAnalyte,
     LabOrder,
     LabReportInstance,
     LabReportValue,
@@ -32,9 +33,15 @@ from app.models.notification import (
 from app.models.patient import Patient
 from app.models.user import User
 from app.models.visit import Visit
+from app.repositories.lab_specimen_repository import SpecimenRepository
+from app.repositories.lab_worklist_repository import ready_lab_orders_for_notifications
+from app.services.lab_seed_data import CBC_OAK_FIELDS
 from app.services.notifications import notification_sender_service
+from app.services.notifications_pkg._helpers import neutral_patient_notice
 
 logger = logging.getLogger(__name__)
+
+_SCAN_LOOKBACK = timedelta(hours=24)
 
 
 def _as_aware_utc(value: datetime) -> datetime:
@@ -73,7 +80,7 @@ class LabNotificationService:
         "platelets": {"low": 50, "high": 1000, "unit": "10^9/L"},
         "inr": {"low": 0.5, "high": 5.0, "unit": ""},
     }
-    CRITICAL_TEST_CODE_ALIASES = {"hgb": "hemoglobin"}
+    CRITICAL_TEST_CODE_ALIASES = {"hgb": "hemoglobin", "plt": "platelets"}
 
     def __init__(self, db: Session):
         self.db = db
@@ -155,8 +162,8 @@ class LabNotificationService:
         try:
             # Existing inbox/SMS history records are the durable dedup markers;
             # this scheduler can safely revisit completed orders after retries.
-            ready_orders = (
-                self.db.query(LabOrder).filter(LabOrder.status == "completed").all()
+            ready_orders = ready_lab_orders_for_notifications(
+                self.db, released_since=datetime.now(UTC) - _SCAN_LOOKBACK
             )
 
             notifications_sent = 0
@@ -164,10 +171,14 @@ class LabNotificationService:
 
             for order in ready_orders:
                 try:
-                    if await self._notify_patient_results_ready(order):
+                    delivered = await self._notify_patient_results_ready(order)
+                    # Persist any SMS marker before the next order can fail.
+                    self.db.commit()
+                    if delivered:
                         notifications_sent += 1
-                except Exception as e:
-                    errors.append({"order_id": order.id, "error": str(e)})
+                except Exception as exc:
+                    self.db.rollback()
+                    errors.append({"order_id": order.id, "error": type(exc).__name__})
 
             self.db.commit()
 
@@ -177,9 +188,10 @@ class LabNotificationService:
                 "errors": errors,
             }
 
-        except Exception as e:
-            logger.error(f"Error checking ready results: {e}")
-            return {"error": str(e)}
+        except Exception as exc:
+            self.db.rollback()
+            logger.error("Error checking ready results: %s", type(exc).__name__)
+            return {"error": "Ready results check failed"}
 
     async def _notify_patient_results_ready(self, order: LabOrder) -> bool:
         """Отправляет уведомление пациенту о готовности результатов"""
@@ -268,8 +280,8 @@ class LabNotificationService:
             )
         )
         if sms_opted_in:
-            _short_message = (
-                f"Ваши анализы готовы! Заказ #{order.id}. Просмотр в личном кабинете."
+            _short_message = neutral_patient_notice(
+                has_portal=bool(user and user.is_active)
             )
             if sms_already_delivered:
                 logger.debug(
@@ -309,9 +321,7 @@ class LabNotificationService:
                         )
                 except Exception as sms_err:
                     logger.warning(
-                        "Lab result SMS delivery failed for patient %s: %s",
-                        patient.id,
-                        sms_err,
+                        "Lab result SMS delivery failed: %s", type(sms_err).__name__
                     )
         elif patient.phone:
             logger.info(
@@ -368,7 +378,7 @@ class LabNotificationService:
             if report_instance_id is None:
                 # Periodic scans stay bounded. Source reports use finalized_at
                 # because a correction can preserve an older projection row.
-                yesterday = datetime.now(UTC) - timedelta(hours=24)
+                yesterday = datetime.now(UTC) - _SCAN_LOOKBACK
                 scan_scope = or_(
                     and_(
                         LabResult.source_instance_id.is_(None),
@@ -467,7 +477,7 @@ class LabNotificationService:
             # Published before typed snapshots existed. Match the exact source
             # value before reusing the historical scanner.
             if self._matches_source_value(result, report_value):
-                return self._historical_measurements(result)
+                return self._historical_measurements(result, source)
             return []
         if not isinstance(snapshot, dict) or not isinstance(payload, dict):
             return []
@@ -542,11 +552,69 @@ class LabNotificationService:
             and projected == report_value.value_numeric
         )
 
+    def _legacy_platelet_unit(
+        self, result: LabResult, source: LabReportInstance | None
+    ) -> str | None:
+        """Recover the omitted unit only for the original pre-snapshot CBC field."""
+        if source is None:
+            return result.unit
+        blood = {"blood", "whole_blood"}
+        material = (source.patient_snapshot or {}).get("reference_material_code")
+        if (material and material not in blood) or any(
+            specimen.material_code not in blood
+            or specimen.status in ("held", "rejected")
+            for specimen in SpecimenRepository(self.db).list_for_report(source.id)
+        ):
+            return None
+        if result.unit is not None:
+            return result.unit
+        if (
+            source.template.code != "cbc_oak"
+            or source.template.family != "hematology"
+            or source.template_version.template_id != source.template_id
+            or result.test_code != "plt"
+        ):
+            return None
+        fields = [
+            field
+            for section in source.template_version.sections
+            for field in section.fields
+            if field.field_key == result.test_code
+        ]
+        if len(fields) != 1:
+            return None
+        field = fields[0]
+        if (
+            field.value_type != "numeric"
+            or field.label != result.test_name
+            or (field.field_key, field.label, field.reference_text)
+            not in CBC_OAK_FIELDS
+            or field.analyte_code not in (None, "plt")
+            or field.unit_code not in (None, "10e9_per_l")
+            or field.unit not in (None, self.CRITICAL_VALUES["platelets"]["unit"])
+        ):
+            return None
+        analyte = self.db.get(LabCatalogAnalyte, "plt")
+        if (
+            analyte is None
+            or not analyte.is_active
+            or analyte.category != "hematology"
+            or analyte.default_unit_code != "10e9_per_l"
+            or not analyte.default_unit
+            or not analyte.default_unit.is_active
+        ):
+            return None
+        return analyte.default_unit.symbol
+
     def _historical_measurements(
         self,
         result: LabResult,
+        source: LabReportInstance | None = None,
     ) -> list[tuple[float, dict[str, Any], str]]:
-        if result.unit is None:
+        if source is not None and (
+            source.template.family == "urinalysis"
+            or (source.patient_snapshot or {}).get("reference_material_code") == "urine"
+        ):
             return []
         try:
             value = float(result.value)
@@ -557,18 +625,26 @@ class LabNotificationService:
         test_name = (result.test_name or "").lower()
         test_code = (result.test_code or "").strip().lower()
         test_code = self.CRITICAL_TEST_CODE_ALIASES.get(test_code, test_code)
-        unit = (result.unit or "").strip()
-        measurements = []
-        for marker, thresholds in self.CRITICAL_VALUES.items():
-            if (marker not in test_name and marker != test_code) or unit != thresholds[
-                "unit"
-            ]:
-                continue
-            if value < thresholds["low"]:
-                measurements.append((value, thresholds, "low"))
-            elif value > thresholds["high"]:
-                measurements.append((value, thresholds, "high"))
-        return measurements
+        if test_code.startswith("urine_") or "urine" in test_name:
+            return []
+        if test_code not in self.CRITICAL_VALUES:
+            matches = [key for key in self.CRITICAL_VALUES if key in test_name]
+            if len(matches) != 1:
+                return []
+            test_code = matches[0]
+        thresholds = self.CRITICAL_VALUES[test_code]
+        unit = (
+            self._legacy_platelet_unit(result, source)
+            if test_code == "platelets"
+            else result.unit
+        )
+        if unit is None or unit.strip() != thresholds["unit"]:
+            return []
+        if value < thresholds["low"]:
+            return [(value, thresholds, "low")]
+        if value > thresholds["high"]:
+            return [(value, thresholds, "high")]
+        return []
 
     def _source_context_matches(
         self,

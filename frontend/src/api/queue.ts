@@ -164,11 +164,11 @@ export async function generateClinicQrToken({
   targetDate,
   expiresHours = 24,
 }: {
-  targetDate: string;
+  targetDate?: string;
   expiresHours?: number;
 }): Promise<QrData> {
   const payload = {
-    target_date: targetDate,
+    ...(targetDate ? { target_date: targetDate } : {}),
     expires_hours: expiresHours,
   };
   const response = await api.post(

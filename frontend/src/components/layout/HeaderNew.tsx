@@ -56,7 +56,7 @@ export default function HeaderNew() {
   const t = rawT;
 
   const [state, setState] = useState(auth.getState());
-  const { inboxOpen, setInboxOpen, getUnreadCount } = useNotificationCenter();
+  const { inboxOpen, setInboxOpen, getUnreadCount, canonicalInboxRole } = useNotificationCenter();
   const [showThemeMenu, setShowThemeMenu] = useState(false);
   const [showProfileMenu, setShowProfileMenu] = useState(false);  // PR-50: profile dropdown
   const themeMenuRef = useRef<HTMLDivElement | null>(null);
@@ -232,9 +232,9 @@ export default function HeaderNew() {
   // once. The polite live region must be a SIBLING of the bell button —
   // button descendants are flattened as presentational in the accessibility
   // tree, so a role="status" inside it may never be announced.
-  const bellRole = user ? String(user?.role || user?.role_name || '').toLowerCase() : '';
-  // REC-3: receptionist normalization removed with the alias.
-  const bellCount = user ? getUnreadCount(bellRole) : 0;
+  // The inbox API resolves department/superuser notification roles. The
+  // raw login role is for navigation and may not match the stored deliveries.
+  const bellCount = user && canonicalInboxRole ? getUnreadCount(canonicalInboxRole) : 0;
 
   // Определяем активную кастомную схему
   const isGlassTheme = colorScheme === 'glass';

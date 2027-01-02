@@ -117,6 +117,7 @@ def _sender(monkeypatch, engine):
     import app.services.notification_subject_intent_service as service
 
     sender = SimpleNamespace(
+        email_configured=True,
         _patient_channel_opted_in=Mock(return_value=True),
         send_push=AsyncMock(return_value=True),
         send_email=AsyncMock(return_value=True),
@@ -445,3 +446,68 @@ def test_api_queues_only_subject_and_requires_explicit_visit_and_payment(
         },
     )
     assert missing.status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_neutral_notices_are_distinct_per_intent_and_replay_is_idempotent(subject_engine, monkeypatch):
+    import app.db.session as session_module
+    import app.services.notification_subject_intent_service as service
+    from app.models.notification import NotificationDelivery
+    from app.services.notification_platform_service import NotificationPlatformService
+    from app.services.notifications_pkg import NotificationSenderService
+
+    bearer, patient_id, _, visit_id, payment_id = _seed(subject_engine, contacts=False)
+    with Session(subject_engine) as db:
+        user = db.get(User, db.get(Patient, patient_id).user_id)
+        user.device_token, user.push_notifications_enabled = "synthetic-device", True
+        db.commit()
+    sender = NotificationSenderService()
+    sender.fcm_service = SimpleNamespace(active=True, send_notification=AsyncMock(
+        return_value=SimpleNamespace(success=True, error_code=None)))
+    broadcast = AsyncMock()
+    monkeypatch.setattr(NotificationPlatformService, "_broadcast_delivery_with_policy", broadcast)
+    monkeypatch.setattr(service, "notification_sender_service", sender)
+    monkeypatch.setattr(session_module, "SessionLocal", lambda: Session(subject_engine))
+    confirmation = _intent(subject_engine, bearer, visit_id)
+    await dispatch_patient_notification_intent(confirmation)
+    with Session(subject_engine) as db:
+        first = db.query(NotificationDelivery).one()
+        await NotificationPlatformService(db).archive(
+            current_user=db.get(User, first.recipient_id), delivery_id=first.delivery_id,
+        )
+    payment = _intent(subject_engine, bearer, visit_id, purpose="payment_notification", payment_id=payment_id)
+    await dispatch_patient_notification_intent(payment)
+    await dispatch_patient_notification_intent(payment)
+    with Session(subject_engine) as db:
+        first, second = db.query(NotificationDelivery).order_by(NotificationDelivery.id).all()
+        assert first.archived_at and second.archived_at is None and second.read_at is None
+        assert first.event.correlation_id != second.event.correlation_id
+        assert first.payload_snapshot == second.payload_snapshot
+        assert "123.45" not in str(second.payload_snapshot)
+    assert broadcast.await_count == sender.fcm_service.send_notification.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_missing_smtp_is_not_an_uncertain_send(subject_engine, monkeypatch):
+    import app.db.session as session_module
+    import app.services.notification_subject_intent_service as service
+    from app.models.notification import NotificationDelivery
+    from app.services.notification_platform_service import NotificationPlatformService
+    from app.services.notifications_pkg import NotificationSenderService
+
+    bearer, _, _, visit_id, _ = _seed(subject_engine)
+    sender = NotificationSenderService()
+    sender.smtp_username = sender.smtp_password = None
+    sender._patient_channel_opted_in = Mock(return_value=True)
+    sender.send_sms = AsyncMock(return_value=True)
+    sender.send_email = AsyncMock()
+    monkeypatch.setattr(NotificationPlatformService, "_broadcast_delivery_with_policy", AsyncMock())
+    monkeypatch.setattr(service, "notification_sender_service", sender)
+    monkeypatch.setattr(session_module, "SessionLocal", lambda: Session(subject_engine))
+    intent = _intent(subject_engine, bearer, visit_id)
+    assert set(intent.eligible_channels) == {"sms", "inbox"}
+    await dispatch_patient_notification_intent(intent)
+    sender.send_email.assert_not_awaited()
+    sender.send_sms.assert_awaited_once()
+    with Session(subject_engine) as db:
+        assert db.query(NotificationDelivery).count() == 1

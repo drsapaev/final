@@ -40859,6 +40859,23 @@
               "default": 0,
               "title": "Offset"
             }
+          },
+          {
+            "name": "delivery_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Delivery Id"
+            }
           }
         ],
         "responses": {
@@ -40978,9 +40995,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "type": "object",
-                  "title": "Response Test Push Notification Api V1 Mobile Notifications Test Push Post"
+                  "$ref": "#/components/schemas/MobilePushTestResponse"
                 }
               }
             }
@@ -51245,6 +51260,23 @@
         "summary": "Unregister Fcm Token",
         "description": "Отмена регистрации FCM токена",
         "operationId": "unregister_fcm_token_api_v1_fcm_unregister_token_delete",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/FCMUnregisterRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Payload"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -51254,6 +51286,16 @@
                   "additionalProperties": true,
                   "type": "object",
                   "title": "Response Unregister Fcm Token Api V1 Fcm Unregister Token Delete"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -99114,6 +99156,21 @@
         "title": "FCMTokenRequest",
         "description": "Запрос на регистрацию FCM токена"
       },
+      "FCMUnregisterRequest": {
+        "properties": {
+          "device_token": {
+            "type": "string",
+            "maxLength": 255,
+            "minLength": 1,
+            "title": "Device Token"
+          }
+        },
+        "type": "object",
+        "required": [
+          "device_token"
+        ],
+        "title": "FCMUnregisterRequest"
+      },
       "FeatureFlagCreateRequest": {
         "properties": {
           "key": {
@@ -110768,6 +110825,51 @@
         "title": "MobileLoginResponse",
         "description": "Ответ мобильной аутентификации"
       },
+      "MobilePushTestResponse": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "success",
+              "error"
+            ],
+            "title": "Status"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          },
+          "inbox_saved": {
+            "type": "boolean",
+            "title": "Inbox Saved"
+          },
+          "fcm_status": {
+            "type": "string",
+            "enum": [
+              "accepted",
+              "failed",
+              "unknown",
+              "skipped"
+            ],
+            "title": "Fcm Status"
+          },
+          "timestamp": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Timestamp"
+          }
+        },
+        "type": "object",
+        "required": [
+          "status",
+          "message",
+          "inbox_saved",
+          "fcm_status",
+          "timestamp"
+        ],
+        "title": "MobilePushTestResponse",
+        "description": "FCM acceptance is independent of the persistent inbox entry."
+      },
       "MobileQuickStats": {
         "properties": {
           "total_appointments": {
@@ -111734,7 +111836,7 @@
           "sms_enabled": {
             "type": "boolean",
             "title": "Sms Enabled",
-            "default": true
+            "default": false
           },
           "email_enabled": {
             "type": "boolean",
@@ -142864,6 +142966,33 @@
       },
       "app__schemas__notification__NotificationStatsResponse": {
         "properties": {
+          "events_created": {
+            "type": "integer",
+            "title": "Events Created"
+          },
+          "inbox_saved": {
+            "type": "integer",
+            "title": "Inbox Saved"
+          },
+          "inbox_seen": {
+            "type": "integer",
+            "title": "Inbox Seen"
+          },
+          "inbox_read": {
+            "type": "integer",
+            "title": "Inbox Read"
+          },
+          "external_history": {
+            "additionalProperties": {
+              "additionalProperties": {
+                "type": "integer"
+              },
+              "type": "object"
+            },
+            "type": "object",
+            "title": "External History",
+            "description": "Recorded external attempts by channel and status, independent of inbox totals"
+          },
           "total_sent": {
             "type": "integer",
             "title": "Total Sent"
@@ -142904,6 +143033,11 @@
         },
         "type": "object",
         "required": [
+          "events_created",
+          "inbox_saved",
+          "inbox_seen",
+          "inbox_read",
+          "external_history",
           "total_sent",
           "successful",
           "failed",
@@ -142912,7 +143046,8 @@
           "by_type",
           "recent_activity"
         ],
-        "title": "NotificationStatsResponse"
+        "title": "NotificationStatsResponse",
+        "description": "Legacy totals count inbox deliveries. External history is tracked separately."
       },
       "app__schemas__online_queue__QRTokenResponse": {
         "properties": {

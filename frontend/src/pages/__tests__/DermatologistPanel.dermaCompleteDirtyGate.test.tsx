@@ -69,6 +69,7 @@ vi.mock('../../services/panelPrint', () => ({
   printPanelTicket: vi.fn(),
 }));
 vi.mock('../../stores/auth', () => ({
+  getState: () => ({ token: null, profile: null }),
   subscribe: () => () => undefined,
 }));
 vi.mock('../../components/emr-v2/EMRContainerV2', () => ({

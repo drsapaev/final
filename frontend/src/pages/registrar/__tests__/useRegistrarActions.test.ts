@@ -3,11 +3,11 @@ import { webcrypto } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useRegistrarActions } from '../useRegistrarActions';
 import { aggregatePatientsForAllDepartments } from '../../../utils/registrarAggregation';
-import { api } from '../../../api/client';
+import { api, getAuthSessionGeneration } from '../../../api/client';
 import { getBackendActionAvailability } from '../../../components/tables/appointmentsTableContracts';
 import { hasBackendAction } from '../registrarHelpers';
 
-vi.mock('../../../api/client', () => ({ api: { post: vi.fn() } }));
+vi.mock('../../../api/client', () => ({ api: { post: vi.fn() }, getAuthSessionGeneration: vi.fn(() => 1) }));
 vi.mock('../../../services/notify', () => ({
   default: { error: vi.fn(), success: vi.fn(), warning: vi.fn(), info: vi.fn() },
 }));
@@ -21,10 +21,11 @@ const payment = { amount: 30000, method: 'cash', payment_snapshot: 'snapshot' };
 describe('registrar payment acknowledgement', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.mocked(getAuthSessionGeneration).mockReturnValue(1);
     vi.stubGlobal('crypto', webcrypto);
   });
   afterEach(() => { vi.unstubAllGlobals(); });
-  const keyed = { headers: { 'Idempotency-Key': expect.stringMatching(/^registrar-pay-v1-[a-f0-9]{64}$/) } };
+  const keyed = { headers: { 'Idempotency-Key': expect.stringMatching(/^registrar-pay-v1-[a-f0-9]{64}$/) }, expectedAuthSessionGeneration: 1 };
 
   it('reuses the same key after a lost response and remount, but separates other payments', async () => {
     vi.mocked(api.post).mockRejectedValue(new Error('network'));
@@ -77,6 +78,20 @@ describe('registrar payment acknowledgement', () => {
     expect(first[2]).toMatchObject(keyed);
     expect(retry[1]).toEqual(first[1]);
     expect(retry[2]?.headers?.['Idempotency-Key'] === first[2]?.headers?.['Idempotency-Key']).toBe(true);
+  });
+
+  it('does not send a pending payment under a replacement login while its key is computed', async () => {
+    let finishDigest!: (bytes: ArrayBuffer) => void;
+    const digest = vi.fn(() => new Promise<ArrayBuffer>(resolve => { finishDigest = resolve; }));
+    vi.stubGlobal('crypto', { subtle: { digest } });
+    const { result } = renderHook(() => useRegistrarActions({ appointments: [], loadAppointments: vi.fn() }));
+    const pending = result.current.handlePayment(record, payment);
+    const rejected = expect(pending).rejects.toThrow('Payment session changed');
+    expect(digest).toHaveBeenCalledOnce();
+    vi.mocked(getAuthSessionGeneration).mockReturnValue(2);
+    finishDigest(new ArrayBuffer(32));
+    await rejected;
+    expect(api.post).not.toHaveBeenCalled();
   });
 
   it('never sends a payment with a missing snapshot or failed key generation', async () => {

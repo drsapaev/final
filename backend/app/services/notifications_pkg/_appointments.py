@@ -4,12 +4,25 @@ Split from notifications.py.
 """
 from __future__ import annotations
 
+from datetime import date
+
 from app.services.notifications_pkg._base import (
     NotificationSenderMixinBase,
     Session,
     datetime,
     logger,
 )
+
+
+def _format_confirmation_date(
+    value: date | datetime, date_format: str = "%d.%m.%Y", separator: str = " в "
+) -> str:
+    # date-only appointments do not have an assigned time; explicit
+    # datetime midnight, on the other hand, is a real slot.
+    label = value.strftime(date_format)
+    if isinstance(value, datetime):
+        return f"{label}{separator}{value:%H:%M}"
+    return label
 
 
 class AppointmentsMixin(NotificationSenderMixinBase):
@@ -101,7 +114,7 @@ class AppointmentsMixin(NotificationSenderMixinBase):
         self,
         patient_email: str,
         patient_phone: str,
-        visit_date: datetime,
+        visit_date: date | datetime,
         doctor_name: str,
         department: str,
         queue_number: int | None = None,
@@ -111,26 +124,33 @@ class AppointmentsMixin(NotificationSenderMixinBase):
     ) -> dict[str, bool]:
         """Отправка подтверждения визита"""
         subject = "Подтверждение визита к врачу"
+        visit_date_str = _format_confirmation_date(visit_date)
+        has_time = isinstance(visit_date, datetime)
+        date_label = "Дата и время" if has_time else "Дата"
+        arrival_note = (
+            "Пожалуйста, придите за 10 минут до назначенного времени."
+            if has_time else "Время визита уточняется."
+        )
 
         email_body = f"""
         Здравствуйте!
 
         Ваш визит к врачу {doctor_name} в отделении {department} подтверждён.
-        Дата и время: {visit_date.strftime('%d.%m.%Y в %H:%M')}
+        {date_label}: {visit_date_str}
         """
 
         if queue_number:
             email_body += f"Номер в очереди: {queue_number}\n"
 
-        email_body += """
-        Пожалуйста, придите за 10 минут до назначенного времени.
+        email_body += f"""
+        {arrival_note}
 
         С уважением,
         Администрация клиники
         """
 
         sms_message = (
-            f"Визит к {doctor_name} подтверждён {visit_date.strftime('%d.%m в %H:%M')}"
+            f"Визит к {doctor_name} подтверждён {_format_confirmation_date(visit_date, '%d.%m')}"
         )
         if queue_number:
             sms_message += f", очередь №{queue_number}"
@@ -146,7 +166,7 @@ class AppointmentsMixin(NotificationSenderMixinBase):
                 await self.send_push(
                     user_id=patient.user_id,
                     title=subject,
-                    message=f"Ваш визит к {doctor_name} подтверждён на {visit_date.strftime('%d.%m.%Y в %H:%M')}",
+                    message=f"Ваш визит к {doctor_name} подтверждён на {visit_date_str}",
                     data={
                         "type": "visit_confirmation",
                         "visit_date": visit_date.isoformat(),
@@ -179,7 +199,7 @@ class AppointmentsMixin(NotificationSenderMixinBase):
                 patient_id=patient_id,
                 event_type="visit_confirmation",
                 metadata={
-                    "visit_date": visit_date.strftime("%d.%m.%Y %H:%M"),
+                    "visit_date": _format_confirmation_date(visit_date, separator=" "),
                     "doctor_name": doctor_name,
                 },
             )
@@ -203,15 +223,19 @@ class AppointmentsMixin(NotificationSenderMixinBase):
             if not appointment:
                 return {}
 
-            doctor_name = appointment.doctor.name if appointment.doctor else "Врач"
+            doctor_user = appointment.doctor.user if appointment.doctor else None
+            doctor_name = (
+                doctor_user.full_name or doctor_user.username or "Врач"
+                if doctor_user else "Врач"
+            )
             specialty = appointment.doctor.specialty if appointment.doctor else ""
-            visit_date_str = appointment.appointment_date.strftime('%d.%m.%Y в %H:%M')
             appointment_datetime = appointment.appointment_date
             if appointment.appointment_time:
                 try:
+                    time_format = "%H:%M:%S" if appointment.appointment_time.count(":") == 2 else "%H:%M"
                     appointment_datetime = datetime.combine(
                         appointment.appointment_date,
-                        datetime.strptime(appointment.appointment_time, "%H:%M").time(),
+                        datetime.strptime(appointment.appointment_time, time_format).time(),
                     )
                 except ValueError:
                     logger.warning(
@@ -220,15 +244,17 @@ class AppointmentsMixin(NotificationSenderMixinBase):
                             "has_appointment_time": True,
                         },
                     )
+            visit_date_str = _format_confirmation_date(appointment_datetime)
 
             # --- Push Notification Logic ---
+            inbox_saved = False
             if appointment.patient and appointment.patient.user_id:
                 user = db.query(User).filter(User.id == appointment.patient.user_id).first()
                 if user:
                     title = "Запись подтверждена"
                     message = f"Ваша запись к врачу {doctor_name} на {visit_date_str} подтверждена"
 
-                    await self.send_push(
+                    inbox_saved = await self.send_push(
                         user_id=user.id,
                         title=title,
                         message=message,
@@ -249,7 +275,7 @@ class AppointmentsMixin(NotificationSenderMixinBase):
             # Note: send_visit_confirmation sends "confirmation" logic.
             # Ideally we reuse it.
 
-            return await self.send_visit_confirmation(
+            results = await self.send_visit_confirmation(
                 patient_email=patient_email,
                 patient_phone=patient_phone,
                 visit_date=appointment_datetime,
@@ -261,9 +287,10 @@ class AppointmentsMixin(NotificationSenderMixinBase):
                 patient_id=appointment.patient_id,
                 send_push_notification=False,
             )
+            return {**results, "inbox": inbox_saved}
 
         except Exception as e:
-            logger.error(f"Error sending appointment confirmation: {e}")
+            logger.error("Appointment confirmation failed (%s)", type(e).__name__)
             return {}
 
 

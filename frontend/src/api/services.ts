@@ -74,11 +74,16 @@ async function fetchNotificationQuery(endpoint: string, params: Record<string, u
 
   const requestPromise = apiRequest('GET', cacheKey)
     .then((data) => {
-      setNotificationQueryCacheEntry(cacheKey, data);
+      // A cleared request may finish after its replacement for the same URL.
+      if (notificationQueryPromiseCache.get(cacheKey) === requestPromise) {
+        setNotificationQueryCacheEntry(cacheKey, data);
+      }
       return data;
     })
     .finally(() => {
-      notificationQueryPromiseCache.delete(cacheKey);
+      if (notificationQueryPromiseCache.get(cacheKey) === requestPromise) {
+        notificationQueryPromiseCache.delete(cacheKey);
+      }
     });
 
   notificationQueryPromiseCache.set(cacheKey, requestPromise);

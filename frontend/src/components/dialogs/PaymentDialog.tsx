@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
 import { Check, Printer } from 'lucide-react';
 import ModernDialog from './ModernDialog';
 import React from 'react';
@@ -11,6 +11,7 @@ import { Input } from '../ui/macos';
 import { useTranslation } from '../../i18n/useTranslation';
 import type { Appointment } from '../../types/domain/clinic';
 import { getRegistrarPaymentSummary } from '../../api/registrarPayments';
+import { getAuthSessionGeneration } from '../../api/client';
 import { formatPreviewList, getPaymentTicketSource, getRegistrarPaymentRefs } from '../../pages/registrar/registrarHelpers';
 import type { RegistrarPaymentInput, RegistrarPaymentSummary } from '../../api/registrarPayments';
 
@@ -22,20 +23,125 @@ interface PaymentDialogProps {
   onPrintTicket?: (appointment?: unknown) => void;
 }
 
+interface RecoveryIdentity {
+  patient: number | null;
+  refs: string[];
+  legacy: string | null;
+  anonymous: number | null;
+}
+
+interface RecoveryEntry {
+  identity: RecoveryIdentity;
+  phase: 'pending' | 'unconfirmed' | 'review';
+  attempt: RegistrarPaymentInput;
+}
+
+interface PaymentRecoveryScope {
+  generation: number;
+  entries: Map<string, RecoveryEntry>;
+  anonymousRows: WeakMap<Appointment, number>;
+  nextAnonymous: number;
+}
+
+function newRecoveryScope(generation: number): PaymentRecoveryScope {
+  return { generation, entries: new Map(), anonymousRows: new WeakMap(), nextAnonymous: 0 };
+}
+
+function positiveIdentity(value: unknown): number | null {
+  if (typeof value !== 'number' && !(typeof value === 'string' && /^\d+$/.test(value))) return null;
+  const id = Number(value);
+  return Number.isSafeInteger(id) && id > 0 ? id : null;
+}
+
+function legacyIdentity(value: unknown): string | null {
+  if (typeof value === 'string' && value.trim() !== '') return value;
+  if (typeof value === 'number' && Number.isSafeInteger(value) && value > 0) return String(value);
+  return null;
+}
+
+function exactRecoveryKey(identity: RecoveryIdentity): string | null {
+  return identity.patient !== null && identity.refs.length > 0
+    ? JSON.stringify([identity.patient, identity.refs]) : null;
+}
+
+function overlapsRecovery(left: RecoveryIdentity, right: RecoveryIdentity): boolean {
+  if (left.patient !== null && right.patient !== null && left.patient !== right.patient) return false;
+  if (left.refs.length && right.refs.length) return left.refs.some(ref => right.refs.includes(ref));
+  if (left.legacy !== null && right.legacy !== null) return left.legacy === right.legacy;
+  // Unidentified rows can only match the same in-memory row object. Never
+  // equate two unrelated missing identifiers or infer an amount from labels.
+  return left.anonymous !== null && left.anonymous === right.anonymous;
+}
+
 const PaymentDialog = (props: PaymentDialogProps) => {
   const { paymentMethods } = usePaymentMethods({ enableBackendFetch: true });
   const { appointment, isOpen } = props;
+  const generation = getAuthSessionGeneration();
+  const recovery = useRef<PaymentRecoveryScope>(newRecoveryScope(generation));
+  if (recovery.current.generation !== generation) recovery.current = newRecoveryScope(generation);
+  const scope = recovery.current;
+  const refs = appointment ? getRegistrarPaymentRefs(appointment as Record<string, unknown>) : [];
+  const strictRefs = refs.length > 0 && refs.every(ref => positiveIdentity(ref.record_id) !== null);
+  const patient = positiveIdentity(appointment?.patient_id);
+  const legacy = legacyIdentity(appointment?.id);
+  let anonymous: number | null = null;
+  if (appointment && !strictRefs && legacy === null) {
+    anonymous = scope.anonymousRows.get(appointment) ?? ++scope.nextAnonymous;
+    scope.anonymousRows.set(appointment, anonymous);
+  }
+  const identity: RecoveryIdentity = {
+    patient,
+    refs: strictRefs ? refs.map(ref => `${ref.record_kind}:${ref.record_id}`) : [],
+    legacy,
+    anonymous,
+  };
+  const exactKey = exactRecoveryKey(identity);
+  const sessionKey = JSON.stringify([generation, patient, identity.refs.length ? identity.refs : [legacy, anonymous]]);
+  const entryKey = exactKey ?? sessionKey;
+  const currentScope = () => getAuthSessionGeneration() === generation && recovery.current === scope;
+
+  const pendingConflict = useCallback(() => currentScope() &&
+    [...scope.entries.values()].some(entry => entry.phase === 'pending' && overlapsRecovery(entry.identity, identity)),
+  [generation, scope, sessionKey]);
+  const beginAttempt = useCallback((attempt: RegistrarPaymentInput) => {
+    if (!currentScope() || pendingConflict()) return false;
+    scope.entries.set(entryKey, { identity, phase: 'pending', attempt });
+    return true;
+  }, [generation, scope, entryKey, pendingConflict]);
+  const settleAttempt = useCallback((attempt: RegistrarPaymentInput, confirmed: boolean) => {
+    if (!currentScope()) return;
+    const entry = scope.entries.get(entryKey);
+    if (!entry || entry.attempt !== attempt || entry.phase !== 'pending') return;
+    if (confirmed) scope.entries.delete(entryKey);
+    else entry.phase = 'unconfirmed';
+  }, [generation, scope, entryKey]);
+  const markReviewed = useCallback((attempt: RegistrarPaymentInput) => {
+    if (!currentScope()) return;
+    const entry = scope.entries.get(entryKey);
+    if (entry && entry.attempt === attempt && entry.phase === 'unconfirmed') entry.phase = 'review';
+  }, [generation, scope, entryKey]);
   if (!isOpen || !appointment) return null;
 
-  // Scope the entire form to one opening and selection, before any effects run.
-  const refs = getRegistrarPaymentRefs(appointment as Record<string, unknown>);
-  const sessionKey = JSON.stringify([refs.length ? refs : appointment.id, appointment.patient_id ?? null]);
-  return <PaymentSession key={sessionKey} {...props} appointment={appointment} paymentMethods={paymentMethods} />;
+  const matching = [...scope.entries.values()].filter(entry => overlapsRecovery(entry.identity, identity));
+  const exact = exactKey === null ? undefined : scope.entries.get(exactKey);
+  const resumedAttempt = exact?.phase === 'unconfirmed' && matching.length === 1 ? exact.attempt : null;
+  const requiresReview = resumedAttempt === null && matching.length > 0;
+  return <PaymentSession key={sessionKey} {...props} appointment={appointment} paymentMethods={paymentMethods}
+    authGeneration={generation} resumedAttempt={resumedAttempt} requiresReview={requiresReview}
+    pendingConflict={pendingConflict} beginAttempt={beginAttempt} settleAttempt={settleAttempt}
+    markReviewed={markReviewed} />;
 };
 
 interface PaymentSessionProps extends PaymentDialogProps {
   appointment: Appointment;
   paymentMethods: ReturnType<typeof usePaymentMethods>['paymentMethods'];
+  authGeneration: number;
+  resumedAttempt: RegistrarPaymentInput | null;
+  requiresReview: boolean;
+  pendingConflict: () => boolean;
+  beginAttempt: (attempt: RegistrarPaymentInput) => boolean;
+  settleAttempt: (attempt: RegistrarPaymentInput, confirmed: boolean) => void;
+  markReviewed: (attempt: RegistrarPaymentInput) => void;
 }
 
 const PaymentSession = ({
@@ -44,6 +150,13 @@ const PaymentSession = ({
   appointment,
   onPaymentSuccess,
   onPrintTicket,
+  authGeneration,
+  resumedAttempt,
+  requiresReview,
+  pendingConflict,
+  beginAttempt,
+  settleAttempt,
+  markReviewed,
 }: PaymentSessionProps) => {
   const { t: rawT } = useTranslation(); const t = rawT;
   const [paymentAmount, setPaymentAmount] = useState('');
@@ -55,7 +168,10 @@ const PaymentSession = ({
   const [isLoading, setIsLoading] = useState(true);
   const [reload, setReload] = useState(0);
   const processingRef = useRef(false);
-  const unconfirmed = useRef<RegistrarPaymentInput | null>(null);
+  const unconfirmed = useRef<RegistrarPaymentInput | null>(resumedAttempt);
+  const [manualReviewOnly] = useState(requiresReview);
+  const [reviewRequired, setReviewRequired] = useState(requiresReview);
+  const explicitReview = useRef(false);
   const [balanceChanged, setBalanceChanged] = useState(false);
   const sessionRef = useRef(0);
 
@@ -64,6 +180,7 @@ const PaymentSession = ({
   const [selectedRecord] = useState(appointment);
   useEffect(() => {
     const session = ++sessionRef.current;
+    const isCurrent = () => session === sessionRef.current && authGeneration === getAuthSessionGeneration();
     setSummary(null);
     setPaymentAmount('');
     setIsLoading(true);
@@ -72,27 +189,40 @@ const PaymentSession = ({
     setErrors({});
     setIsProcessing(false);
     processingRef.current = false;
+    if (!isCurrent()) return;
+    const wasPending = pendingConflict();
     getRegistrarPaymentSummary(selectedRecord as Record<string, unknown>)
       .then((data) => {
-        if (session !== sessionRef.current) return;
+        if (!isCurrent()) return;
         if (!data.snapshot?.trim()) throw new Error('Missing payment snapshot');
         const attempt = unconfirmed.current;
         const changed = attempt !== null && attempt.payment_snapshot !== data.snapshot;
         setSummary(data);
         setBalanceChanged(changed);
+        if (manualReviewOnly && !attempt) {
+          // Missing identity cannot restore any old amount. Require an
+          // explicit balance read, then still let the operator enter a new
+          // amount manually. No default to full debt in this opening.
+          setPaymentAmount('');
+          const mustReview = !explicitReview.current || wasPending || pendingConflict();
+          setReviewRequired(mustReview);
+          if (mustReview) setErrors({ request: 'misc.pd_payment_unconfirmed' });
+          return;
+        }
         // A new balance does not tell us whose payment changed it. Require a
         // fresh opening for a top-up instead of pre-filling a second charge.
         setPaymentAmount(changed ? '' : String(attempt?.amount ?? data.remaining_amount));
         if (attempt && !changed) setPaymentMethod(attempt.method);
+        if (changed && attempt) markReviewed(attempt);
       })
       .catch(() => {
-        if (session === sessionRef.current) setErrors({ request: 'admin2.bill_load_error' });
+        if (isCurrent()) setErrors({ request: 'admin2.bill_load_error' });
       })
       .finally(() => {
-        if (session === sessionRef.current) setIsLoading(false);
+        if (isCurrent()) setIsLoading(false);
       });
     return () => { sessionRef.current += 1; };
-  }, [selectedRecord, reload]);
+  }, [selectedRecord, reload, authGeneration, manualReviewOnly, pendingConflict, markReviewed]);
 
   const validateForm = () => {
     const newErrors: Record<string, string> = {};
@@ -110,26 +240,42 @@ const PaymentSession = ({
   };
 
   const handlePayment = async () => {
-    if (processingRef.current || balanceChanged || !summary?.can_pay || !onPaymentSuccess) return;
+    if (authGeneration !== getAuthSessionGeneration()) {
+      setSummary(null);
+      setPaymentAmount('');
+      setErrors({ request: 'misc.pd_payment_unconfirmed' });
+      return;
+    }
+    if (processingRef.current || pendingConflict() || balanceChanged || reviewRequired || !summary?.can_pay || !onPaymentSuccess) return;
     if (!validateForm()) return;
-
-    processingRef.current = true;
-    setIsProcessing(true);
-    const session = sessionRef.current;
 
     const attempt = {
       amount: Number(paymentAmount), method: paymentMethod,
       payment_snapshot: summary.snapshot,
     };
+    const pending = unconfirmed.current;
+    if (pending && (pending.amount !== attempt.amount || pending.method !== attempt.method ||
+      pending.payment_snapshot !== attempt.payment_snapshot)) {
+      setErrors({ request: 'misc.pd_payment_unconfirmed' });
+      return;
+    }
+    if (!beginAttempt(attempt)) return;
+    processingRef.current = true;
+    setIsProcessing(true);
+    const session = sessionRef.current;
+    const isCurrent = () => session === sessionRef.current && authGeneration === getAuthSessionGeneration();
     try {
       const result = await onPaymentSuccess(attempt);
       if (!result?.snapshot) throw new Error('Payment receipt is missing');
-      if (session !== sessionRef.current) return;
+      settleAttempt(attempt, true);
+      if (!isCurrent()) return;
+      unconfirmed.current = null;
       setSummary(result);
       setIsPaid(true);
       toast.success(t('admin2.bill_pay_recorded'));
     } catch {
-      if (session !== sessionRef.current) return;
+      settleAttempt(attempt, false);
+      if (!isCurrent()) return;
       logger.error('Registrar payment was not confirmed');
       unconfirmed.current = attempt;
       setSummary(null);
@@ -137,7 +283,7 @@ const PaymentSession = ({
       setErrors({ request: 'misc.pd_payment_unconfirmed' });
       toast.error(t('misc.pd_payment_unconfirmed'));
     } finally {
-      if (session === sessionRef.current) {
+      if (isCurrent()) {
         processingRef.current = false;
         setIsProcessing(false);
       }
@@ -153,6 +299,7 @@ const PaymentSession = ({
     onClose();
   };
 
+  const exactRetry = unconfirmed.current !== null && summary?.snapshot === unconfirmed.current.payment_snapshot;
   const records = appointment.grouped_records ?? [];
   const visits = summary?.visits.filter(visit => Number(visit.remaining_amount) > 0) ?? [];
   const services = formatPreviewList(appointment.services);
@@ -185,7 +332,7 @@ const PaymentSession = ({
           variant: 'success',
           icon: isProcessing ? null : <Check size={16} />,
           onClick: handlePayment,
-          disabled: isProcessing || isLoading || balanceChanged || !summary?.can_pay || !onPaymentSuccess,
+          disabled: isProcessing || isLoading || balanceChanged || reviewRequired || (manualReviewOnly && !paymentAmount) || !summary?.can_pay || !onPaymentSuccess,
         },
       ];
 
@@ -212,7 +359,10 @@ const PaymentSession = ({
       {balanceChanged && <p role="alert">{t('misc.pd_balance_changed')}</p>}
       {errors.request && <div role="alert">
         <p>{t(errors.request)}</p>
-        <button type="button" onClick={() => setReload((value) => value + 1)}>{t('common.refresh')}</button>
+        <button type="button" onClick={() => {
+          explicitReview.current = true;
+          setReload((value) => value + 1);
+        }}>{t('common.refresh')}</button>
       </div>}
       {summary && <dl className="payment-patient-card" aria-live="polite">
         <dt>{t('admin2.bill_stat_total_amount')}</dt><dd>{money(summary.total_amount)} {currency}</dd>
@@ -283,7 +433,7 @@ const PaymentSession = ({
                 aria-invalid={!!errors.amount}
                 aria-describedby={errors.amount ? 'payment-amount-error' : undefined}
                 value={paymentAmount}
-                disabled={isProcessing || isLoading || balanceChanged || !summary?.can_pay}
+                disabled={isProcessing || isLoading || balanceChanged || reviewRequired || exactRetry || !summary?.can_pay}
                 min="0.01"
                 step="0.01"
                 max={summary ? String(summary.remaining_amount) : undefined}
@@ -317,7 +467,7 @@ const PaymentSession = ({
                   <button
                     key={method.value}
                     type="button"
-                    disabled={isProcessing || isLoading || balanceChanged || !summary?.can_pay}
+                    disabled={isProcessing || isLoading || balanceChanged || reviewRequired || exactRetry || !summary?.can_pay}
                     onClick={() => {
                       setPaymentMethod(method.value);
                       if (errors.method) {

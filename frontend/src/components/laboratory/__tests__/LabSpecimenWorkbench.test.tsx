@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ThemeProvider } from '../../../contexts/ThemeContext';
 import type { LabSpecimen } from '../../../types/features/labWorkspace';
@@ -37,6 +37,116 @@ describe('Lab v2 specimen workbench', () => {
 
     const accept = await screen.findByRole('button', { name: 'Принять пробу' });
     expect(accept.style.boxShadow).toContain('0 2px 8px');
+  });
+
+  it('blocks stale specimen actions after same-order refresh fails and restores them only after a fresh read', async () => {
+    const initial = { ...specimen, available_actions: ['accept', 'hold'] };
+    const accepted = { ...specimen, status: 'accepted', revision: 4, available_actions: ['hold'] };
+    const held = { ...specimen, status: 'held', revision: 5, available_actions: ['accept'] };
+    api.list.mockResolvedValueOnce({ items: [initial], data_status: 'known' })
+      .mockRejectedValueOnce({ status: 503 })
+      .mockResolvedValueOnce({ items: [accepted], data_status: 'known' })
+      .mockResolvedValueOnce({ items: [held], data_status: 'known' });
+    api.addEvent.mockResolvedValueOnce(accepted).mockResolvedValueOnce(held);
+    const onPendingChange = vi.fn();
+    render(<ThemeProvider><LabSpecimenWorkbench orderId={502} visitId={91} activeReportId={null} services={[]}
+      onChanged={vi.fn()} onPendingChange={onPendingChange} onOrderEstablished={vi.fn()} /></ThemeProvider>);
+
+    const accept = await screen.findByRole('button', { name: 'Принять пробу' });
+    expect(accept).toBeEnabled();
+    fireEvent.change(screen.getByRole('textbox', { name: 'Штрихкод пробы этого заказа' }), {
+      target: { value: specimen.barcode },
+    });
+    expect(screen.getByRole('button', { name: 'Найти пробу' })).toBeEnabled();
+    fireEvent.click(accept);
+    await screen.findByText(/не удалось загрузить данные о пробах/i);
+    await waitFor(() => expect(onPendingChange).toHaveBeenLastCalledWith(false));
+    expect(api.list).toHaveBeenCalledTimes(2);
+    expect(api.addEvent).toHaveBeenCalledTimes(1);
+    expect(api.addEvent).toHaveBeenCalledWith(701, {
+      action: 'accept', expected_revision: 3, request_id: expect.any(String),
+    });
+
+    // Deliberately do not require the old rows to be hidden. The policy under
+    // test is that neither a retained nor an undisplayed stale snapshot can
+    // enable another operation. Soft assertions let recovery run even on RED.
+    for (const name of ['Принять пробу', 'Удержать пробу', 'Зарегистрировать пробу', 'Найти пробу']) {
+      const button = screen.queryByRole<HTMLButtonElement>('button', { name });
+      expect.soft(button === null || button.disabled, `stale action: ${name}`).toBe(true);
+    }
+    expect(api.scan).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Обновить' }));
+    const hold = await screen.findByRole('button', { name: 'Удержать пробу' });
+    await waitFor(() => expect(hold).toBeEnabled());
+    expect(screen.queryByRole('button', { name: 'Принять пробу' })).not.toBeInTheDocument();
+    expect(screen.queryByText(/не удалось загрузить данные о пробах/i)).not.toBeInTheDocument();
+    expect(api.list).toHaveBeenCalledTimes(3);
+    expect(api.list).toHaveBeenLastCalledWith(502, expect.any(AbortSignal));
+
+    fireEvent.click(hold);
+    fireEvent.change(screen.getByRole('textbox', { name: 'Причина' }), { target: { value: 'SYNTHETIC-RETRY' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Сохранить' }));
+    await waitFor(() => expect(api.addEvent).toHaveBeenLastCalledWith(701, {
+      action: 'hold', expected_revision: 4, reason: 'SYNTHETIC-RETRY', request_id: expect.any(String),
+    }));
+    await waitFor(() => expect(onPendingChange).toHaveBeenLastCalledWith(false));
+    expect(api.addEvent).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps list retry available after an older scan fails and blocks native scan submission on stale data', async () => {
+    const initial = { ...specimen, available_actions: ['accept', 'hold'] };
+    const accepted = { ...specimen, status: 'accepted', revision: 4, available_actions: ['hold'] };
+    let rejectScan: (reason: unknown) => void = () => { throw new Error('scan not started'); };
+    api.scan.mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectScan = reject; }));
+    api.list.mockResolvedValueOnce({ items: [initial], data_status: 'known' })
+      .mockRejectedValueOnce({ status: 503 })
+      .mockResolvedValueOnce({ items: [accepted], data_status: 'known' });
+    api.addEvent.mockResolvedValueOnce(accepted);
+    const onPendingChange = vi.fn();
+    render(<ThemeProvider><LabSpecimenWorkbench orderId={502} visitId={91} activeReportId={null} services={[]}
+      onChanged={vi.fn()} onPendingChange={onPendingChange} onOrderEstablished={vi.fn()} /></ThemeProvider>);
+
+    const barcode = await screen.findByRole('textbox', { name: 'Штрихкод пробы этого заказа' });
+    fireEvent.change(barcode, { target: { value: specimen.barcode } });
+    fireEvent.click(screen.getByRole('button', { name: 'Найти пробу' }));
+    expect(api.scan).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Принять пробу' }));
+    await screen.findByText(/не удалось загрузить данные о пробах/i);
+    await waitFor(() => expect(onPendingChange).toHaveBeenLastCalledWith(false));
+    expect(screen.getByRole('button', { name: 'Обновить' })).toBeEnabled();
+    expect(api.list).toHaveBeenCalledTimes(2);
+
+    await act(async () => { rejectScan({ status: 404 }); });
+    // Direct submit represents the native form pathway (e.g. Enter), not a
+    // click on the already-disabled scan button. No real keyboard/browser.
+    const scanForm = barcode.closest('form');
+    expect(scanForm).not.toBeNull();
+    fireEvent.submit(scanForm!);
+    expect(api.scan).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole('button', { name: 'Найти пробу' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Принять пробу' })).toBeDisabled();
+    expect(api.addEvent).toHaveBeenCalledTimes(1);
+
+    const retry = screen.getByRole('button', { name: 'Обновить' });
+    expect(retry).toBeEnabled();
+    fireEvent.click(retry);
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Удержать пробу' })).toBeEnabled());
+    expect(screen.queryByRole('button', { name: 'Принять пробу' })).not.toBeInTheDocument();
+    expect(api.list).toHaveBeenCalledTimes(3);
+  });
+
+  it('keeps actual list 404 distinct from a failed refresh of an existing order', async () => {
+    const initial = { ...specimen, available_actions: ['accept'] };
+    api.list.mockResolvedValueOnce({ items: [initial], data_status: 'known' }).mockRejectedValueOnce({ status: 404 });
+    api.addEvent.mockResolvedValueOnce({ ...specimen, status: 'accepted', revision: 4, available_actions: [] });
+    render(<ThemeProvider><LabSpecimenWorkbench orderId={502} visitId={91} activeReportId={null} services={[]}
+      onChanged={vi.fn()} onPendingChange={vi.fn()} onOrderEstablished={vi.fn()} /></ThemeProvider>);
+    fireEvent.click(await screen.findByRole('button', { name: 'Принять пробу' }));
+    await screen.findByText(/данные о пробах сейчас недоступны/i);
+    expect(screen.queryByText(specimen.barcode)).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Принять пробу' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Обновить' })).not.toBeInTheDocument();
+    expect(api.list).toHaveBeenCalledTimes(2);
   });
 
   it('establishes an order against an explicitly selected visit test before a report exists', async () => {

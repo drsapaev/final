@@ -3,12 +3,30 @@
  * Кнопка чата для хедера (macOS стиль)
  */
 
-import { lazy, Suspense, useState, useEffect, useRef } from 'react';
+import { Component, lazy, Suspense, useState, useEffect, useRef, type ReactNode } from 'react';
 import { MessageCircle } from 'lucide-react';
 import { useChat } from '../../hooks/useChat';
 import { useTranslation } from '../../i18n/useTranslation';
+import Alert from '../ui/macos/Alert';
+import Button from '../ui/macos/Button';
 
 const ChatWindow = lazy(() => import('./ChatWindow'));
+// The chat is an optional overlay. A rejected lazy import must never
+// propagate to AppProviders and unmount a dirty clinical screen behind it.
+class ChatWindowBoundary extends Component<
+    { children: ReactNode; fallback: ReactNode },
+    { failed: boolean }
+> {
+    state = { failed: false };
+
+    static getDerivedStateFromError() {
+        return { failed: true };
+    }
+
+    render() {
+        return this.state.failed ? this.props.fallback : this.props.children;
+    }
+}
 
 /**
  * Кнопка открытия чата с бейджем непрочитанных сообщений
@@ -99,9 +117,29 @@ const ChatButton = () => {
             </button>
 
             {hasOpened && (
-                <Suspense fallback={<span role="status" aria-live="polite">{t('common.loading')}</span>}>
-                    <ChatWindow isOpen={isOpen} onClose={() => setIsOpen(false)} />
-                </Suspense>
+                <ChatWindowBoundary fallback={isOpen ? (
+                    <Alert
+                        type="warning"
+                        title={t('legacy.chatWindowLoadError')}
+                        description={t('legacy.chatWindowLoadRecovery')}
+                        action={<Button type="button" variant="outline" onClick={() => setIsOpen(false)}>{t('legacy.chatWindowLoadDismiss')}</Button>}
+                        style={{
+                            position: 'fixed',
+                            top: 'var(--mac-spacing-4, 16px)',
+                            right: 'var(--mac-spacing-4, 16px)',
+                            width: '360px',
+                            maxWidth: 'calc(100vw - 32px)',
+                            boxSizing: 'border-box',
+                            background: 'var(--mac-bg-primary)',
+                            border: '1px solid var(--mac-border)',
+                            zIndex: 'var(--z-popover, 600)',
+                        }}
+                    />
+                ) : null}>
+                    <Suspense fallback={<span role="status" aria-live="polite">{t('common.loading')}</span>}>
+                        <ChatWindow isOpen={isOpen} onClose={() => setIsOpen(false)} />
+                    </Suspense>
+                </ChatWindowBoundary>
             )}
         </>
     );

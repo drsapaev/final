@@ -25,7 +25,8 @@
  * @param {Function} deps.loadAppointments - reload function
  */
 import { useCallback } from 'react';
-import { api } from '../../api/client';
+import { api, getAuthSessionGeneration } from '../../api/client';
+import type { AuthSessionRequestConfig } from '../../api/client';
 import logger from '../../utils/logger';
 import notify from '../../services/notify';
 import { getErrorMessage } from '../../utils/errorHandler';
@@ -85,11 +86,17 @@ export const useRegistrarActions = ({ appointments, loadAppointments }: {
     }
 
     const command = { ...payload, action, records };
-    const response = action === 'mark_paid'
-      ? await api.post('/registrar/records/actions', command, {
-          headers: await registrarPaymentHeaders(command),
-        })
-      : await api.post('/registrar/records/actions', command);
+    if (action === 'mark_paid') {
+      const expectedAuthSessionGeneration = getAuthSessionGeneration();
+      const headers = await registrarPaymentHeaders(command);
+      if (getAuthSessionGeneration() !== expectedAuthSessionGeneration) {
+        throw new Error('Payment session changed. Refresh payment details.');
+      }
+      const config: AuthSessionRequestConfig = { headers, expectedAuthSessionGeneration };
+      const response = await api.post('/registrar/records/actions', command, config);
+      return response.data;
+    }
+    const response = await api.post('/registrar/records/actions', command);
     return response.data;
   }, []);
 

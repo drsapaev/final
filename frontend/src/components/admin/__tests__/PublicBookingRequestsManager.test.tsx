@@ -1,5 +1,5 @@
 import React from 'react';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { StaffPublicBookingRequest } from '../../../api/adminPublicBookingRequests';
 
@@ -153,13 +153,15 @@ describe('PublicBookingRequestsManager', () => {
     render(<PublicBookingRequestsManager />);
 
     expect(await screen.findByText('SYNTHETIC Patient 0')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'admin2.pbr_load_more' }));
+    fireEvent.click(screen.getByText('admin2.pbr_load_more', { selector: 'button' }));
     await waitFor(() => expect(mocks.list).toHaveBeenNthCalledWith(
       2,
       { status: 'pending', offset: 50 },
     ));
 
-    fireEvent.click(screen.getAllByRole('button', { name: 'admin2.pbr_confirm' })[0]);
+    const article = screen.getByText('SYNTHETIC Patient 0').closest('article');
+    if (!article) throw new Error('Expected the first booking request in an article');
+    fireEvent.click(within(article).getByRole('button', { name: 'admin2.pbr_confirm' }));
     await waitFor(() => expect(mocks.confirm).toHaveBeenCalledWith(firstPage[0].id, 7));
     await waitFor(() => expect(mocks.list).toHaveBeenCalledTimes(3));
     expect(await screen.findByText('SYNTHETIC Refreshed Patient')).toBeInTheDocument();

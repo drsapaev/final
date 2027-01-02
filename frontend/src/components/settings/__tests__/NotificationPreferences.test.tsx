@@ -29,6 +29,7 @@ vi.mock('../../../api/client', () => ({
     put: apiPut,
   },
   me,
+  getAuthSessionGeneration: () => 1,
 }));
 
 vi.mock('../../../stores/auth', () => ({
@@ -78,6 +79,7 @@ const baseSettings = {
   sms_emergency: true,
   push_appointment_reminder: true,
   push_appointment_confirmation: true,
+  push_system_updates: false,
   push_payment_receipt: false,
   reminder_time_before: 30,
   quiet_hours_start: '22:00',
@@ -160,6 +162,30 @@ describe('NotificationPreferences', () => {
     expect(push).toBeChecked();
   });
 
+  it('keeps mandatory events enabled and saves queue pushes independently of appointment confirmations', async () => {
+    notificationGetPolicy.mockResolvedValueOnce({
+      policy: { event_controls: { lab_critical_result: false, billing_alert: { desktop: false } } },
+    });
+    renderPreferences(<NotificationPreferences />);
+    const queue = await screen.findByRole('switch', { name: 'Push уведомления: Очередь и системные обновления' });
+    const confirmations = screen.getByRole('switch', { name: 'Push уведомления: Подтверждения записи' });
+    expect(queue).not.toBeChecked();
+    expect(confirmations).toBeChecked();
+    fireEvent.click(queue);
+    fireEvent.click(screen.getByRole('button', { name: 'Загрузить anti-noise policy' }));
+    await screen.findByText(/Эти обязательные оповещения/);
+    for (const name of ['Критический результат лаборатории', 'Security alert', 'Billing alert']) {
+      const control = screen.getByRole('switch', { name: 'Realtime: ' + name });
+      expect(control).toBeChecked();
+      expect(control).toBeDisabled();
+    }
+    fireEvent.click(screen.getByRole('button', { name: /сохранить настройки/i }));
+    await waitFor(() => expect(notificationUpdateSettings).toHaveBeenCalledWith(
+      20, expect.objectContaining({ push_system_updates: true, push_appointment_confirmation: true })
+    ));
+    expect(notificationUpdatePolicy).not.toHaveBeenCalled();
+  });
+
   it.each(['success', 'failure'])('keeps an unsaved policy draft after same-user channel refresh %s', async (outcome) => {
     renderPreferences(<NotificationPreferences />);
     await screen.findByText('Каналы уведомлений');
@@ -186,6 +212,24 @@ describe('NotificationPreferences', () => {
       20, expect.objectContaining({ dnd: expect.objectContaining({ enabled: true }) })
     ));
     expect(notificationUpdateSettings).not.toHaveBeenCalled();
+  });
+
+  it('keeps the draft and retries an ambiguous policy write only on explicit save', async () => {
+    notificationUpdatePolicy.mockRejectedValueOnce(new Error('Policy transport failed'));
+    renderPreferences(<NotificationPreferences />);
+    await screen.findByText('Каналы уведомлений');
+    fireEvent.click(screen.getByRole('button', { name: 'Загрузить anti-noise policy' }));
+    const dnd = await screen.findByRole('switch', { name: 'Do Not Disturb' });
+    fireEvent.click(dnd);
+    const save = screen.getByRole('button', { name: /сохранить настройки/i });
+    fireEvent.click(save);
+    await screen.findByText('Policy transport failed');
+    expect(dnd).toBeChecked();
+    expect(notificationUpdatePolicy).toHaveBeenCalledTimes(1);
+    expect(apiPut).not.toHaveBeenCalled();
+    fireEvent.click(save);
+    await waitFor(() => expect(notificationUpdatePolicy).toHaveBeenCalledTimes(2));
+    expect(notificationUpdatePolicy.mock.calls[1]).toEqual(notificationUpdatePolicy.mock.calls[0]);
   });
 
   it('does not carry a policy draft to a different user on channel refresh', async () => {
@@ -257,6 +301,7 @@ describe('NotificationPreferences', () => {
     const eventControls = {
       appointment_reminder: { realtime_enabled: false, channels: { email: true, sms: false } },
       payment_notification: false,
+      security_alert: { desktop: false, channels: { push: false } },
     };
     notificationGetPolicy.mockResolvedValue({
       policy: { family_controls: familyControls, event_controls: eventControls },

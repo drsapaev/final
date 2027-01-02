@@ -10,7 +10,6 @@ from app.services.notifications_pkg._base import (
     NotificationSenderMixinBase,
     Session,
     User,
-    datetime,
     logger,
 )
 
@@ -104,7 +103,7 @@ class SystemMixin(NotificationSenderMixinBase):
                 entity_type="visit",
                 entity_id=str(visit.id),
                 payload_snapshot=payload_snapshot,
-                deep_link="/admin/all-free-requests",
+                deep_link=None,
             )
             logger.info(
                 "[FIX:NOTIFICATIONS] created all_free_requested delivery",

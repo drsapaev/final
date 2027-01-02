@@ -12,8 +12,12 @@ from fastapi import BackgroundTasks, HTTPException
 
 from app.api.v1.endpoints.notifications import (
     _assert_doctor_can_notify_patient_visit,
-    send_appointment_reminder as send_appointment_reminder_route,
     send_notification,
+)
+from app.api.v1.endpoints.notifications import (
+    send_appointment_reminder as send_appointment_reminder_route,
+)
+from app.api.v1.endpoints.notifications import (
     test_notifications as _test_notifications_route,
 )
 from app.models.lab import LabOrder, LabResult
@@ -22,7 +26,11 @@ from app.models.notification import (
     NotificationEvent,
     NotificationHistory,
 )
-from app.models.user_profile import UserNotificationSettings, UserPreferences, UserProfile
+from app.models.user_profile import (
+    UserNotificationSettings,
+    UserPreferences,
+    UserProfile,
+)
 from app.schemas.notification import SendNotificationRequest
 from app.services.notification_platform_service import NotificationPlatformService
 from app.services.notifications_pkg import NotificationSenderService
@@ -56,6 +64,10 @@ def _attach_notification_preferences(
         "lab_new_study",
         "lab_result_sent_confirmation",
         "lab_critical_result",
+        "queue_call",
+        "queue_position",
+        "queue_reminder",
+        "diagnostics_return_needed",
     ],
 )
 def test_lab_and_other_system_push_events_honor_system_updates_opt_out(
@@ -266,6 +278,9 @@ async def test_lab_ready_inbox_and_sms_deliveries_are_not_repeated(
 
     test_patient.user_id = admin_user.id
     db_session.flush()
+    _attach_notification_preferences(
+        db_session, user_id=admin_user.id, preferences_values={"sms_notifications": True},
+    )
     order = SimpleNamespace(id=83, patient_id=test_patient.id)
     created_event_types = []
 
@@ -493,11 +508,11 @@ async def test_critical_lab_alert_reuses_existing_inbox_deliveries(
 async def test_notification_endpoint_rejects_unsupported_and_scheduled_requests(
     db_session, admin_user
 ):
-    base = dict(
-        recipient_id=1,
-        notification_type="payment_notification",
-        channels=["email"],
-    )
+    base = {
+        "recipient_id": 1,
+        "notification_type": "payment_notification",
+        "channels": ["email"],
+    }
 
     with pytest.raises(HTTPException) as scheduled:
         await send_notification(
@@ -923,7 +938,10 @@ async def test_appointment_confirmation_does_not_repeat_push_in_visit_confirmati
         id=91,
         patient_id=72,
         patient=patient,
-        doctor=SimpleNamespace(name="Synthetic Doctor", specialty="General"),
+        doctor=SimpleNamespace(
+            user=SimpleNamespace(full_name="Synthetic Doctor", username="synthetic-doctor"),
+            specialty="General",
+        ),
         appointment_date=datetime(2026, 11, 15).date(),
         appointment_time="09:15",
         department_key="general",
@@ -957,3 +975,36 @@ async def test_appointment_confirmation_does_not_repeat_push_in_visit_confirmati
     push.assert_awaited_once()
     visit_confirmation.assert_awaited_once()
     assert visit_confirmation.await_args.kwargs["send_push_notification"] is False
+    assert "Synthetic Doctor" in push.await_args.kwargs["message"]
+    assert "09:15" in push.await_args.kwargs["message"]
+    assert visit_confirmation.await_args.kwargs["doctor_name"] == "Synthetic Doctor"
+    assert visit_confirmation.await_args.kwargs["visit_date"] == datetime(2026, 11, 15, 9, 15)
+
+
+@pytest.mark.asyncio
+async def test_confirmation_with_real_doctor_relation_includes_local_time(db_session, admin_user):
+    from app.models.appointment import Appointment
+    from app.models.clinic import Doctor
+    from app.models.patient import Patient
+    from app.services.notifications_pkg import NotificationSenderService
+
+    doctor = Doctor(user_id=admin_user.id, specialty="cardiology")
+    patient = Patient(first_name="Synthetic", last_name="Patient", user_id=admin_user.id)
+    db_session.add_all([doctor, patient])
+    db_session.flush()
+    when = datetime(2026, 11, 15, 9, 15)
+    appointment = Appointment(patient_id=patient.id, doctor_id=doctor.id,
+                              appointment_date=when.date(), appointment_time="09:15:00")
+    db_session.add(appointment)
+    db_session.commit()
+    sender = NotificationSenderService()
+    sender.send_push = AsyncMock(return_value=True)
+    sender.send_visit_confirmation = AsyncMock(return_value={"email": True})
+    result = await sender.send_appointment_confirmation(db_session, appointment.id)
+    assert result == {"email": True, "inbox": True}
+    sender.send_push.assert_awaited_once()
+    assert "15.11.2026 в 09:15" in sender.send_push.await_args.kwargs["message"]
+    kwargs = sender.send_visit_confirmation.await_args.kwargs
+    assert kwargs["doctor_name"] == (admin_user.full_name or admin_user.username)
+    assert kwargs["visit_date"] == when
+    assert kwargs["send_push_notification"] is False

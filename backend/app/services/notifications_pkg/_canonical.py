@@ -158,8 +158,10 @@ class CanonicalMixin(NotificationSenderMixinBase):
                 return False
 
             platform_service = self._platform_service(db)
-            await platform_service.record_delivery_for_user(
+            inserted: set[str] = set()
+            delivery = await platform_service.record_delivery_for_user(
                 user=recipient,
+                created_ids=inserted,
                 event_type=normalized_event_type,
                 title=title,
                 message=message,
@@ -174,6 +176,21 @@ class CanonicalMixin(NotificationSenderMixinBase):
                 payload_snapshot=self._payload_snapshot(title, message, metadata),
                 deep_link=deep_link,
             )
+            if delivery is None:
+                return False
+            if (
+                inserted and source_module == "lab"
+                and normalized_event_type in {"lab_results", "lab_critical_result"}
+                and self._private_android(recipient)
+            ):
+                # The optional hint cannot invalidate the committed clinical inbox receipt.
+                try:
+                    await self._send_mobile_delivery(
+                        db=db, user=recipient, delivery_id=delivery.delivery_id,
+                        notification_type=normalized_event_type, title="", message="",
+                    )
+                except Exception as exc:
+                    logger.warning("Lab mobile notification failed (%s)", type(exc).__name__)
             logger.info(
                 "[FIX:NOTIFICATIONS] canonical delivery created",
                 extra={
@@ -188,9 +205,8 @@ class CanonicalMixin(NotificationSenderMixinBase):
                 "[FIX:NOTIFICATIONS] canonical delivery failed",
                 extra={
                     "event_type": event_type,
-                    "recipient_id": getattr(recipient, "id", None),
                     "source_module": source_module,
-                    "error": str(exc),
+                    "error_type": type(exc).__name__,
                 },
             )
             return False
@@ -316,7 +332,7 @@ class CanonicalMixin(NotificationSenderMixinBase):
             message=body,
             source_module="lab",
             metadata=metadata,
-            deep_link="/lab/results",
+            deep_link=None,  # The destination depends on the recipient's panel.
             severity="critical" if normalized_type == "lab_critical_result" else "info",
             priority="urgent" if normalized_type == "lab_critical_result" else "high",
             actor_id=getattr(actor_user, "id", None),
@@ -424,7 +440,7 @@ class CanonicalMixin(NotificationSenderMixinBase):
             message=message,
             source_module="queue",
             metadata=metadata,
-            deep_link="/queue",
+            deep_link=None,
             severity="info",
             priority="high",
             actor_id=getattr(actor_user, "id", None),
@@ -468,7 +484,7 @@ class CanonicalMixin(NotificationSenderMixinBase):
                 "patient_id": patient_id,
                 "registration_source": registration_source,
             },
-            deep_link="/registrar/patients",
+            deep_link=None,
             severity="info",
             priority="high",
             actor_id=getattr(actor_user, "id", None),
