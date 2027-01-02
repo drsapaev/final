@@ -200,17 +200,9 @@ def test_parallel_writers_keep_tied_rows_and_broadcast_duplicate_only_once(notif
         with Session(engine) as db:
             service = NotificationPlatformService(db)
             service._broadcast_delivery_with_policy = AsyncMock(return_value=True)
-            next_sequence = service.repository.get_next_sequence_id
-
-            def simultaneous_sequence(**kwargs):
-                value = next_sequence(**kwargs)
-                rendezvous.wait()
-                return value
-
-            if label != "duplicate":
-                service.repository.get_next_sequence_id = simultaneous_sequence
-            else:
-                rendezvous.wait()
+            # Synchronize before either transaction takes the recipient lock.
+            # Waiting inside next_sequence_ids would deadlock the second writer.
+            rendezvous.wait()
             delivery = asyncio.run(service.record_delivery_for_user(
                 user=user, event_type="notification", title="Synthetic", message=label,
             ))
@@ -219,9 +211,19 @@ def test_parallel_writers_keep_tied_rows_and_broadcast_duplicate_only_once(notif
     with ThreadPoolExecutor(max_workers=2) as pool:
         tied = list(pool.map(send, ["first", "second"]))
         duplicates = list(pool.map(send, ["duplicate", "duplicate"]))
-    assert tied[0][1] == tied[1][1]
+    assert sorted(row[1] for row in tied) == [1, 2]
+    assert duplicates[0][1] == duplicates[1][1] == 3
     assert duplicates[0][0] == duplicates[1][0]
     assert sum(row[2] for row in duplicates) == 1
+    # Older data can still contain equal sequence values. Reproduce that
+    # persisted state and verify one-row pages never skip either delivery.
+    from app.models.notification import NotificationDelivery
+
+    with Session(engine) as db:
+        assert db.query(NotificationDelivery).filter(
+            NotificationDelivery.delivery_id.in_([row[0] for row in tied])
+        ).update({NotificationDelivery.sequence_id: 1}) == 2
+        db.commit()
     with Session(engine) as db:
         service = NotificationPlatformService(db)
         ids = []
