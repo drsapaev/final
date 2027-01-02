@@ -57,6 +57,28 @@ def create_display_board_device(
     return device, secret
 
 
+def create_paired_session(
+    db: Session, *, board: DisplayBoard, device_name: str, created_by: int, cabinets: list[str] | None
+) -> tuple[int, str]:
+    """Issue a browser session without generating a retrievable setup credential."""
+    from app.services.display_rooms import save_rooms
+
+    device = DisplayBoardDevice(
+        board_id=board.id,
+        device_name=device_name,
+        secret_hash=get_password_hash(_new_device_secret()),
+        status=DISPLAY_DEVICE_ACTIVE,
+        credential_version=1,
+        created_by=created_by,
+    )
+    db.add(device)
+    db.flush()
+    save_rooms(db, device.id, cabinets, created_by)
+    result = device.id, _issue_display_device_session_token(device, board)
+    db.commit()
+    return result
+
+
 def rotate_display_board_device(
     db: Session, device: DisplayBoardDevice
 ) -> str:

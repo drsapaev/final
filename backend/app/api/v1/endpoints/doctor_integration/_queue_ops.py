@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from functools import partial
 
 from anyio import from_thread
+from fastapi import BackgroundTasks
 
 from app.api.v1.endpoints.doctor_integration._helpers import *  # noqa: F401, F403
 from app.api.v1.endpoints.doctor_integration._helpers import (  # noqa: F401
@@ -49,6 +50,8 @@ from app.schemas.doctor_queue import (
     DoctorQueueStartVisitResponse,
     DoctorQueueTodayResponse,
 )
+from app.services.display_board_state import utc_timestamp
+from app.services.display_websocket import schedule_display_queue_refresh
 from app.services.emr_completion_policy import (
     EMR_REQUIRED_DETAIL,
     requires_saved_emr,
@@ -829,7 +832,7 @@ def call_patient(
             # Reuse the persisted representation used by the board payload.
             # Legacy database columns may return timezone-naive UTC values.
             called_at_iso = (
-                queue_entry.called_at.isoformat()
+                utc_timestamp(queue_entry.called_at)
                 if queue_entry.called_at
                 else called_at_iso
             )
@@ -922,6 +925,7 @@ def start_patient_visit(
             "Lab",
         )
     ),
+    background_tasks: BackgroundTasks = None,
 ):
     """
     Начать прием пациента (статус в процессе)
@@ -1122,6 +1126,7 @@ def start_patient_visit(
         visit.updated_at = changed_at
 
         db.commit()
+        schedule_display_queue_refresh(background_tasks, entry_id)
 
         return {
             "success": True,
