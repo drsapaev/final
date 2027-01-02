@@ -274,6 +274,70 @@ describe('PatientBookingPage', () => {
     expect(mockedResubmitRequest).toHaveBeenCalledTimes(mode === 'resubmit' ? 1 : 0);
   });
 
+  it.each([
+    { locale: 'ru', russian: 'Выбор устарел и был очищен. Проверьте актуальные варианты и выберите время заново.', uzbek: 'Tanlov eskirdi va tozalandi. Joriy variantlarni tekshirib, vaqtni qayta tanlang.' },
+    { locale: 'uz-Latn', russian: 'Выбор устарел и был очищен. Проверьте актуальные варианты и выберите время заново.', uzbek: 'Tanlov eskirdi va tozalandi. Joriy variantlarni tekshirib, vaqtni qayta tanlang.' },
+  ] as const)('localizes an expired selection notice when switching from $locale', async ({ locale, russian, uzbek }) => {
+    const ru = locale === 'ru';
+    const before = ru ? russian : uzbek;
+    const after = ru ? uzbek : russian;
+    savePublicBookingSelection({
+      locale,
+      serviceSlug: 'cardiology',
+      doctorSlug: 'doctor-one',
+      date: todayInTashkent(),
+      time: '09:00',
+      settingsVersion: 1,
+      createdAt: Date.now() - PUBLIC_BOOKING_SELECTION_TTL_MS - 1,
+    });
+    renderPage(ru ? '/ru/booking' : '/booking');
+    expect(await screen.findByText(before, { exact: true })).toHaveAttribute('role', 'status');
+    expect(await screen.findByLabelText(ru ? 'Услуга' : 'Xizmat')).toHaveValue('');
+
+    fireEvent.click(screen.getByRole('link', { name: ru ? 'O‘zbekcha' : 'Русский' }));
+    expect(await screen.findByLabelText(ru ? 'Xizmat' : 'Услуга')).toHaveValue('');
+    expect(await screen.findByText(after, { exact: true })).toHaveAttribute('role', 'status');
+    expect(screen.queryByText(before, { exact: true })).not.toBeInTheDocument();
+    expect(screen.getByLabelText(ru ? 'Shifokor' : 'Врач')).toHaveValue('');
+    expect(screen.getByLabelText(ru ? 'Sana' : 'Дата')).toHaveValue('');
+    expect(document.documentElement).toHaveAttribute('lang', ru ? 'uz-Latn' : 'ru');
+    expect(mockedCreateRecovery).not.toHaveBeenCalled();
+    expect(mockedSubmitRecovery).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { locale: 'ru', russian: 'Условия записи изменились. Проверьте текущие варианты и подтвердите продолжение.', uzbek: 'Yozilish shartlari o‘zgardi. Joriy variantlarni tekshiring va davom etishni tasdiqlang.' },
+    { locale: 'uz-Latn', russian: 'Условия записи изменились. Проверьте текущие варианты и подтвердите продолжение.', uzbek: 'Yozilish shartlari o‘zgardi. Joriy variantlarni tekshiring va davom etishni tasdiqlang.' },
+  ] as const)('keeps the policy explanation in the selected language without bypassing review from $locale', async ({ locale, russian, uzbek }) => {
+    const ru = locale === 'ru';
+    const before = ru ? russian : uzbek;
+    const after = ru ? uzbek : russian;
+    const policyAck = (russianLocale: boolean) => russianLocale
+      ? 'Я проверил(а) обновлённые условия и хочу продолжить.'
+      : 'Yangilangan shartlarni tekshirdim va davom etmoqchiman.';
+    renderPage(ru ? '/ru/booking' : '/booking');
+    await chooseSlot(locale);
+    mockedOptions.mockResolvedValue({ ...OPTIONS, mode: 'confirmed_appointment', settings_version: 2 } as never);
+    mockedAvailability.mockImplementation(async ({ date }) => ({
+      date,
+      timezone: 'Asia/Tashkent',
+      settings_version: 2,
+      slots: ['09:00:00'],
+    }) as never);
+
+    fireEvent.click(screen.getByRole('button', { name: ru ? 'Отправить заявку' : 'So‘rov yuborish' }));
+    expect(await screen.findByRole('checkbox', { name: policyAck(ru) })).not.toBeChecked();
+    expect(screen.getAllByText(before, { exact: true })).toHaveLength(1);
+
+    fireEvent.click(screen.getByRole('link', { name: ru ? 'O‘zbekcha' : 'Русский' }));
+    expect(await screen.findByRole('checkbox', { name: policyAck(!ru) })).not.toBeChecked();
+    expect(screen.getAllByText(after, { exact: true })).toHaveLength(1);
+    expect(screen.queryByText(before, { exact: true })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: ru ? 'Yozilishni tasdiqlash' : 'Подтвердить запись' })).toBeDisabled();
+    expect(mockedCreateRecovery).not.toHaveBeenCalled();
+    expect(mockedSubmitRecovery).not.toHaveBeenCalled();
+  });
+
   it('persists the exact serialized request before sending the mutation', async () => {
     const order: string[] = [];
     mockedCreateRecovery.mockImplementationOnce(async (input) => {

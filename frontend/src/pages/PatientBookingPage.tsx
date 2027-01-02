@@ -426,7 +426,7 @@ export default function PatientBookingPage() {
   const [date, setDate] = useState('');
   const [time, setTime] = useState('');
   const [error, setError] = useState('');
-  const [notice, setNotice] = useState('');
+  const [noticeKey, setNoticeKey] = useState<'expired' | 'policyChanged' | null>(null);
   const [completed, setCompleted] = useState(false);
   const [completedAsAppointment, setCompletedAsAppointment] = useState(false);
   // Store the definitive outcome, not the language active when it arrived.
@@ -434,7 +434,7 @@ export default function PatientBookingPage() {
     'appointmentCreated' | 'requestResubmitted' | 'requestSent' | null
   >(null);
   const completionMessage = completionMessageKey ? copy[completionMessageKey] : '';
-  const visibleNotice = completed ? completionMessage : notice;
+  const visibleNotice = completed ? completionMessage : noticeKey ? copy[noticeKey] : '';
   const [needsPolicyReview, setNeedsPolicyReview] = useState(false);
   const [policyAcknowledgedVersion, setPolicyAcknowledgedVersion] = useState<number | null>(null);
   const [recovery, setRecovery] = useState<PatientBookingRecovery | null>(null);
@@ -481,10 +481,10 @@ export default function PatientBookingPage() {
       setDate(pending.selection.date);
       setTime(pending.selection.time);
     } else if (pending?.kind === 'expired') {
-      setNotice(copy.expired);
+      setNoticeKey('expired');
     }
     setResumeLoaded(true);
-  }, [copy.expired]);
+  }, []);
 
   useEffect(() => () => {
     availabilityRequestGeneration.current += 1;
@@ -516,7 +516,7 @@ export default function PatientBookingPage() {
         } else if (result.settings_version !== selection.settingsVersion
           || (selection.mode !== undefined && result.mode !== selection.mode)) {
           setNeedsPolicyReview(true);
-          setNotice(copy.policyChanged);
+          setNoticeKey('policyChanged');
         }
       }
     }).catch(() => {
@@ -754,7 +754,7 @@ export default function PatientBookingPage() {
       setCompletionMessageKey(isConfirmedAppointment
         ? 'appointmentCreated'
         : attempt.kind === 'resubmit' ? 'requestResubmitted' : 'requestSent');
-      setNotice('');
+      setNoticeKey(null);
     } catch (requestError) {
       if (!mutationStarted || !record) {
         // The preparation request may have committed even when its response
@@ -790,7 +790,7 @@ export default function PatientBookingPage() {
         if (code === 'booking_settings_version_conflict' || code === 'booking_mode_changed') {
           setNeedsPolicyReview(true);
           setPolicyAcknowledgedVersion(null);
-          setNotice(copy.policyChanged);
+          setNoticeKey('policyChanged');
           setError('');
           setOptionsLoading(true);
           try {
@@ -909,7 +909,7 @@ export default function PatientBookingPage() {
         || freshOptions.mode !== options.mode) {
         setNeedsPolicyReview(true);
         setPolicyAcknowledgedVersion(null);
-        setNotice(copy.policyChanged);
+        setNoticeKey('policyChanged');
         return;
       }
       if (needsPolicyReview && policyAcknowledgedVersion !== freshOptions.settings_version) {
@@ -986,7 +986,7 @@ export default function PatientBookingPage() {
         } else if (result.settings_version !== resume.selection.settingsVersion
           || (resume.selection.mode !== undefined && result.mode !== resume.selection.mode)) {
           setNeedsPolicyReview(true);
-          setNotice(copy.policyChanged);
+          setNoticeKey('policyChanged');
         }
       }
     } catch {
@@ -1092,7 +1092,7 @@ export default function PatientBookingPage() {
           </p>
         )}
 
-        {!recovery && visibleNotice && !(needsPolicyReview && visibleNotice === copy.policyChanged)
+        {!recovery && visibleNotice && !(needsPolicyReview && !completed && noticeKey === 'policyChanged')
           ? <p role="status" aria-live="polite" className="public-site__empty">{visibleNotice}</p>
           : null}
         {showBookingAvailabilityStatus && error ? <p role="alert" className="public-site__empty">{error}</p> : null}
@@ -1143,7 +1143,7 @@ export default function PatientBookingPage() {
             <label className="public-site__booking-field" htmlFor="public-booking-service">
               {copy.service}
               <select id="public-booking-service" className="public-site__booking-control" value={serviceSlug} disabled={formLocked || Boolean(resubmitContext)} required
-                onChange={(event) => { invalidateAvailabilityRequests(); setServiceSlug(event.target.value); setDoctorSlug(''); setDate(''); setTime(''); setAvailability(null); setError(''); setNotice(''); }}>
+                onChange={(event) => { invalidateAvailabilityRequests(); setServiceSlug(event.target.value); setDoctorSlug(''); setDate(''); setTime(''); setAvailability(null); setError(''); setNoticeKey(null); }}>
                 <option value="">{copy.choose}</option>
                 {options.services.map((service) => <option key={service.slug} value={service.slug}>{service.name}</option>)}
               </select>
@@ -1151,7 +1151,7 @@ export default function PatientBookingPage() {
             <label className="public-site__booking-field" htmlFor="public-booking-doctor">
               {copy.doctor}
               <select id="public-booking-doctor" className="public-site__booking-control" value={doctorSlug} disabled={formLocked || !serviceSlug || Boolean(resubmitContext)} required
-                onChange={(event) => { invalidateAvailabilityRequests(); setDoctorSlug(event.target.value); setDate(''); setTime(''); setAvailability(null); setError(''); setNotice(''); }}>
+                onChange={(event) => { invalidateAvailabilityRequests(); setDoctorSlug(event.target.value); setDate(''); setTime(''); setAvailability(null); setError(''); setNoticeKey(null); }}>
                 <option value="">{copy.choose}</option>
                 {eligibleDoctors.map((doctor) => <option key={doctor.slug} value={doctor.slug}>{doctor.name}</option>)}
               </select>
@@ -1161,7 +1161,7 @@ export default function PatientBookingPage() {
               {copy.date}
             <input id="public-booking-date" aria-label={copy.date} className="public-site__booking-control" type="date" value={date} min={today} max={maxDate}
                 disabled={formLocked || !doctorSlug || !maxDate} required
-                onChange={(event) => { invalidateAvailabilityRequests(); setDate(event.target.value); setTime(''); setError(''); setNotice(''); }} />
+                onChange={(event) => { invalidateAvailabilityRequests(); setDate(event.target.value); setTime(''); setError(''); setNoticeKey(null); }} />
             </label>
             {availabilityLoading ? <p role="status">{copy.loadingSlots}</p> : null}
             {!formLocked && !availability && !availabilityLoading && serviceSlug && doctorSlug && date ? (
