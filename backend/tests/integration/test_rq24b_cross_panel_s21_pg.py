@@ -30,7 +30,10 @@ comma-separated fallback list — an address-overriding
 supply the actually dialed address) are rejected, so a remote admin
 DSN must be
 passed explicitly via the test-owned ``RQ24B_PG_ADMIN_URL``. Even explicit
-candidates reject inherited PGHOSTADDR/PGSERVICE. SQLite is
+candidates reject hidden address/database query overrides and inherited
+PGHOSTADDR/PGSERVICE. PGHOST/PGPORT must remain unchanged throughout the fixture.
+Multiple effective hosts or ports can parse equivalently but are not admitted
+for scratch provisioning, because independent connections could fail over. SQLite is
 never a substitute here. The HTTP surfaces run
 through the real FastAPI app (TestClient) against that scratch
 database; the display-board WebSocket is exercised through the real
@@ -106,6 +109,62 @@ PHONE_D = "998501000003"  # SYNTHETIC walk-in (cashier leg)
 # ------------------------------------------------------------------
 # disposable PostgreSQL harness (scratch DB + alembic head)
 # ------------------------------------------------------------------
+
+
+def _has_unreproducible_query(admin_url: str) -> bool:
+    """Fail closed before the probe if libpq and SQLAlchemy disagree.
+
+    These are connection-argument parsers only: neither opens a connection.
+    A keyword conninfo, divergent URI interpretation or hidden destination
+    is not a reproducible admin-to-scratch mapping.
+    """
+    from urllib.parse import parse_qsl, urlsplit
+
+    from psycopg.conninfo import conninfo_to_dict
+    from sqlalchemy.dialects.postgresql.psycopg import PGDialect_psycopg
+
+    try:
+        if not admin_url.startswith(("postgresql://", "postgres://")) or any(
+            ch.isspace() or ord(ch) < 32 for ch in admin_url
+        ):
+            return True
+        parsed = urlsplit(admin_url)
+        if not parsed.netloc and parsed.path in {"", "/"}:
+            return True
+        keys = [key.lower() for key, _ in parse_qsl(parsed.query, keep_blank_values=True)]
+        if (
+            parsed.fragment
+            or set(keys) & {"hostaddr", "service", "dbname"}
+            or len(keys) != len(set(keys))
+        ):
+            return True
+        suffix = f"?{parsed.query}" if parsed.query else ""
+        target = f"{parsed.netloc}/{SCRATCH_DB}{suffix}"
+        admin_args = conninfo_to_dict(admin_url)
+        scratch_args = conninfo_to_dict(f"postgresql://{target}")
+        args, sa_args = PGDialect_psycopg().create_connect_args(
+            make_url(f"postgresql+psycopg://{target}")
+        )
+        if args or scratch_args.get("dbname") != SCRATCH_DB or sa_args.get("dbname") != SCRATCH_DB:
+            return True
+        admin_args.pop("dbname", None)
+        scratch_args.pop("dbname", None)
+        sa_args.pop("dbname", None)
+        if admin_args != scratch_args:
+            return True
+        # SQLAlchemy can express a multi-host default port as a comma list
+        # of empty values. It is equivalent to omission ONLY when PGPORT
+        # supplies no value; otherwise one side may override the environment.
+        def normalized(params):
+            values = {key: str(value) for key, value in params.items()}
+            ports = values.get("port", "")
+            if not os.getenv("PGPORT") and ports and set(ports) == {","}:
+                values.pop("port")
+            return values
+
+        return normalized(scratch_args) != normalized(sa_args)
+    except Exception:  # noqa: BLE001 — unsupported/invalid inputs fail closed, no DSN logging
+        return True
 
 
 def _candidate_admin_urls() -> list[str]:
@@ -193,15 +252,13 @@ def _candidate_admin_urls() -> list[str]:
         # the authority / ``?host=`` spell a loopback (round-2 review
         # P1): ANY value there is an address-altering parameter — a
         # non-loopback one dials a remote server, and even a loopback
-        # literal cannot be reproduced by ``_scratch_urls()`` (it
-        # preserves authority / ``?host=`` forms only) — so the guard
+        # literal is rejected as an independent address source — so the guard
         # rejects the parameter outright (fail-closed).
         if qvals.get("hostaddr"):
             return False
         # ``?service=`` (round-4 review P1) resolves host/port/etc. from
-        # pg_service.conf at connect time; ``_scratch_urls()`` does not
-        # inspect or reproduce the service contract, so the scratch DSN
-        # may dial a DIFFERENT address than the probe did. ANY presence
+        # pg_service.conf at connect time; the test fixture does not
+        # inspect or bind the service contract to the scratch destination. ANY presence
         # of the parameter — any case, repeated form, even alongside an
         # explicit localhost — rejects the candidate (fail-closed).
         if qvals.get("service"):
@@ -244,9 +301,9 @@ def _candidate_admin_urls() -> list[str]:
     # libpq destination. Reject address overrides for every candidate.
     if _env_can_re_dial():
         return []
-    explicit = os.getenv("RQ24B_PG_ADMIN_URL", "").strip()
-    if explicit:
-        urls.append(_normalized(explicit))
+    explicit = _normalized(os.getenv("RQ24B_PG_ADMIN_URL", "").strip())
+    if explicit and not _has_unreproducible_query(explicit):
+        urls.append(explicit)
     local_pw = os.getenv("LOCAL_PG_SUPERUSER_PASSWORD", "").strip()
     # Round-5 review P1: the localhost-superuser candidate must clear
     # the SAME environment gate as an auto-detected ``DATABASE_URL`` —
@@ -259,73 +316,35 @@ def _candidate_admin_urls() -> list[str]:
     if local_pw and not _env_can_re_dial():
         urls.append(f"postgresql://postgres:{local_pw}@localhost:5432/postgres")
     env_url = os.getenv("DATABASE_URL", "").strip()
-    if env_url and _is_local(_normalized(env_url)):
+    if env_url and _is_local(_normalized(env_url)) and not _has_unreproducible_query(_normalized(env_url)):
         urls.append(_normalized(env_url))
     return urls
 
 
-def _dsn_parts(admin_url: str) -> dict:
-    """Split a DSN into libpq address parts WITHOUT re-typing the host.
-
-    The address mode is preserved verbatim (review P2): a hostless DSN
-    must stay hostless — substituting ``"localhost"`` would silently
-    switch the scratch connection from the unix socket to TCP.
-    """
-    from urllib.parse import parse_qs, urlparse
-
-    p = urlparse(admin_url)
-    q = parse_qs(p.query)
-    qhost = (q.get("host") or [None])[0]
-    return {
-        # ``?host=/abs/path`` → unix-socket directory; ``?host=<name>``
-        # → explicit TCP host from the query; no host anywhere →
-        # default unix socket (host=None, no qhost).
-        "sockdir": qhost if qhost and qhost.startswith("/") else None,
-        "qhost": qhost if qhost and not qhost.startswith("/") else None,
-        "user": p.username or "postgres",
-        "password": p.password or "",
-        "host": p.hostname,
-        "port": p.port,
-    }
-
-
 def _scratch_urls(admin_url: str) -> tuple[str, str]:
-    parts = _dsn_parts(admin_url)
-    userinfo = f"{parts['user']}:{parts['password']}"
-    if parts["sockdir"]:
-        base_p = f"postgresql://{userinfo}@/"
-        base_s = f"postgresql+psycopg://{userinfo}@/"
-        return (
-            f"{base_p}{SCRATCH_DB}?host={parts['sockdir']}",
-            f"{base_s}{SCRATCH_DB}?host={parts['sockdir']}",
-        )
-    if parts["qhost"]:
-        # The admin DSN dialed an explicit TCP host through the query —
-        # the scratch DSN repeats that form instead of inventing one.
-        base_p = f"postgresql://{userinfo}@/{SCRATCH_DB}?host={parts['qhost']}"
-        base_s = f"postgresql+psycopg://{userinfo}@/{SCRATCH_DB}?host={parts['qhost']}"
-        return base_p, base_s
-    if not parts["host"]:
-        # Hostless stays hostless: the scratch connection resolves the
-        # server through the (default) unix-socket directory exactly
-        # like the admin DSN did (review P2).
-        port = f":{parts['port']}" if parts["port"] else ""
-        base_p = f"postgresql://{userinfo}@{port}/"
-        base_s = f"postgresql+psycopg://{userinfo}@{port}/"
-        return (
-            f"{base_p}{SCRATCH_DB}",
-            f"{base_s}{SCRATCH_DB}",
-        )
-    port = parts["port"] if parts["port"] else 5432
-    base = f"postgresql://{userinfo}@{parts['host']}:{port}"
-    return (
-        f"{base}/{SCRATCH_DB}",
-        f"postgresql+psycopg://{userinfo}@{parts['host']}:{port}/{SCRATCH_DB}",
-    )
+    """Change only the database path and SQLAlchemy driver prefix.
+
+    Do not rebuild credentials, hosts, query parameters or an omitted port:
+    explicit query ports and ambient PGPORT must have the same meaning for
+    the admin and scratch URI. Hidden address/database overrides are rejected.
+    """
+    from urllib.parse import urlsplit
+
+    if _has_unreproducible_query(admin_url):
+        raise RuntimeError("RQ24b libpq query destination is unsafe")
+    parsed = urlsplit(admin_url)
+    suffix = f"?{parsed.query}" if parsed.query else ""
+    target = f"{parsed.netloc}/{SCRATCH_DB}{suffix}"
+    return f"postgresql://{target}", f"postgresql+psycopg://{target}"
 
 
 @pytest.fixture(scope="module")
 def pg_engine():
+    # An omitted address parameter is inherited. Keep that interpretation
+    # unchanged throughout probe, setup, child, parent and teardown.
+    address_keys = ("PGHOST", "PGPORT")
+    expected_address = tuple(os.getenv(key) for key in address_keys)
+
     def _require_no_redirect(env=None):
         current = os.environ if env is None else env
         if any(current.get(key) for key in ("PGHOSTADDR", "PGSERVICE")):
@@ -334,12 +353,38 @@ def pg_engine():
                 "stop and verify any scratch cleanup separately"
             )
 
+        if tuple(current.get(key) for key in address_keys) != expected_address:
+            raise RuntimeError(
+                "RQ24b libpq address environment changed; "
+                "stop and verify any scratch cleanup separately"
+            )
+
+    def _require_single_target(candidate):
+        # Equal connection arguments do not bind independent connections to
+        # the same responder when libpq can fall back to another host/port.
+        # Retain the pure URI parser contract, but do not provision via lists.
+        from psycopg.conninfo import conninfo_to_dict
+
+        try:
+            params = conninfo_to_dict(candidate)
+        except Exception:  # noqa: BLE001 — do not expose a connection string
+            raise RuntimeError("RQ24b libpq query destination is unsafe") from None
+        effective = (
+            params.get("host") or os.getenv("PGHOST") or "",
+            params.get("port") or os.getenv("PGPORT") or "",
+        )
+        if any("," in value for value in effective):
+            raise RuntimeError("RQ24b multiple libpq targets are unsafe for scratch DDL")
+
     # Even a caller replacing the candidate resolver cannot bypass admission.
     _require_no_redirect()
     last_error: Exception | None = None
     admin_url = None
     for candidate in _candidate_admin_urls():
         _require_no_redirect()
+        if _has_unreproducible_query(candidate):
+            raise RuntimeError("RQ24b libpq query destination is unsafe")
+        _require_single_target(candidate)
         try:
             with psycopg.connect(candidate, connect_timeout=5, autocommit=True) as c:
                 _require_no_redirect()
@@ -347,6 +392,7 @@ def pg_engine():
             admin_url = candidate
             break
         except Exception as exc:  # noqa: BLE001
+            _require_no_redirect()
             last_error = exc
     if admin_url is None:
         pytest.skip(
@@ -358,6 +404,7 @@ def pg_engine():
     # No pre-drop: the name is unique per run, so a leftover database can
     # never be silently reused — a name collision fails loudly instead.
     _require_no_redirect()
+    _require_single_target(admin_url)
     with psycopg.connect(admin_url, autocommit=True) as c:
         _require_no_redirect()
         c.execute(f'CREATE DATABASE "{SCRATCH_DB}"')
@@ -1320,6 +1367,7 @@ def _harness_env(monkeypatch, database_url: str | None) -> None:
     # P1) — the pins must judge the guard, not whatever the host exports.
     monkeypatch.delenv("PGHOSTADDR", raising=False)
     monkeypatch.delenv("PGHOST", raising=False)
+    monkeypatch.delenv("PGPORT", raising=False)
     # Service configuration is another hidden address source (round-4
     # review P1): PGSERVICE feeds parameters into any DSN, and the
     # service-file locations must not leak between pins even though
