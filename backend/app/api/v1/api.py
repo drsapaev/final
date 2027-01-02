@@ -185,6 +185,12 @@ from app.api.v1.endpoints import visit_payments as visit_payments_ep
 
 api_router = APIRouter()
 
+# Keep these disjoint, high-traffic paths ahead of the large clinical
+# routers. FastAPI walks included routers in registration order.
+api_router.include_router(health_ep.router, tags=["health"])
+api_router.include_router(cashier.router, prefix="/cashier", tags=["cashier"])
+api_router.include_router(activation_ep.router, tags=["activation"])
+
 # Auth (/login, /me и т.д.)
 api_router.include_router(auth.router, prefix="/auth", tags=["auth"])
 
@@ -545,9 +551,7 @@ api_router.include_router(
 api_router.include_router(
     specialized_panels.router, prefix="/specialized", tags=["specialized-panels"]
 )
-api_router.include_router(health_ep.router, tags=["health"])
 api_router.include_router(observability.router, tags=["observability"])
-api_router.include_router(activation_ep.router, tags=["activation"])
 api_router.include_router(setup.router, tags=["setup"])
 api_router.include_router(settings_ep.router, tags=["settings"])
 api_router.include_router(
@@ -589,9 +593,6 @@ api_router.include_router(billing.router, prefix="/billing", tags=["billing"])
 api_router.include_router(
     discount_benefits.router, prefix="/discount-benefits", tags=["discount-benefits"]
 )
-
-# Эндпоинты для кассира
-api_router.include_router(cashier.router, prefix="/cashier", tags=["cashier"])
 
 # WebSocket для кассира (real-time updates)
 api_router.include_router(cashier_ws.router, prefix="/ws", tags=["cashier-ws"])
