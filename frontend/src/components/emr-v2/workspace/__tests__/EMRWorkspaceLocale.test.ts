@@ -6,6 +6,16 @@ import uzCyrl from '@/i18n/locales/uz-Cyrl';
 import uzLatn from '@/i18n/locales/uz-Latn';
 
 const locales = { ru, en, kk, uzLatn, uzCyrl };
+// History is filtered by the current doctor's allowed scope. An empty
+// response does not establish that no signed records exist anywhere.
+const availableHistoryLabels: Record<keyof typeof locales, string> = {
+  ru: 'Доступных подписанных записей пока нет',
+  en: 'No signed records available yet',
+  kk: 'Әзірге қолжетімді қол қойылған жазбалар жоқ',
+  uzLatn: 'Hozircha sizga ko‘rinadigan imzolangan yozuvlar yo‘q',
+  uzCyrl: 'Ҳозирча сизга кўринадиган имзоланган ёзувлар йўқ',
+};
+
 const workspaceKeys = [
   'treatment_sources', 'saved_templates', 'treatment_phrases', 'built_in_examples',
   'treatment_insert', 'treatment_undo', 'treatment_inserted', 'treatment_example_help',
@@ -31,6 +41,13 @@ const workspaceKeys = [
 ] as const;
 
 describe('EMR workspace locale labels', () => {
+  it.each(Object.keys(locales) as Array<keyof typeof locales>)(
+    'describes absence of available signed history, not global absence, in %s',
+    locale => {
+      expect(locales[locale].emr_workspace.no_history).toBe(availableHistoryLabels[locale]);
+    },
+  );
+
   it.each(Object.entries(locales))('has complete labels for %s', (_locale, messages) => {
     for (const key of workspaceKeys) {
       expect(messages.emr_workspace[key], `${_locale}.${key}`).toBeTruthy();
