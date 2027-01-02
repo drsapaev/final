@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import nodePath from 'node:path';
+import type { AxiosRequestConfig, AxiosResponse } from 'axios';
 
 const mocks = vi.hoisted(() => ({ get: vi.fn(), getUri: vi.fn(), generation: 1 }));
 vi.mock('../../../api/client', () => ({
@@ -301,6 +302,95 @@ describe('authenticated chat attachment', () => {
       expect(cacheMatch).not.toHaveBeenCalled();
       expect(cachePut).not.toHaveBeenCalled();
     } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('rejects an authorized old-server Blob without no-store and downloads after an explicit same-login retry through the real Axios adapter', async () => {
+    // This is the actual component and an isolated real Axios fetch adapter,
+    // not the app-wide authentication interceptor or a live server. The only
+    // credential is a synthetic marker and both 200 responses are fake fetches.
+    const received: AxiosResponse<Blob>[] = [];
+    let attempt = 0;
+    const transport = vi.fn<typeof fetch>(async (input, init) => {
+      const request = new Request(input, init);
+      expect(request.url).toBe(window.location.origin + '/api/v1' + path);
+      expect(request.headers.get('Authorization')).toBe('Bearer SYNTHETIC_ONLY');
+      expect(request.headers.get('Cache-Control')).toBe('no-store');
+      expect(request.cache).toBe('no-store');
+      attempt += 1;
+      return new Response(attempt === 1 ? 'SYNTHETIC-authorized-old-server' : 'SYNTHETIC-authorized-current-server', {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/pdf',
+          ...(attempt === 1 ? {} : { 'Cache-Control': 'private, no-store' }),
+        },
+      });
+    });
+    const ended = vi.fn();
+    const changed = vi.fn();
+    let view: ReturnType<typeof render> | undefined;
+    window.addEventListener('authSessionEnded', ended);
+    window.addEventListener('authStateChanged', changed);
+    try {
+      // A browser's native Response.blob() and Blob constructor share a realm.
+      // jsdom and Node's Fetch globals can differ, so use the actual Response's
+      // Blob constructor in this isolated test if needed; no Blob is fabricated.
+      const responseBlob = await new Response('SYNTHETIC-probe').blob();
+      if (!(responseBlob instanceof Blob)) vi.stubGlobal('Blob', responseBlob.constructor);
+      vi.stubGlobal('fetch', transport);
+      vi.resetModules();
+      const { default: axios } = await import('axios');
+      const client = axios.create({
+        baseURL: window.location.origin + '/api/v1',
+        env: { fetch: transport },
+      });
+      client.interceptors.request.use(config => {
+        config.headers.set('Authorization', 'Bearer SYNTHETIC_ONLY');
+        return config;
+      });
+      mocks.getUri.mockImplementation(config => client.getUri(config));
+      mocks.get.mockImplementation(async (target: string, config: AxiosRequestConfig) => {
+        const response = await client.get<Blob>(target, config);
+        received.push(response);
+        return response;
+      });
+      view = render(<ChatAttachment messageId={42} content={url} image={false} sessionGeneration={1} participant />);
+      fireEvent.click(screen.getByRole('button', { name: 'отчёт.pdf' }));
+      expect(await screen.findByRole('alert')).toHaveTextContent('misc.ue_download_error_toast');
+      expect(received).toHaveLength(1);
+      expect(received[0].status).toBe(200);
+      expect(received[0].data).toBeInstanceOf(Blob);
+      expect(await received[0].data.text()).toBe('SYNTHETIC-authorized-old-server');
+      expect(received[0].headers['cache-control']).toBeUndefined();
+      expect(transport).toHaveBeenCalledTimes(1);
+      expect(createUrl).not.toHaveBeenCalled();
+      expect(click).not.toHaveBeenCalled();
+      expect(ended).not.toHaveBeenCalled();
+      expect(changed).not.toHaveBeenCalled();
+      expect(mocks.generation).toBe(1);
+      expect(screen.getByRole('button', { name: 'отчёт.pdf' })).toBeEnabled();
+
+      // No automatic retry. The user explicitly tries again in the same login.
+      fireEvent.click(screen.getByRole('button', { name: 'отчёт.pdf' }));
+      await waitFor(() => expect(click).toHaveBeenCalledExactlyOnceWith('blob:synthetic', 'отчёт.pdf'));
+      expect(received).toHaveLength(2);
+      expect(received[1].status).toBe(200);
+      expect(received[1].headers['cache-control']).toBe('private, no-store');
+      expect(transport).toHaveBeenCalledTimes(2);
+      expect(mocks.get.mock.calls.map(([, config]) => config.expectedAuthSessionGeneration)).toEqual([1, 1]);
+      expect(createUrl).toHaveBeenCalledTimes(1);
+      expect(await createUrl.mock.calls[0][0].text()).toBe('SYNTHETIC-authorized-current-server');
+      expect(createUrl.mock.calls[0][0].type).toBe('application/octet-stream');
+      expect(revokeUrl).toHaveBeenCalledExactlyOnceWith('blob:synthetic');
+      expect(screen.queryByRole('alert')).toBeNull();
+      expect(ended).not.toHaveBeenCalled();
+      expect(changed).not.toHaveBeenCalled();
+      expect(mocks.generation).toBe(1);
+    } finally {
+      view?.unmount();
+      window.removeEventListener('authSessionEnded', ended);
+      window.removeEventListener('authStateChanged', changed);
       vi.unstubAllGlobals();
     }
   });
