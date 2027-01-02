@@ -10,6 +10,7 @@ on:
   pull_request:
     paths:
       - ".github/workflows/dependabot-automerge.yml"
+      - ".github/workflows/dependabot-event.yml"
       - ".github/workflows/dependabot-guard-tests.yml"
       - "scripts/check_dependabot_automerge_workflow.py"
       - ".github/workflows/codex-pr-app.yml"
@@ -19,6 +20,7 @@ on:
     branches: [main]
     paths:
       - ".github/workflows/dependabot-automerge.yml"
+      - ".github/workflows/dependabot-event.yml"
       - ".github/workflows/dependabot-guard-tests.yml"
       - "scripts/check_dependabot_automerge_workflow.py"
       - ".github/workflows/codex-pr-app.yml"
