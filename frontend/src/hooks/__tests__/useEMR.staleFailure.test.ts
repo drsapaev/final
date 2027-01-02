@@ -25,6 +25,7 @@ const authState = vi.hoisted(() => ({ profile: { id: 1 } as { id: number } | nul
 vi.mock('../../api/client', () => ({
     apiClient: { get: vi.fn(), post: vi.fn() },
     setSessionInvalidationListener: vi.fn(),
+    getAuthSessionGeneration: () => 1,
 }));
 
 vi.mock('../../stores/auth', () => ({

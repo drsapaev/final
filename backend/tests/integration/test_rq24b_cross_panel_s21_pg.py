@@ -29,7 +29,8 @@ comma-separated fallback list — an address-overriding
 ``?service=``/``PGSERVICE`` reference, which lets pg_service.conf
 supply the actually dialed address) are rejected, so a remote admin
 DSN must be
-passed explicitly via the test-owned ``RQ24B_PG_ADMIN_URL``. SQLite is
+passed explicitly via the test-owned ``RQ24B_PG_ADMIN_URL``. Even explicit
+candidates reject inherited PGHOSTADDR/PGSERVICE. SQLite is
 never a substitute here. The HTTP surfaces run
 through the real FastAPI app (TestClient) against that scratch
 database; the display-board WebSocket is exercised through the real
@@ -137,7 +138,8 @@ def _candidate_admin_urls() -> list[str]:
     a service definition can inject an unspelled ``hostaddr`` — so an
     address-overriding environment rejects it exactly like an
     auto-detected ``DATABASE_URL``. A remote admin DSN must
-    be passed explicitly via the test-owned ``RQ24B_PG_ADMIN_URL``.
+    be passed explicitly via the test-owned ``RQ24B_PG_ADMIN_URL``; an
+    inherited address override still rejects an explicit candidate.
     """
     urls: list[str] = []
 
@@ -160,9 +162,7 @@ def _candidate_admin_urls() -> list[str]:
         ``hostaddr``. Fail-closed: any non-empty value of either
         rejects.
         """
-        return bool(os.getenv("PGHOSTADDR", "").strip()) or bool(
-            os.getenv("PGSERVICE", "").strip()
-        )
+        return bool(os.getenv("PGHOSTADDR")) or bool(os.getenv("PGSERVICE"))
 
     def _is_local(url: str) -> bool:
         """True only for addresses libpq dials locally (review P1, r1-r5)."""
@@ -240,6 +240,10 @@ def _candidate_admin_urls() -> list[str]:
         # server).
         return True
 
+    # Explicit opt-in identifies the candidate, not a different inherited
+    # libpq destination. Reject address overrides for every candidate.
+    if _env_can_re_dial():
+        return []
     explicit = os.getenv("RQ24B_PG_ADMIN_URL", "").strip()
     if explicit:
         urls.append(_normalized(explicit))
@@ -322,11 +326,23 @@ def _scratch_urls(admin_url: str) -> tuple[str, str]:
 
 @pytest.fixture(scope="module")
 def pg_engine():
+    def _require_no_redirect(env=None):
+        current = os.environ if env is None else env
+        if any(current.get(key) for key in ("PGHOSTADDR", "PGSERVICE")):
+            raise RuntimeError(
+                "RQ24b libpq redirect environment is unsafe; "
+                "stop and verify any scratch cleanup separately"
+            )
+
+    # Even a caller replacing the candidate resolver cannot bypass admission.
+    _require_no_redirect()
     last_error: Exception | None = None
     admin_url = None
     for candidate in _candidate_admin_urls():
+        _require_no_redirect()
         try:
             with psycopg.connect(candidate, connect_timeout=5, autocommit=True) as c:
+                _require_no_redirect()
                 c.execute("SELECT 1")
             admin_url = candidate
             break
@@ -341,7 +357,9 @@ def pg_engine():
     psycopg_dsn, sa_url = _scratch_urls(admin_url)
     # No pre-drop: the name is unique per run, so a leftover database can
     # never be silently reused — a name collision fails loudly instead.
+    _require_no_redirect()
     with psycopg.connect(admin_url, autocommit=True) as c:
+        _require_no_redirect()
         c.execute(f'CREATE DATABASE "{SCRATCH_DB}"')
 
     # try/finally (review P2, RQ-26.b follow-up class fix): alembic,
@@ -352,9 +370,16 @@ def pg_engine():
     # DATABASE must therefore drop it unconditionally.
     engine = None
     try:
+        _require_no_redirect()
         with psycopg.connect(psycopg_dsn, autocommit=True) as scratch:
+            _require_no_redirect()
             scratch.execute("ALTER SCHEMA public OWNER TO CURRENT_USER")
         env = dict(os.environ, DATABASE_URL=sa_url, TESTING="1")
+        # Inspect the exact child snapshot, not merely the earlier probe.
+        _require_no_redirect(env)
+        _require_no_redirect()
+        for key in ("PGHOSTADDR", "PGSERVICE"):
+            env.pop(key, None)
         import subprocess
 
         r = subprocess.run(
@@ -366,8 +391,11 @@ def pg_engine():
         )
         assert r.returncode == 0, r.stderr[-1500:]
 
+        _require_no_redirect()
         engine = create_engine(sa_url, future=True)
+        _require_no_redirect()
         with engine.connect() as conn:
+            _require_no_redirect()
             version = conn.execute(
                 text("select version_num from alembic_version")
             ).scalar()
@@ -382,7 +410,11 @@ def pg_engine():
         # Disposable-DB teardown: force-close any backend still attached
         # to the scratch database (e.g. a middleware transaction that
         # stays open past the request), then drop it.
+        # Reconnection for DROP must fail closed too. If ambient state
+        # changed, report incomplete cleanup rather than dial another target.
+        _require_no_redirect()
         with psycopg.connect(admin_url, autocommit=True) as c:
+            _require_no_redirect()
             c.execute(
                 "select pg_terminate_backend(pid) from pg_stat_activity "
                 "where datname = %s and pid <> pg_backend_pid()",
@@ -1350,8 +1382,9 @@ def test_env_dsn_sqlite_and_malformed_degrade_to_no_candidates(monkeypatch):
     assert _candidate_admin_urls() == []
 
 
-def test_explicit_admin_env_is_included_unconditionally(monkeypatch):
-    """The documented opt-in boundary: an explicit admin DSN may be remote."""
+def test_explicit_admin_env_is_included_without_ambient_redirect(monkeypatch):
+    """A clean explicit opt-in may name a remote disposable target."""
+    _harness_env(monkeypatch, None)
     monkeypatch.setenv(
         "RQ24B_PG_ADMIN_URL", "postgresql://u:p@db.internal:5432/postgres"
     )
