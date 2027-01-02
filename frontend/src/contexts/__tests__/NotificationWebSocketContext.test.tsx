@@ -321,6 +321,59 @@ describe('NotificationWebSocketContext', () => {
     expect(MockWebSocket.instances).toHaveLength(1);
   });
 
+  it('does not postpone a current reconnect when a previous public-route close arrives late', async () => {
+    function NavigateHarness() {
+      const navigate = useNavigate();
+      const location = useLocation();
+      return <>
+        <span data-testid="route">{location.pathname}</span>
+        <button onClick={() => navigate('/login')}>Open login</button>
+        <button onClick={() => navigate('/admin/settings')}>Open settings</button>
+      </>;
+    }
+    render(
+      <MemoryRouter initialEntries={['/admin/users']}>
+        <NotificationWebSocketProvider><NavigateHarness /></NotificationWebSocketProvider>
+      </MemoryRouter>
+    );
+    await act(async () => { vi.runAllTimers(); });
+    const first = MockWebSocket.instances[0];
+    await act(async () => { first.triggerOpen(); });
+    vi.mocked(first.close).mockImplementation(() => { first.readyState = MockWebSocket.CLOSING; });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Open login' })); });
+    expect(screen.getByTestId('route')).toHaveTextContent('/login');
+    expect(first.readyState).toBe(MockWebSocket.CLOSING);
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Open settings' })); });
+    await act(async () => { vi.advanceTimersByTime(0); });
+    expect(screen.getByTestId('route')).toHaveTextContent('/admin/settings');
+    expect(MockWebSocket.instances).toHaveLength(2);
+    const current = MockWebSocket.instances[1];
+    await act(async () => {
+      current.triggerOpen();
+      current.triggerMessage(systemNotice('synthetic-current'));
+    });
+    expect(notificationCenterMockTyped.appendNotification).toHaveBeenCalledTimes(1);
+    expect(notifyMock.warning).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      current.readyState = MockWebSocket.CLOSED;
+      current.onclose?.({ code: 1006, reason: 'Synthetic current transport failure' });
+      vi.advanceTimersByTime(1000);
+    });
+    // A's actual close event can arrive after B already scheduled its own
+    // retry. It must not replace B's 3-second timer with a new deadline.
+    await act(async () => {
+      first.readyState = MockWebSocket.CLOSED;
+      first.onclose?.({ code: 1000, reason: 'Synthetic delayed close' });
+      vi.advanceTimersByTime(1999);
+    });
+    expect(MockWebSocket.instances).toHaveLength(2);
+    await act(async () => { vi.advanceTimersByTime(1); });
+    expect(MockWebSocket.instances).toHaveLength(3);
+    await act(async () => { MockWebSocket.instances[2].triggerOpen(); });
+    await act(async () => { vi.advanceTimersByTime(6000); });
+    expect(MockWebSocket.instances).toHaveLength(3);
+  });
+
   it('leaves the socket alone for a same-login auth state refresh', async () => {
     renderProvider('/admin/users');
     await act(async () => { vi.runAllTimers(); });
