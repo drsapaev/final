@@ -3,9 +3,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import nodePath from 'node:path';
 
-const mocks = vi.hoisted(() => ({ get: vi.fn(), generation: 1 }));
+const mocks = vi.hoisted(() => ({ get: vi.fn(), getUri: vi.fn(), generation: 1 }));
 vi.mock('../../../api/client', () => ({
-  api: { get: mocks.get },
+  api: { get: mocks.get, getUri: mocks.getUri },
   getAuthSessionGeneration: () => mocks.generation,
 }));
 vi.mock('../../../i18n/useTranslation', () => ({
@@ -30,6 +30,8 @@ const restore = (name: string, descriptor: PropertyDescriptor | undefined) => {
   else Reflect.deleteProperty(URL, name);
 };
 
+const fresh = (data: Blob) => ({ data, headers: { 'cache-control': 'private, no-store' } });
+
 function deferred<T>() {
   let resolve!: (value: T) => void;
   const promise = new Promise<T>(done => { resolve = done; });
@@ -38,6 +40,7 @@ function deferred<T>() {
 
 beforeEach(() => {
   mocks.get.mockReset();
+  mocks.getUri.mockReset().mockImplementation(({ url }: { url: string }) => window.location.origin + '/api/v1' + url);
   mocks.generation = 1;
   createUrl.mockReset().mockReturnValue('blob:synthetic');
   revokeUrl.mockReset();
@@ -88,7 +91,7 @@ describe('authenticated chat attachment', () => {
   });
 
   it('downloads only after authenticated blob read, preserves localized name and revokes the URL', async () => {
-    mocks.get.mockResolvedValueOnce({ data: new Blob(['synthetic'], { type: 'text/html' }) });
+    mocks.get.mockResolvedValueOnce(fresh(new Blob(['synthetic'], { type: 'text/html' })));
     render(<ChatAttachment messageId={42} content={url} image={false} sessionGeneration={1} participant />);
     expect(mocks.get).not.toHaveBeenCalled();
     expect(screen.queryByRole('link')).toBeNull();
@@ -96,10 +99,46 @@ describe('authenticated chat attachment', () => {
     await waitFor(() => expect(click).toHaveBeenCalledExactlyOnceWith('blob:synthetic', 'отчёт.pdf'));
     expect(mocks.get).toHaveBeenCalledExactlyOnceWith(path, {
       responseType: 'blob', signal: expect.any(AbortSignal), expectedAuthSessionGeneration: 1,
-      adapter: 'fetch', fetchOptions: { cache: 'no-store' },
+      adapter: 'fetch', fetchOptions: { cache: 'no-store' }, headers: { 'Cache-Control': 'no-store' },
     });
     expect(createUrl.mock.calls[0][0].type).toBe('application/octet-stream');
     expect(revokeUrl).toHaveBeenCalledExactlyOnceWith('blob:synthetic');
+  });
+
+  it.each([undefined, 'private', 'no-store=false', 'x="a,no-store,b"', 'x-no-store', 'no-store\r\n'])(
+    'rejects an unverified 200 policy %s before any preview or download', async policy => {
+      const headers = policy === undefined ? {} : { 'cache-control': policy };
+      mocks.get.mockResolvedValue({ data: new Blob(['SYNTHETIC-cached-A'], { type: 'image/png' }), headers });
+      render(<ChatAttachment messageId={42} content={imageUrl} image sessionGeneration={1} participant />);
+      expect(await screen.findByRole('alert')).toHaveTextContent('misc.ue_download_error_toast');
+      expect(screen.queryByRole('img')).toBeNull();
+      expect(createUrl).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole('button', { name: 'image.png' }));
+      await waitFor(() => expect(mocks.get).toHaveBeenCalledTimes(2));
+      expect(await screen.findByRole('alert')).toHaveTextContent('misc.ue_download_error_toast');
+      expect(createUrl).not.toHaveBeenCalled();
+      expect(click).not.toHaveBeenCalled();
+    },
+  );
+
+  it('accepts the standalone no-store directive case-insensitively, without widening cross-origin request headers', async () => {
+    mocks.getUri.mockReturnValue('https://api.invalid/api/v1' + path);
+    mocks.get.mockResolvedValueOnce({
+      data: new Blob(['SYNTHETIC-B']), headers: { 'Cache-Control': 'private, No-Store' },
+    });
+    render(<ChatAttachment messageId={42} content={url} image={false} sessionGeneration={1} participant />);
+    fireEvent.click(screen.getByRole('button', { name: 'отчёт.pdf' }));
+    await waitFor(() => expect(click).toHaveBeenCalledExactlyOnceWith('blob:synthetic', 'отчёт.pdf'));
+    expect(mocks.getUri).toHaveBeenCalledExactlyOnceWith({ url: path });
+    expect(mocks.get).toHaveBeenCalledExactlyOnceWith(path, {
+      responseType: 'blob', signal: expect.any(AbortSignal), expectedAuthSessionGeneration: 1,
+      adapter: 'fetch', fetchOptions: { cache: 'no-store' },
+    });
+  });
+
+  it('does not add a header for an unresolved actual Axios target', () => {
+    mocks.getUri.mockReturnValue('not-an-absolute-url');
+    expect(chatAttachmentRequestConfig(new AbortController().signal, 1, path)).not.toHaveProperty('headers');
   });
 
   it.each([403, 404])('reports a refused attachment %s instead of downloading it', async (status) => {
@@ -113,29 +152,29 @@ describe('authenticated chat attachment', () => {
   });
 
   it('renders only an authenticated raster preview and revokes it on unmount', async () => {
-    mocks.get.mockResolvedValueOnce({ data: new Blob(['synthetic'], { type: 'image/png' }) });
+    mocks.get.mockResolvedValueOnce(fresh(new Blob(['synthetic'], { type: 'image/png' })));
     const { unmount } = render(<ChatAttachment messageId={42} content={imageUrl} image sessionGeneration={1} participant />);
     expect(await screen.findByRole('img', { name: 'image.png' })).toHaveAttribute('src', 'blob:synthetic');
     expect(mocks.get).toHaveBeenCalledExactlyOnceWith('/messages/download/42/' + imageName, {
       responseType: 'blob', signal: expect.any(AbortSignal), expectedAuthSessionGeneration: 1,
-      adapter: 'fetch', fetchOptions: { cache: 'no-store' },
+      adapter: 'fetch', fetchOptions: { cache: 'no-store' }, headers: { 'Cache-Control': 'no-store' },
     });
     unmount();
     expect(revokeUrl).toHaveBeenCalledExactlyOnceWith('blob:synthetic');
   });
 
   it('does not render active image documents inline', async () => {
-    const result = deferred<{ data: Blob }>();
+    const result = deferred<ReturnType<typeof fresh>>();
     mocks.get.mockReturnValueOnce(result.promise);
     render(<ChatAttachment messageId={42} content={imageUrl} image sessionGeneration={1} participant />);
-    await act(async () => { result.resolve({ data: new Blob(['synthetic'], { type: 'image/svg+xml' }) }); });
+    await act(async () => { result.resolve(fresh(new Blob(['synthetic'], { type: 'image/svg+xml' }))); });
     expect(mocks.get).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole('img')).toBeNull();
     expect(createUrl).not.toHaveBeenCalled();
   });
 
   it('aborts the old image read on login replacement and does not relabel a retained row', async () => {
-    const old = deferred<{ data: Blob }>();
+    const old = deferred<ReturnType<typeof fresh>>();
     mocks.get.mockReturnValueOnce(old.promise);
     const { rerender } = render(<ChatAttachment messageId={42} content={imageUrl} image sessionGeneration={1} participant />);
     const firstSignal = mocks.get.mock.calls[0][1].signal as AbortSignal;
@@ -145,7 +184,7 @@ describe('authenticated chat attachment', () => {
     });
     expect(firstSignal.aborted).toBe(true);
     rerender(<ChatAttachment messageId={42} content={imageUrl} image sessionGeneration={2} participant />);
-    await act(async () => { old.resolve({ data: new Blob(['old'], { type: 'image/png' }) }); });
+    await act(async () => { old.resolve(fresh(new Blob(['old'], { type: 'image/png' }))); });
     expect(createUrl).not.toHaveBeenCalled();
     expect(mocks.get).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole('button')).toBeNull();
@@ -153,7 +192,7 @@ describe('authenticated chat attachment', () => {
   });
 
   it.each(['authStateChanged', 'authSessionEnded'])('retires a visible raster immediately on %s and never exposes it again', async (event) => {
-    mocks.get.mockResolvedValueOnce({ data: new Blob(['synthetic'], { type: 'image/png' }) });
+    mocks.get.mockResolvedValueOnce(fresh(new Blob(['synthetic'], { type: 'image/png' })));
     const { rerender } = render(<ChatAttachment messageId={42} content={imageUrl} image sessionGeneration={1} participant />);
     expect(await screen.findByRole('img', { name: 'image.png' })).toBeInTheDocument();
     act(() => {
@@ -168,21 +207,21 @@ describe('authenticated chat attachment', () => {
   });
 
   it('authSessionEnded aborts an in-flight document download even when generation has not changed yet', async () => {
-    const pending = deferred<{ data: Blob }>();
+    const pending = deferred<ReturnType<typeof fresh>>();
     mocks.get.mockReturnValueOnce(pending.promise);
     render(<ChatAttachment messageId={42} content={url} image={false} sessionGeneration={1} participant />);
     fireEvent.click(screen.getByRole('button', { name: 'отчёт.pdf' }));
     const signal = mocks.get.mock.calls[0][1].signal as AbortSignal;
     act(() => { window.dispatchEvent(new Event('authSessionEnded')); });
     expect(signal.aborted).toBe(true);
-    await act(async () => { pending.resolve({ data: new Blob(['old']) }); });
+    await act(async () => { pending.resolve(fresh(new Blob(['old']))); });
     expect(createUrl).not.toHaveBeenCalled();
     expect(click).not.toHaveBeenCalled();
   });
 
   it('recovers in retained parent only when a new message generation is proven and remounts the observer', async () => {
-    mocks.get.mockResolvedValueOnce({ data: new Blob(['old'], { type: 'image/png' }) })
-      .mockResolvedValueOnce({ data: new Blob(['new'], { type: 'image/png' }) });
+    mocks.get.mockResolvedValueOnce(fresh(new Blob(['old'], { type: 'image/png' })))
+      .mockResolvedValueOnce(fresh(new Blob(['new'], { type: 'image/png' })));
     const row = (generation: number, participant: boolean) =>
       <ChatAttachment key={`42:${generation}`} messageId={42} content={imageUrl} image
         sessionGeneration={generation} participant={participant} />;
@@ -203,12 +242,12 @@ describe('authenticated chat attachment', () => {
 
   it('a freshly mounted observer with a current explicit generation can read its own attachment', async () => {
     mocks.generation = 2;
-    mocks.get.mockResolvedValueOnce({ data: new Blob(['new'], { type: 'image/png' }) });
+    mocks.get.mockResolvedValueOnce(fresh(new Blob(['new'], { type: 'image/png' })));
     render(<ChatAttachment messageId={42} content={imageUrl} image sessionGeneration={2} participant />);
     expect(await screen.findByRole('img', { name: 'image.png' })).toBeInTheDocument();
     expect(mocks.get).toHaveBeenCalledExactlyOnceWith('/messages/download/42/' + imageName, {
       responseType: 'blob', signal: expect.any(AbortSignal), expectedAuthSessionGeneration: 2,
-      adapter: 'fetch', fetchOptions: { cache: 'no-store' },
+      adapter: 'fetch', fetchOptions: { cache: 'no-store' }, headers: { 'Cache-Control': 'no-store' },
     });
   });
 
@@ -228,13 +267,14 @@ describe('authenticated chat attachment', () => {
     const sw = factory(
       { addEventListener: vi.fn(), skipWaiting: vi.fn(), registration: {}, clients: {} },
       { match: cacheMatch, open: async () => ({ put: cachePut, delete: vi.fn() }), keys: async () => [] },
-      { origin: 'https://clinic.invalid' }, {}, { log: vi.fn(), warn: vi.fn(), error: vi.fn() }, upstream,
+      { origin: window.location.origin }, {}, { log: vi.fn(), warn: vi.fn(), error: vi.fn() }, upstream,
     ) as { handleRequest: (request: Request) => Promise<Response> };
     const transport = vi.fn<typeof fetch>(async (input, init) => {
       const request = new Request(input, init);
       expect(request.cache).toBe('no-store');
       expect(request.headers.get('Authorization')).toBe('Bearer SYNTHETIC_ONLY');
-      expect(request.url).toBe('https://clinic.invalid/api/v1/messages/download/42/' + imageName);
+      expect(request.headers.get('Cache-Control')).toBe('no-store');
+      expect(request.url).toBe(window.location.origin + '/api/v1/messages/download/42/' + imageName);
       return sw.handleRequest(request);
     });
 
@@ -243,15 +283,17 @@ describe('authenticated chat attachment', () => {
       vi.resetModules();
       const { default: axios } = await import('axios');
       const client = axios.create({
-        baseURL: 'https://clinic.invalid/api/v1',
+        baseURL: window.location.origin + '/api/v1',
         env: { fetch: transport },
       });
       client.interceptors.request.use(config => {
         config.headers.set('Authorization', 'Bearer SYNTHETIC_ONLY');
         return config;
       });
-      const request = client.get<Blob>('/messages/download/42/' + imageName,
-        chatAttachmentRequestConfig(new AbortController().signal, 1));
+      mocks.getUri.mockImplementation(config => client.getUri(config));
+      const requestPath = '/messages/download/42/' + imageName;
+      const request = client.get<Blob>(requestPath,
+        chatAttachmentRequestConfig(new AbortController().signal, 1, requestPath));
       if (offline) await expect(request).rejects.toMatchObject({ response: { status: 503 } });
       else await expect(request).resolves.toMatchObject({ status: 200 });
       expect(transport).toHaveBeenCalledTimes(1);
@@ -264,12 +306,12 @@ describe('authenticated chat attachment', () => {
   });
 
   it('does not download a late response after replacement login even without rerender', async () => {
-    const pending = deferred<{ data: Blob }>();
+    const pending = deferred<ReturnType<typeof fresh>>();
     mocks.get.mockReturnValueOnce(pending.promise);
     render(<ChatAttachment messageId={42} content={url} image={false} sessionGeneration={1} participant />);
     fireEvent.click(screen.getByRole('button', { name: 'отчёт.pdf' }));
     mocks.generation = 2;
-    await act(async () => { pending.resolve({ data: new Blob(['old']) }); });
+    await act(async () => { pending.resolve(fresh(new Blob(['old']))); });
     expect(click).not.toHaveBeenCalled();
     expect(createUrl).not.toHaveBeenCalled();
   });

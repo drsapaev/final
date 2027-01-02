@@ -494,21 +494,28 @@ self.addEventListener('fetch', event => {
           await cache.put(new Request(attachment, { headers: { Authorization: `Bearer ${tokenA}` } }), new Response(bytesA));
         }, { cacheName, attachment, tokenA, bytesA });
         const cachedBytes = (path: string) => page.evaluate(async path => (await caches.match(path))?.text() ?? null, path);
-        const read = async (path: string, cache: RequestCache, session: string) => {
+        const read = async (path: string, cache: RequestCache, session: string, explicitNoStore = false) => {
           const before = observations.length;
-          const { outcome, pageCache, pagePathMatches, pageQueryFree } = await page.evaluate(async ({ path, cache, session }) => {
-            const options = { cache, headers: { Authorization: `Bearer ${session}` } };
-            const probe = new Request(path, options);
-            const parsed = new URL(probe.url);
-            // The original fetch and response assertions remain unchanged.
-            const response = await fetch(path, options);
-            return {
-              outcome: { status: response.status, body: await response.text() },
-              pageCache: probe.cache,
-              pagePathMatches: parsed.origin === location.origin && parsed.pathname === path,
-              pageQueryFree: parsed.search === '',
-            };
-          }, { path, cache, session });
+          const { outcome, pageCache, pagePathMatches, pageQueryFree, pageNoStoreHeader, responseNoStore } =
+            await page.evaluate(async ({ path, cache, session, explicitNoStore }) => {
+              const headers = new Headers({ Authorization: `Bearer ${session}` });
+              // The real same-origin attachment client now supplies both the
+              // native cache mode and an explicit directive understood by old SWs.
+              if (explicitNoStore) headers.set('Cache-Control', 'no-store');
+              const options = { cache, headers };
+              const probe = new Request(path, options);
+              const parsed = new URL(probe.url);
+              const response = await fetch(path, options);
+              return {
+                outcome: { status: response.status, body: await response.text() },
+                pageCache: probe.cache,
+                pagePathMatches: parsed.origin === location.origin && parsed.pathname === path,
+                pageQueryFree: parsed.search === '',
+                pageNoStoreHeader: probe.headers.get('cache-control') === 'no-store',
+                responseNoStore: (response.headers.get('cache-control') || '').split(',')
+                  .some(value => value.trim().toLowerCase() === 'no-store'),
+              };
+            }, { path, cache, session, explicitNoStore });
           if (!observationUnavailable) {
             // Bound diagnostic collection without changing the original
             // response criterion or assigning delayed metadata to a later read.
@@ -520,9 +527,13 @@ self.addEventListener('fetch', event => {
           }
           console.info('[SYNTHETIC-cache-observation]', JSON.stringify({
             version, requestedCache: cache, pageCache, pagePathMatches, pageQueryFree,
+            pageNoStoreHeader, responseNoStore,
             worker: observationUnavailable ? 'unobserved' : observations[before],
           }));
-          return outcome;
+          expect(pagePathMatches).toBe(true);
+          expect(pageQueryFree).toBe(true);
+          expect(pageNoStoreHeader).toBe(explicitNoStore);
+          return { ...outcome, responseNoStore };
         };
 
         // Same browser context and URL: replacement login must not get A's
@@ -533,37 +544,38 @@ self.addEventListener('fetch', event => {
         if (legacy) {
           // Positive vulnerability control: exact old worker + legacy request
           // alone returns A; the per-request no-store fix is necessary.
-          expect(first).toEqual({ status: 200, body: bytesA });
+          expect(first).toEqual({ status: 200, body: bytesA, responseNoStore: false });
           expect(requests).toEqual([]);
         } else {
-          expect(first).toEqual({ status: 200, body: bytesB });
+          expect(first).toEqual({ status: 200, body: bytesB, responseNoStore: true });
           expect(requests).toEqual([{ path: attachment, session: 'B' }]);
         }
 
-        // Same per-request cache mode used by ChatAttachment's fetch adapter.
+        // Exact current same-origin request mode and explicit directive.
         // The real browser worker must ignore A and reach the current session.
         await seedPreviousSession();
         expect(await cachedBytes(attachment)).toBe(bytesA);
         const beforeFresh = requests.length;
-        expect(await read(attachment, 'no-store', tokenB)).toEqual({ status: 200, body: bytesB });
+        expect(await read(attachment, 'no-store', tokenB, true)).toEqual({ status: 200, body: bytesB, responseNoStore: true });
         expect(requests.slice(beforeFresh)).toEqual([{ path: attachment, session: 'B' }]);
+        expect(await cachedBytes(attachment)).not.toBe(bytesB);
         expect(await cachedBytes(otherAttachment)).toBeNull();
-        expect(await read(otherAttachment, legacy ? 'no-store' : 'default', tokenB)).toEqual({ status: 200, body: bytesB });
+        expect(await read(otherAttachment, 'no-store', tokenB, true)).toEqual({ status: 200, body: bytesB, responseNoStore: true });
         expect(await cachedBytes(otherAttachment)).toBeNull();
 
         // An authorization failure is not a reason to replay the prior user's
         // bytes. Check it separately from the upstream transport failure.
         await seedPreviousSession();
         const beforeDenied = requests.length;
-        expect(await read(attachment, legacy ? 'no-store' : 'default', 'SYNTHETIC-denied'))
-          .toEqual({ status: 403, body: denied });
+        expect(await read(attachment, 'no-store', 'SYNTHETIC-denied', true))
+          .toEqual({ status: 403, body: denied, responseNoStore: true });
         expect(requests.slice(beforeDenied)).toEqual([{ path: attachment, session: 'denied' }]);
 
         await seedPreviousSession();
         expect(await cachedBytes(attachment)).toBe(bytesA);
         unavailable = true;
         const beforeFailure = requests.length;
-        const result = await read(attachment, legacy ? 'no-store' : 'default', tokenB);
+        const result = await read(attachment, 'no-store', tokenB, true);
         expect(result.status).toBe(503);
         expect(result.body).not.toContain(bytesA);
         expect(result.body).not.toContain(bytesB);

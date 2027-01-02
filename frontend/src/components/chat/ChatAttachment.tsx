@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Paperclip } from 'lucide-react';
+import type { AxiosResponse } from 'axios';
 import { api, getAuthSessionGeneration, type AuthSessionRequestConfig } from '../../api/client';
 import { useTranslation } from '../../i18n/useTranslation';
 
@@ -37,17 +38,43 @@ export function resolveChatAttachment(raw: unknown, messageId: unknown): Attachm
   }
 }
 
-// The previous controlling SW already respects Request.cache. Force the
-// standard Axios fetch adapter for these requests only, so older workers
-// cannot serve a cached attachment while the new worker is activating.
-export function chatAttachmentRequestConfig(signal: AbortSignal, generation: number): AuthSessionRequestConfig {
+// Keep the native fetch cache mode and add the directive understood by old
+// workers. A separate API origin is not intercepted by our worker; avoid a
+// new cross-origin preflight header and keep its existing CORS contract.
+export function chatAttachmentRequestConfig(signal: AbortSignal, generation: number, path: string): AuthSessionRequestConfig {
+  let sameOrigin = false;
+  try {
+    // Compare the actual Axios target, not the untrusted message URL.
+    sameOrigin = new URL(api.getUri({ url: path })).origin === window.location.origin;
+  } catch {
+    // No extra header for an unresolved origin. Session binding and the
+    // independent response check still fail closed on untrusted responses.
+  }
   return {
     responseType: 'blob',
     signal,
     expectedAuthSessionGeneration: generation,
     adapter: 'fetch',
     fetchOptions: { cache: 'no-store' },
+    ...(sameOrigin ? { headers: { 'Cache-Control': 'no-store' } } : {}),
   };
+}
+
+function verifiedAttachmentBlob(response: AxiosResponse<Blob>): Blob {
+  // Axios response headers expose the parsed fields as own entries. Do not
+  // re-normalize a malformed raw value before validating its directive.
+  const policies = Object.entries(response.headers ?? {}).filter(([name]) => name.toLowerCase() === 'cache-control');
+  const policy = policies.length === 1 ? policies[0][1] : undefined;
+  // The authorized file endpoint emits private, no-store. Legacy workers
+  // can return a stale 200 without this marker before contacting it.
+  // Accept an actual standalone no-store directive, not a substring or a
+  // value inside another quoted directive. Missing/ambiguous policy fails closed.
+  if (typeof policy !== 'string' || /["\r\n]/.test(policy) ||
+      !policy.split(',').some(directive => directive.trim().toLowerCase() === 'no-store') ||
+      !(response.data instanceof Blob)) {
+    throw new Error('Unverified attachment response');
+  }
+  return response.data;
 }
 
 const RASTER_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/avif', 'image/bmp']);
@@ -117,10 +144,11 @@ const ChatAttachment = ({ messageId, content, image, sessionGeneration, particip
     setFailed(false);
     setIsLoading(false);
     if (image && path && stillOwned()) {
-      const config = chatAttachmentRequestConfig(controller.signal, sessionGeneration);
-      void api.get<Blob>(path, config).then(({ data }) => {
+      const config = chatAttachmentRequestConfig(controller.signal, sessionGeneration, path);
+      void api.get<Blob>(path, config).then(response => {
         if (controller.signal.aborted || !stillOwned()) return;
-        if (!(data instanceof Blob) || !RASTER_TYPES.has(data.type.toLowerCase())) return;
+        const data = verifiedAttachmentBlob(response);
+        if (!RASTER_TYPES.has(data.type.toLowerCase())) return;
         url = URL.createObjectURL(data);
         setPreview({ path, generation: sessionGeneration, url, blob: data });
       }).catch(() => {
@@ -142,10 +170,9 @@ const ChatAttachment = ({ messageId, content, image, sessionGeneration, particip
     setIsLoading(true);
     setFailed(false);
     try {
-      const config = chatAttachmentRequestConfig(controller.signal, sessionGeneration);
-      const data = currentPreview?.blob ?? (await api.get<Blob>(path, config)).data;
+      const config = chatAttachmentRequestConfig(controller.signal, sessionGeneration, path);
+      const data = currentPreview?.blob ?? verifiedAttachmentBlob(await api.get<Blob>(path, config));
       if (controller.signal.aborted || !stillOwned()) return;
-      if (!(data instanceof Blob)) throw new Error('Invalid attachment response');
       // Download, never navigate to an untrusted active document in our origin.
       const url = URL.createObjectURL(new Blob([data], { type: 'application/octet-stream' }));
       const link = document.createElement('a');
