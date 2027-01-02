@@ -1,8 +1,13 @@
 import { act, render, renderHook, screen, fireEvent } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ReactNode } from 'react';
+import { MemoryRouter } from 'react-router-dom';
 import { clearNotificationQueryCache, notificationsService } from '../../api/services';
 import { applyUnreadSnapshot, NotificationCenterProvider, useNotificationCenter } from '../NotificationCenterContext';
 import GlobalNotificationCenter from '../../components/notifications/GlobalNotificationCenter';
+import { NotificationWebSocketProvider } from '../NotificationWebSocketContext';
+import { tokenManager } from '../../utils/tokenManager';
+import notify from '../../services/notify';
 
 vi.mock('../../components/notifications/NotificationInbox', () => ({
   default: ({ userRole, notificationRole }: { userRole: string; notificationRole: string }) =>
@@ -718,6 +723,7 @@ describe('NotificationCenterProvider', () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     vi.restoreAllMocks();
   });
 
@@ -839,6 +845,108 @@ describe('NotificationCenterProvider', () => {
     });
     expect(center.current.inbox.map(item => item.isRead)).toEqual([false, true]);
     expect(center.current.getUnreadCount('doctor')).toBe(1);
+  });
+
+  it.each([true, false])('deduplicates a critical toast across REST, live delivery and archive (REST first=%s)', async restFirst => {
+    const row = {
+      ...delivery(91, 'admin'), event_type: 'lab_critical_result',
+      severity: 'critical', priority: 'urgent',
+      title: 'Synthetic critical notice', message: 'Synthetic message',
+    };
+    const archivedRow = { ...row, is_archived: true, is_read: true, is_seen: true, delivery_status: 'archived',
+      archived_at: '2027-01-01T00:00:00Z' };
+    let finishInbox!: (value: { role: string; items: typeof row[]; unread_count: number }) => void;
+    service.getInbox.mockReturnValueOnce(new Promise(resolve => { finishInbox = resolve; }));
+    service.getInbox.mockResolvedValueOnce({ role: 'admin', items: [archivedRow], unread_count: 0 });
+    service.getUnreadCount.mockResolvedValue({ total: 1 });
+    service.archiveNotification.mockResolvedValue({ success: true, id: row.delivery_id, delivery_status: 'archived', unread_count: 0 });
+    const error = vi.spyOn(notify, 'error').mockReturnValue('synthetic');
+    const info = vi.spyOn(notify, 'info').mockReturnValue('synthetic');
+    const warning = vi.spyOn(notify, 'warning').mockReturnValue('synthetic');
+    const success = vi.spyOn(notify, 'success').mockReturnValue('synthetic');
+    vi.spyOn(tokenManager, 'getAccessToken').mockReturnValue('synthetic');
+    vi.spyOn(tokenManager, 'isTokenValid').mockReturnValue(true);
+    vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+
+    class SyntheticSocket {
+      static readonly CONNECTING = 0;
+      static readonly OPEN = 1;
+      static readonly CLOSED = 3;
+      static instances: SyntheticSocket[] = [];
+      readyState = SyntheticSocket.OPEN;
+      onmessage: ((event: MessageEvent) => void) | null = null;
+      close() { this.readyState = SyntheticSocket.CLOSED; }
+      send = vi.fn();
+      constructor() { SyntheticSocket.instances.push(this); }
+      deliver() {
+        expect(this.onmessage).not.toBeNull();
+        this.onmessage?.(new MessageEvent('message', { data: JSON.stringify({
+          type: 'notification', delivery_id: row.delivery_id, notification: row,
+        }) }));
+      }
+    }
+
+    vi.stubGlobal('WebSocket', SyntheticSocket);
+    vi.useFakeTimers();
+    let unmount = () => {};
+    try {
+      const wrapper = ({ children }: { children: ReactNode }) => (
+        <MemoryRouter initialEntries={['/admin']}>
+          <NotificationCenterProvider><NotificationWebSocketProvider>{children}</NotificationWebSocketProvider></NotificationCenterProvider>
+        </MemoryRouter>
+      );
+      const view = renderHook(useNotificationCenter, { wrapper });
+      unmount = view.unmount;
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(SyntheticSocket.instances).toHaveLength(1);
+      const socket = SyntheticSocket.instances[0];
+      let loading!: ReturnType<typeof view.result.current.loadNotifications>;
+      act(() => { loading = view.result.current.loadNotifications({ recipient_id: 1 }); });
+      expect(service.getInbox).toHaveBeenCalledTimes(1);
+      const expectedErrorCalls = restFirst ? [] : [[`${row.title}: ${row.message}`]];
+      if (!restFirst) {
+        act(() => socket.deliver());
+        // Prove the first live delivery actually produces the critical toast
+        // before the delayed REST response can mask a missed notification.
+        expect(error.mock.calls).toEqual(expectedErrorCalls);
+        expect(view.result.current.inbox.map(item => item.id)).toEqual([row.delivery_id]);
+        expect(view.result.current.getUnreadCount('admin')).toBe(1);
+      }
+      await act(async () => {
+        finishInbox({ role: 'admin', items: [row], unread_count: 1 });
+        await loading;
+      });
+      expect(error.mock.calls).toEqual(expectedErrorCalls);
+      expect(view.result.current.inbox.map(item => item.id)).toEqual([row.delivery_id]);
+      expect(view.result.current.getUnreadCount('admin')).toBe(1);
+      act(() => socket.deliver());
+      expect(view.result.current.inbox.map(item => item.id)).toEqual([row.delivery_id]);
+      expect(view.result.current.getUnreadCount('admin')).toBe(1);
+      expect(error.mock.calls).toEqual(expectedErrorCalls);
+
+      await act(async () => { await view.result.current.archiveNotification(row.delivery_id); });
+      expect(service.archiveNotification).toHaveBeenCalledExactlyOnceWith(row.delivery_id);
+      expect(view.result.current.inbox).toEqual([]);
+      expect(view.result.current.getUnreadCount('admin')).toBe(0);
+      await act(async () => { await view.result.current.loadNotifications({ status: 'archived' }); });
+      expect(view.result.current.getNotificationsByRole('admin', true)).toMatchObject([
+        { id: row.delivery_id, isArchived: true },
+      ]);
+      act(() => socket.deliver());
+      expect(view.result.current.inbox).toEqual([]);
+      expect(view.result.current.getNotificationsByRole('admin', true)).toHaveLength(1);
+      expect(view.result.current.getUnreadCount('admin')).toBe(0);
+      expect(service.getInbox).toHaveBeenCalledTimes(2);
+      expect(service.getInbox).toHaveBeenNthCalledWith(2, expect.objectContaining({ status: 'archived' }));
+      expect(error.mock.calls).toEqual(expectedErrorCalls);
+      expect(info).not.toHaveBeenCalled();
+      expect(warning).not.toHaveBeenCalled();
+      expect(success).not.toHaveBeenCalled();
+    } finally {
+      unmount();
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
   });
 
   it('returns a toastable item only once per delivery, even within one React batch or following replay', () => {
