@@ -6,7 +6,7 @@
  * src/components/ui/macos/Modal.tsx.
  */
 
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useRef, useEffect } from 'react';
 
 // Хук для управления модальными окнами
 export const useModal = (initialOpen = false) => {
@@ -14,17 +14,29 @@ export const useModal = (initialOpen = false) => {
   const [isAnimating, setIsAnimating] = useState(false);
   const [selectedItem, setSelectedItem] = useState(null);
   const [loading, setLoading] = useState(false);
+  const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const cancelCloseTimer = useCallback(() => {
+    if (closeTimer.current !== null) {
+      clearTimeout(closeTimer.current);
+      closeTimer.current = null;
+    }
+  }, []);
+  useEffect(() => cancelCloseTimer, [cancelCloseTimer]);
 
   const openModal = useCallback((item = null) => {
+    cancelCloseTimer();
     setSelectedItem(item);
     setIsOpen(true);
     setIsAnimating(true);
-  }, []);
+  }, [cancelCloseTimer]);
 
   const closeModal = useCallback(() => {
     setIsAnimating(false);
     setLoading(false);
-    setTimeout(() => {
+    // Keep the first close deadline; reopening cancels it for this instance.
+    if (closeTimer.current !== null) return;
+    closeTimer.current = setTimeout(() => {
+      closeTimer.current = null;
       setIsOpen(false);
       setSelectedItem(null);
     }, 300);

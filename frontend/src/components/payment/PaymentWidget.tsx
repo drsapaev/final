@@ -3,7 +3,7 @@
  * Поддерживает провайдеры: Click, Payme, Kaspi
  */
 
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useLayoutEffect, useCallback, useRef } from 'react';
 import {
   Box,
   Badge,
@@ -178,6 +178,8 @@ const PaymentWidget = ({
   // CURRENT epoch may release the guard, consume the budget or clear the
   // interval — a superseded session's continuation is fully inert.
   const pollingSessionRef = useRef(0);
+  // A request belongs to this particular mounted widget, not its parent dialog.
+  const mountedLifetimeRef = useRef<symbol | null>(null);
 
   // Иконки провайдеров — UX Audit #4 regression fix: brand colors в CSS-классах.
   const providerIcons = {
@@ -264,9 +266,12 @@ const PaymentWidget = ({
     loadProviders();
   }, [loadProviders]);
 
-  // HIGH #7: cleanup polling on unmount.
-  useEffect(() => {
+  // Invalidate already-sent observations synchronously when the parent unmounts us.
+  useLayoutEffect(() => {
+    mountedLifetimeRef.current = Symbol();
     return () => {
+      mountedLifetimeRef.current = null;
+      pollingSessionRef.current += 1;
       if (pollingRef.current) {
         clearInterval(pollingRef.current);
         pollingRef.current = null;
@@ -519,6 +524,8 @@ const PaymentWidget = ({
   // errored) so the polling-budget branch can tell whether the last
   // observation was terminal before applying the monitoring-timeout state.
   const checkPaymentStatus = async (): Promise<string | null> => {
+    const lifetime = mountedLifetimeRef.current;
+    if (lifetime === null) return null;
     // CSH-FE-029: polling reads the CURRENT payment data from the ref —
     // the interval's closure cannot go stale.
     const currentPaymentData = paymentDataRef.current;
@@ -532,6 +539,7 @@ const PaymentWidget = ({
     try {
       const response = await apiClient.get(`/payments/${paymentId}`);
 
+      if (mountedLifetimeRef.current !== lifetime) return null;
       if (paymentDataRef.current?.payment_id !== paymentId) {
         // The payment session changed while this GET was in flight.
         return null;
