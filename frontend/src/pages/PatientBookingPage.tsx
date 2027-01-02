@@ -447,6 +447,22 @@ export default function PatientBookingPage() {
   const resumeConsumed = useRef(false);
   const optionsRequestGeneration = useRef(0);
   const committedOptionsLocale = useRef<PublicBookingLocale | null>(null);
+  const lastCommittedPolicy = useRef<Pick<PublicBookingOptions, 'settings_version' | 'mode'> | null>(null);
+  useLayoutEffect(() => {
+    // The temporary null options during language reload must not erase the
+    // policy the patient previously reviewed on this page.
+    if (options) {
+      lastCommittedPolicy.current = { settings_version: options.settings_version, mode: options.mode };
+    }
+  }, [options]);
+  const requireChangedPolicyReview = useCallback((accepted: PublicBookingOptions) => {
+    const previous = lastCommittedPolicy.current;
+    if (previous && (accepted.settings_version !== previous.settings_version || accepted.mode !== previous.mode)) {
+      setNeedsPolicyReview(true);
+      setPolicyAcknowledgedVersion(null);
+      setNoticeKey('policyChanged');
+    }
+  }, []);
   // A previous language's policy refresh must not publish after a committed
   // navigation, even before the new locale's passive read effect starts.
   useLayoutEffect(() => {
@@ -518,6 +534,7 @@ export default function PatientBookingPage() {
     setErrorKey(null);
     getPublicBookingOptions(locale).then((result) => {
       if (!isCurrentOptionsRead()) return;
+      requireChangedPolicyReview(result);
       setOptions(result);
       if (resume?.kind === 'selection') {
         const selection = resume.selection;
@@ -544,7 +561,7 @@ export default function PatientBookingPage() {
       if (isCurrentOptionsRead()) setOptionsLoading(false);
     });
     return () => { active = false; };
-  }, [copy.optionsError, copy.policyChanged, copy.slotExpired, copy.unavailable, locale, resume, resumeLoaded]);
+  }, [copy.optionsError, copy.policyChanged, copy.slotExpired, copy.unavailable, locale, requireChangedPolicyReview, resume, resumeLoaded]);
 
   const eligibleDoctors = useMemo(() => {
     if (!options || !serviceSlug) return [];
@@ -878,13 +895,34 @@ export default function PatientBookingPage() {
     }
 
     const sessionGeneration = getAuthSessionGeneration();
+    const preflightLocale = committedOptionsLocale.current;
+    if (preflightLocale === null) return;
+    const preflightGeneration = optionsRequestGeneration.current;
+    const isCurrentPreflight = () => preflightGeneration === optionsRequestGeneration.current
+      && preflightLocale === committedOptionsLocale.current;
+    const discardStalePreflight = () => {
+      if (isCurrentPreflight()) return false;
+      // Nothing has been sent yet. Keep the current locale's accepted data and
+      // require an explicit new submit rather than replaying the old click.
+      if (committedOptionsLocale.current !== null) {
+        setErrorKey(current => current ?? 'slotsError');
+      }
+      return true;
+    };
     setSubmitting(true);
     try {
-      const freshOptions = await getPublicBookingOptions(locale);
+      const freshOptions = await getPublicBookingOptions(preflightLocale);
+      if (discardStalePreflight()) return;
+      const acceptFreshOptions = () => {
+        // Even a rejected date, pair or slot can introduce a new policy. The
+        // next selection must not silently treat that version as acknowledged.
+        requireChangedPolicyReview(freshOptions);
+        setOptions(freshOptions);
+      };
       const freshModeSupportsSubmission = freshOptions.mode === 'registrar_request'
         || (freshOptions.mode === 'confirmed_appointment' && !resubmitContext);
       if (!freshOptions.available || !freshModeSupportsSubmission) {
-        setOptions(freshOptions);
+        acceptFreshOptions();
         setErrorKey('unavailable');
         return;
       }
@@ -893,7 +931,7 @@ export default function PatientBookingPage() {
         ? addCalendarDays(today, freshHorizon ?? 0)
         : undefined;
       if (!isDateWithinHorizon(date, today, freshMaxDate)) {
-        setOptions(freshOptions);
+        acceptFreshOptions();
         setAvailability(null);
         setTime('');
         setErrorKey('slotExpired');
@@ -902,7 +940,7 @@ export default function PatientBookingPage() {
       const freshPairIsAllowed = freshOptions.compatible_pairs.some((pair) => pair.service_slug === serviceSlug
         && pair.doctor_slug === doctorSlug);
       if (!freshPairIsAllowed) {
-        setOptions(freshOptions);
+        acceptFreshOptions();
         setServiceSlug('');
         setDoctorSlug('');
         setTime('');
@@ -910,20 +948,21 @@ export default function PatientBookingPage() {
         return;
       }
       const freshAvailability = await getPublicBookingAvailability({ serviceSlug, doctorSlug, date });
+      if (discardStalePreflight()) return;
       if (freshAvailability.date !== date || freshAvailability.timezone !== 'Asia/Tashkent') {
         setAvailability(null);
         setErrorKey('slotsError');
         return;
       }
       if (freshAvailability.settings_version !== freshOptions.settings_version) {
-        setOptions(freshOptions);
+        acceptFreshOptions();
         setAvailability(null);
         setNeedsPolicyReview(true);
         setPolicyAcknowledgedVersion(null);
         setErrorKey('policyChanged');
         return;
       }
-      setOptions(freshOptions);
+      acceptFreshOptions();
       setAvailability(freshAvailability);
       const freshSlots = freshAvailability.slots.map(displayTime).filter((slot): slot is string => Boolean(slot));
       if (!freshSlots.includes(time)) {
@@ -985,9 +1024,12 @@ export default function PatientBookingPage() {
         sessionGeneration,
       });
     } catch {
-      setErrorKey('slotsError');
+      if (committedOptionsLocale.current !== null) {
+        if (isCurrentPreflight()) setErrorKey('slotsError');
+        else setErrorKey(current => current ?? 'slotsError');
+      }
     } finally {
-      setSubmitting(false);
+      if (committedOptionsLocale.current !== null) setSubmitting(false);
     }
   };
 
@@ -1000,6 +1042,7 @@ export default function PatientBookingPage() {
     try {
       const result = await getPublicBookingOptions(locale);
       if (!isCurrentOptionsRead()) return;
+      requireChangedPolicyReview(result);
       setOptions(result);
       if (resume?.kind === 'selection') {
         const compatible = result.compatible_pairs.some((pair) => pair.service_slug === resume.selection.serviceSlug
@@ -1065,6 +1108,12 @@ export default function PatientBookingPage() {
   const showBookingForm = !optionsLoading && bookingConfigurationUsable && options && !completed
     && (!hasResubmitNavigationState || Boolean(resubmitContext && pairIsAllowed));
 
+  // Keep a single announcement source. A policy-specific error already has
+  // an assertive alert; other errors must not silence the acknowledgement.
+  const policyInAlert = showBookingAvailabilityStatus && errorKey === 'policyChanged';
+  const policyStatus = showBookingForm && needsPolicyReview && !policyInAlert ? copy.policyChanged : '';
+  const policyDescriptionId = policyInAlert ? 'booking-form-error' : 'booking-policy-status';
+
   return (
     <div className="public-site">
       <PublicSiteAnalytics
@@ -1125,7 +1174,9 @@ export default function PatientBookingPage() {
         {!recovery && visibleNotice && !(needsPolicyReview && !completed && noticeKey === 'policyChanged')
           ? <p role="status" aria-live="polite" className="public-site__empty">{visibleNotice}</p>
           : null}
-        {showBookingAvailabilityStatus && error ? <p role="alert" className="public-site__empty">{error}</p> : null}
+        <p id="booking-policy-status" role="status" aria-atomic="true"
+          className={policyStatus ? 'public-site__empty' : 'sr-only'}>{policyStatus}</p>
+        {showBookingAvailabilityStatus && error ? <p id="booking-form-error" role="alert" className="public-site__empty">{error}</p> : null}
 
         {showBookingAvailabilityStatus && (optionsLoading || !resumeLoaded) ? <p role="status">{copy.loading}</p> : null}
         {showBookingAvailabilityStatus && !optionsLoading && !options && error ? (
@@ -1217,9 +1268,9 @@ export default function PatientBookingPage() {
             {needsPolicyReview ? (
               <fieldset className="public-site__section public-site__booking-policy" disabled={formLocked}>
                 <legend>{copy.policyConfirm}</legend>
-                <p>{copy.policyChanged}</p>
                 <label className="public-site__booking-policy-ack">
-                  <input type="checkbox" aria-label={copy.policyAck} checked={policyAcknowledgedVersion === options.settings_version}
+                  <input type="checkbox" aria-label={copy.policyAck} aria-describedby={policyDescriptionId}
+                    checked={policyAcknowledgedVersion === options.settings_version}
                     onChange={(event) => setPolicyAcknowledgedVersion(event.target.checked ? options.settings_version : null)} />
                   {copy.policyAck}
                 </label>

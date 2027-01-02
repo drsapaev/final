@@ -95,6 +95,8 @@ describe('sw.template.js NO_CACHE_PATTERNS enforcement', () => {
     '/api/v1/ai/suggestions',
     '/api/v1/telegram/webhook',
     '/api/v1/print/visit/1',
+    '/api/v1/messages/download/20260101_120000_report.pdf',
+    '/api/v1/messages/download/42/20260101_120000_image.png',
     '/api/v1/auth/me',
     '/api/v1/public-site/services',
   ])('does not cache a successful GET of %s', async (pathname) => {
@@ -163,6 +165,41 @@ describe('sw.template.js NO_CACHE_PATTERNS enforcement', () => {
     expect(stubs.caches.match).not.toHaveBeenCalled();
   });
 
+  describe('protected chat attachment downloads', () => {
+    const paths = [
+      '/api/v1/messages/download/20260101_120000_report.pdf',
+      '/api/v1/messages/download/42/20260101_120000_image.png?name=image.png',
+      '/api/v1/messages/%64ownload/42/20260101_120000_report.pdf',
+    ];
+    it.each(paths.flatMap(path => ['cors', 'navigate'].map(mode => ({ path, mode }))))(
+      'always uses the network and never consults cached attachment bytes: $mode $path',
+      async ({ path, mode }) => {
+        const stubs = makeCacheStubs();
+        const previous = new Response('synthetic previous-user bytes');
+        const live = new Response('synthetic current-user bytes');
+        stubs.caches.match = vi.fn(async () => previous);
+        const fetchImpl = vi.fn().mockResolvedValueOnce(live).mockRejectedValueOnce(new Error('offline'));
+        const sw = compileSW(fetchImpl, stubs.caches);
+        const request = {
+          url: `https://clinic.test${path}`,
+          method: 'GET', mode, headers: { get: () => null },
+        };
+
+        expect(await sw.handleRequest(request)).toBe(live);
+        const offline = await sw.handleRequest(request);
+        expect(offline.status).toBe(503);
+        expect(await offline.text()).toBe('Нет подключения к интернету');
+        expect(fetchImpl.mock.calls).toEqual([
+          [request, { cache: 'no-store' }], [request, { cache: 'no-store' }],
+        ]);
+        expect(stubs.caches.match).not.toHaveBeenCalled();
+        expect(stubs.caches.open).not.toHaveBeenCalled();
+        expect(stubs.caches.keys).not.toHaveBeenCalled();
+        expect(stubs.put).not.toHaveBeenCalled();
+      },
+    );
+  });
+
   it('isNoCachePath matches every declared denylist pattern and nothing else', () => {
     const sw = compileSW(vi.fn(), makeCacheStubs().caches);
     expect(sw.isNoCachePath('/api/v1/auth/login')).toBe(true);
@@ -176,6 +213,8 @@ describe('sw.template.js NO_CACHE_PATTERNS enforcement', () => {
     expect(sw.isNoCachePath('/api/v1/public-site/doctors/synthetic-profile')).toBe(true);
     expect(sw.isNoCachePath('/api/v1/patients')).toBe(false);
     expect(sw.isNoCachePath('/api/v1/queue')).toBe(false);
+    expect(sw.isNoCachePath('/api/v1/messages/download/42/file.png')).toBe(true);
+    expect(sw.isNoCachePath('/api/v1/messages/download-other')).toBe(false);
   });
 
   it.each([

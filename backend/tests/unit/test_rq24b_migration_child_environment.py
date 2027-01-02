@@ -11,6 +11,9 @@ from unittest.mock import Mock
 
 import pytest
 import sqlalchemy
+# Import pure parsers before the private fixture replaces psycopg.connect.
+import psycopg.conninfo  # noqa: F401
+import sqlalchemy.dialects.postgresql.psycopg  # noqa: F401
 
 
 FIXTURE_PATH = (
@@ -194,5 +197,187 @@ def test_redirect_after_yield_refuses_cleanup_reconnection(monkeypatch):
             generator.close()
         assert fixture.connect.call_count == 3
         assert not any("DROP DATABASE" in call.args[0] for call in fixture.sql.call_args_list)
+    finally:
+        generator.close()
+
+
+@pytest.mark.parametrize("query", ["hostaddr=192.0.2.5", "SERVICE=synthetic", "service=a&service=b", "dbname=other"])
+def test_explicit_hidden_address_query_is_refused_before_probe(monkeypatch, query):
+    fixture = _fixture(monkeypatch, {"RQ24B_PG_ADMIN_URL": f"{ADMIN}?{query}"})
+    assert fixture.scope["_candidate_admin_urls"]() == []
+    fixture.scope["_candidate_admin_urls"] = lambda: [f"{ADMIN}?{query}"]
+    with pytest.raises(RuntimeError, match="libpq.*query"):
+        next(fixture.scope["pg_engine"]())
+    fixture.connect.assert_not_called()
+    fixture.process.assert_not_called()
+
+
+@pytest.mark.parametrize("admin", [
+    "postgresql://synthetic_admin:synthetic@/postgres?host=/run/rq24b-synthetic-socket&port=25492",
+    "postgresql://synthetic_admin:synthetic@127.0.0.1/postgres",
+    "postgresql://synthetic_admin:synthetic@/postgres",
+])
+def test_scratch_keeps_address_form_and_ambient_port(monkeypatch, admin):
+    fixture = _fixture(monkeypatch, {"RQ24B_PG_ADMIN_URL": admin, "PGHOST": "/run/rq24b-synthetic-socket", "PGPORT": "25492"})
+    generator = fixture.scope["pg_engine"]()
+    try:
+        next(generator)
+        expected = admin.replace("/postgres", f"/{SCRATCH}")
+        assert fixture.connect.call_args_list[2].args[0] == expected
+        child = fixture.process.call_args.kwargs["env"]
+        assert child["DATABASE_URL"] == expected.replace("postgresql://", "postgresql+psycopg://", 1)
+        assert child["PGHOST"] == "/run/rq24b-synthetic-socket"
+        assert child["PGPORT"] == "25492"
+    finally:
+        generator.close()
+
+
+@pytest.mark.parametrize("key,changed", [("PGHOST", "/run/rq24b-other-socket"), ("PGPORT", "25493")])
+def test_hostless_address_drift_after_probe_refuses_ddl(monkeypatch, key, changed):
+    fixture = _fixture(monkeypatch, {"RQ24B_PG_ADMIN_URL": "postgresql://synthetic_admin:synthetic@/postgres", "PGHOST": "/run/rq24b-synthetic-socket", "PGPORT": "25492"})
+    fixture.sql.side_effect = lambda statement, *args, **kwargs: fixture.env.update({key: changed}) if statement == "SELECT 1" else None
+    generator = fixture.scope["pg_engine"]()
+    try:
+        with pytest.raises(RuntimeError, match="libpq.*address"):
+            next(generator)
+        fixture.connect.assert_called_once()
+        fixture.sql.assert_called_once_with("SELECT 1")
+        fixture.process.assert_not_called()
+    finally:
+        generator.close()
+
+
+@pytest.mark.parametrize("key,changed", [("PGHOST", "/run/rq24b-other-socket"), ("PGPORT", "25493")])
+def test_hostless_address_drift_after_yield_refuses_cleanup(monkeypatch, key, changed):
+    fixture = _fixture(monkeypatch, {"RQ24B_PG_ADMIN_URL": "postgresql://synthetic_admin:synthetic@/postgres", "PGHOST": "/run/rq24b-synthetic-socket", "PGPORT": "25492"})
+    generator = fixture.scope["pg_engine"]()
+    next(generator)
+    fixture.env[key] = changed
+    with pytest.raises(RuntimeError, match="libpq.*address"):
+        generator.close()
+    assert fixture.connect.call_count == 3
+    assert not any("DROP DATABASE" in call.args[0] for call in fixture.sql.call_args_list)
+
+
+@pytest.mark.parametrize("admin", [
+    "host=localhost port=25492 dbname=postgres user=synthetic_admin",
+    "postgresql:/postgres",
+    f"{ADMIN}?host=localhost&host=127.0.0.1",
+    f"{ADMIN}?port=25492&port=25493",
+    f"{ADMIN}?host=localhost&HOST=127.0.0.1",
+    f"{ADMIN}?host=localhost:25492",
+    f"{ADMIN}?host=",
+    f"{ADMIN}?port=",
+])
+def test_noncanonical_or_parser_divergent_admin_is_refused_before_probe(monkeypatch, admin):
+    fixture = _fixture(monkeypatch, {"RQ24B_PG_ADMIN_URL": admin})
+    assert fixture.scope["_candidate_admin_urls"]() == []
+    fixture.scope["_candidate_admin_urls"] = lambda: [admin]
+    with pytest.raises(RuntimeError, match="libpq.*query"):
+        next(fixture.scope["pg_engine"]())
+    fixture.connect.assert_not_called()
+    fixture.process.assert_not_called()
+
+
+@pytest.mark.parametrize("admin", [
+    "postgresql:///postgres",
+    "postgres://synthetic_admin:synthetic@/postgres?host=%2Frun%2Frq24b-synthetic-socket&port=25492",
+    "postgresql://synthetic_admin:synthetic@[::1]:25492/postgres",
+    f"{ADMIN}?host=localhost&port=25493",
+])
+def test_equivalent_canonical_uri_forms_keep_scratch_target(monkeypatch, admin):
+    fixture = _fixture(monkeypatch, {"RQ24B_PG_ADMIN_URL": admin})
+    assert fixture.scope["_candidate_admin_urls"]() == [admin]
+    generator = fixture.scope["pg_engine"]()
+    try:
+        next(generator)
+        expected = admin.replace("postgres://", "postgresql://", 1).replace("/postgres", f"/{SCRATCH}")
+        assert fixture.connect.call_args_list[2].args[0] == expected
+        assert fixture.process.call_args.kwargs["env"]["DATABASE_URL"] == expected.replace("postgresql://", "postgresql+psycopg://", 1)
+    finally:
+        generator.close()
+
+
+@pytest.mark.parametrize("admin", [
+    "postgresql://synthetic_admin:synthetic@/postgres?host=localhost,127.0.0.1",
+    "postgresql://synthetic_admin:synthetic@/postgres?host=localhost,127.0.0.1&port=25492,25493",
+])
+def test_equivalent_multiple_uri_forms_preserve_scratch_syntax_only(monkeypatch, admin):
+    fixture = _fixture(monkeypatch, {"RQ24B_PG_ADMIN_URL": admin})
+    assert fixture.scope["_candidate_admin_urls"]() == [admin]
+    expected = admin.replace("/postgres", f"/{SCRATCH}")
+    assert fixture.scope["_scratch_urls"](admin) == (
+        expected, expected.replace("postgresql://", "postgresql+psycopg://", 1),
+    )
+    fixture.connect.assert_not_called()
+    fixture.process.assert_not_called()
+
+
+def test_fallback_implicit_port_disagreement_with_ambient_port_is_refused(monkeypatch):
+    admin = "postgresql://synthetic_admin:synthetic@/postgres?host=localhost,127.0.0.1"
+    fixture = _fixture(monkeypatch, {"RQ24B_PG_ADMIN_URL": admin, "PGPORT": "25492"})
+    assert fixture.scope["_candidate_admin_urls"]() == []
+    fixture.connect.assert_not_called()
+
+
+def test_explicit_sqlalchemy_uri_is_normalized_before_parser_validation(monkeypatch):
+    explicit = ADMIN.replace("postgresql://", "postgresql+psycopg://", 1)
+    fixture = _fixture(monkeypatch, {"RQ24B_PG_ADMIN_URL": explicit})
+    assert fixture.scope["_candidate_admin_urls"]() == [ADMIN]
+    generator = fixture.scope["pg_engine"]()
+    try:
+        next(generator)
+        assert fixture.connect.call_args_list[0].args[0] == ADMIN
+        assert fixture.connect.call_args_list[1].args[0] == ADMIN
+        assert fixture.process.call_args.kwargs["env"]["DATABASE_URL"] == explicit.replace("/postgres", f"/{SCRATCH}")
+    finally:
+        generator.close()
+
+
+@pytest.mark.parametrize("query", ["hostaddr=192.0.2.5", "service=synthetic", "host=localhost&host=127.0.0.1"])
+def test_explicit_sqlalchemy_uri_normalization_does_not_allow_unsafe_override(monkeypatch, query):
+    explicit = ADMIN.replace("postgresql://", "postgresql+psycopg://", 1)
+    fixture = _fixture(monkeypatch, {"RQ24B_PG_ADMIN_URL": f"{explicit}?{query}"})
+    assert fixture.scope["_candidate_admin_urls"]() == []
+    fixture.scope["_candidate_admin_urls"] = lambda: [f"{ADMIN}?{query}"]
+    with pytest.raises(RuntimeError, match="libpq.*query"):
+        next(fixture.scope["pg_engine"]())
+    fixture.connect.assert_not_called()
+    fixture.process.assert_not_called()
+
+
+@pytest.mark.parametrize("admin,ambient", [
+    ("postgresql://synthetic_admin:synthetic@/postgres?host=localhost,127.0.0.1", {}),
+    ("postgresql://synthetic_admin:synthetic@/postgres?host=localhost,127.0.0.1&port=25492,25493", {}),
+    ("postgresql://synthetic_admin:synthetic@localhost,127.0.0.1/postgres", {}),
+    ("postgresql://synthetic_admin:synthetic@/postgres?host=localhost%2C127.0.0.1", {}),
+    ("postgresql:///postgres", {"PGHOST": "localhost,127.0.0.1"}),
+    ("postgresql:///postgres", {"PGPORT": "25492,25493"}),
+])
+def test_multiple_effective_targets_are_refused_before_any_provisioning(monkeypatch, admin, ambient):
+    fixture = _fixture(monkeypatch, {"RQ24B_PG_ADMIN_URL": admin, **ambient})
+    # Parser agreement and preservation are not proof of one physical target.
+    assert fixture.scope["_candidate_admin_urls"]() == [admin]
+    fixture.scope["_scratch_urls"](admin)
+    generator = fixture.scope["pg_engine"]()
+    try:
+        with pytest.raises(RuntimeError, match="multiple libpq targets"):
+            next(generator)
+        fixture.connect.assert_not_called()
+        fixture.sql.assert_not_called()
+        fixture.process.assert_not_called()
+        fixture.engine.assert_not_called()
+    finally:
+        generator.close()
+
+
+def test_single_explicit_target_overrides_inert_ambient_lists(monkeypatch):
+    fixture = _fixture(monkeypatch, {"PGHOST": "localhost,127.0.0.1", "PGPORT": "25492,25493"})
+    assert fixture.scope["_candidate_admin_urls"]() == [ADMIN]
+    generator = fixture.scope["pg_engine"]()
+    try:
+        next(generator)
+        assert fixture.connect.call_args_list[0].args[0] == ADMIN
+        fixture.process.assert_called_once()
     finally:
         generator.close()

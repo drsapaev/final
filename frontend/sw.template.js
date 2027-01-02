@@ -64,8 +64,12 @@ const API_CACHE_PATTERNS = [
   /\/api\/v1\/mobile\/health/
 ];
 
+// Chat attachment routes carry private, user-authorized file bytes.
+const CHAT_ATTACHMENT_PATH = /^\/api\/v1\/messages\/download(?:\/|$)/;
+
 // API endpoints которые НЕ нужно кэшировать
 const NO_CACHE_PATTERNS = [
+  CHAT_ATTACHMENT_PATH,
   // Public-site pages and API reflect current publication state and must
   // never be replayed from Cache Storage, including the offline fallback.
   /^\/$/,
@@ -203,6 +207,16 @@ self.addEventListener('fetch', (event) => {
 // Обработка запросов
 async function handleRequest(request) {
   const url = new URL(request.url);
+  // File extensions and navigations must not reach cacheFirst or the offline
+  // document fallback for authenticated attachments. Ignore any older cache
+  // entry, including after a login change; also bypass the HTTP cache.
+  if (isChatAttachmentPath(url.pathname)) {
+    try {
+      return await fetch(request, { cache: 'no-store' });
+    } catch {
+      return new Response('Нет подключения к интернету', { status: 503 });
+    }
+  }
   const isDocumentRequest = request.mode === 'navigate' || isHtmlRequest(request);
   const isUzbekCatalogNavigation =
     request.mode === 'navigate' && UZBEK_CATALOG_PATHS.some(pattern => pattern.test(url.pathname));
@@ -356,6 +370,12 @@ function isStaticFile(pathname) {
 // Проверка API запросов
 function isApiRequest(pathname) {
   return pathname.startsWith('/api/') || API_CACHE_PATTERNS.some(pattern => pattern.test(pathname));
+}
+
+function isChatAttachmentPath(pathname) {
+  // Check the literal prefix as well: a stored filename may itself contain
+  // an encoded percent sign that cannot be decoded repeatedly.
+  return CHAT_ATTACHMENT_PATH.test(pathname) || CHAT_ATTACHMENT_PATH.test(decodePath(pathname) || '');
 }
 
 // Проверка запрета кэширования (payments, ai, telegram, print, auth)
