@@ -23,11 +23,12 @@
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const authState = vi.hoisted(() => ({ profile: { id: 1 } as { id: number } | null }));
+const authState = vi.hoisted(() => ({ profile: { id: 1 } as { id: number } | null, generation: 1 }));
 
 vi.mock('../../api/client', () => ({
     apiClient: { get: vi.fn(), post: vi.fn() },
     setSessionInvalidationListener: vi.fn(),
+    getAuthSessionGeneration: () => authState.generation,
 }));
 
 vi.mock('../../stores/auth', () => ({
@@ -651,6 +652,107 @@ describe('EMRCACHE-FE-001: principal-scoped cache', () => {
             expect(utils.result.current.emr).not.toBeNull();
         });
         expect(utils.result.current.data.complaints).toBe('visit-31 text');
+    });
+});
+
+describe('M13: network-only EMR GET bound to the current login', () => {
+    beforeEach(() => {
+        vi.resetAllMocks();
+        authState.profile = { id: 1 };
+        authState.generation = 10;
+    });
+
+    const freshConfig = (generation: number) => expect.objectContaining({
+        adapter: 'fetch', fetchOptions: { cache: 'no-store' },
+        expectedAuthSessionGeneration: generation,
+        validateStatus: expect.any(Function),
+    });
+
+    it.each([200, 403])('same-principal relogin never joins a prior session GET (%s)', async status => {
+        const visitId = 4000 + status;
+        let completeOld!: () => void;
+        apiClientMock.get.mockImplementationOnce(() => new Promise((resolve, reject) => {
+            completeOld = status === 200
+                ? () => resolve({ status, data: serverEmr(visitId, { data: { complaints: 'SYNTHETIC old login' } }) })
+                : () => reject({ response: { status, data: { detail: 'synthetic old login denial' } } });
+        }));
+        const old = renderHook(() => useEMR(visitId, { specialty: 'therapy', patientId: 2 }));
+        await waitFor(() => expect(apiClientMock.get).toHaveBeenCalledTimes(1));
+        expect(apiClientMock.get).toHaveBeenNthCalledWith(1, `/v2/emr/${visitId}`, freshConfig(10));
+        old.unmount();
+
+        authState.generation = 11; // same profile ID, distinct login
+        apiClientMock.get.mockResolvedValueOnce({ status: 200, data: serverEmr(visitId, {
+            row_version: 7, data: { complaints: 'SYNTHETIC current login', specialty: 'therapy' },
+        }) });
+        const current = renderHook(() => useEMR(visitId, { specialty: 'therapy', patientId: 2 }));
+        await waitFor(() => expect(current.result.current.data.complaints).toBe('SYNTHETIC current login'));
+        expect(apiClientMock.get).toHaveBeenCalledTimes(2);
+        expect(apiClientMock.get).toHaveBeenNthCalledWith(2, `/v2/emr/${visitId}`, freshConfig(11));
+        await act(async () => { completeOld(); });
+        expect(current.result.current.rowVersion).toBe(7);
+        expect(current.result.current.data.complaints).toBe('SYNTHETIC current login');
+        expect(current.result.current.accessDenied).toBe(false);
+        expect(apiClientMock.post).not.toHaveBeenCalled();
+
+        current.unmount();
+        const sameSession = renderHook(() => useEMR(visitId, { specialty: 'therapy', patientId: 2, autoLoad: false }));
+        await act(async () => { await sameSession.result.current.loadEMR(); });
+        expect(apiClientMock.get).toHaveBeenCalledTimes(2);
+        expect(sameSession.result.current.rowVersion).toBe(7);
+        expect(sameSession.result.current.data.complaints).toBe('SYNTHETIC current login');
+    });
+
+    it('same mounted visit relogin clears prior draft and refuses an old save callback', async () => {
+        const visitId = 4300;
+        const editor = await renderLoadedHook(visitId, 2);
+        act(() => editor.result.current.setField('complaints', 'SYNTHETIC prior-login draft'));
+        expect(editor.result.current.isDirty).toBe(true);
+        const oldSave = editor.result.current.saveEMR;
+        const oldClientSession = editor.result.current.clientSessionId;
+        authState.generation = 11;
+        expect(await oldSave()).toBeNull();
+        expect(apiClientMock.post).not.toHaveBeenCalled();
+
+        let resolveRead!: (value: { status: number; data: ReturnType<typeof serverEmr> }) => void;
+        apiClientMock.get.mockImplementationOnce(() => new Promise(resolve => { resolveRead = resolve; }));
+        act(() => editor.rerender({ visitId }));
+        expect(editor.result.current.emr).toBeNull();
+        expect(editor.result.current.data.complaints).toBeUndefined();
+        expect(editor.result.current.isDirty).toBe(false);
+        expect(editor.result.current.clientSessionId).not.toBe(oldClientSession);
+        expect(apiClientMock.get).toHaveBeenNthCalledWith(2, `/v2/emr/${visitId}`, freshConfig(11));
+        await act(async () => {
+            resolveRead({ status: 200, data: serverEmr(visitId, {
+                row_version: 8, data: { complaints: 'SYNTHETIC authorized new login', specialty: 'therapy' },
+            }) });
+        });
+        expect(editor.result.current.data.complaints).toBe('SYNTHETIC authorized new login');
+        expect(editor.result.current.rowVersion).toBe(8);
+        expect(apiClientMock.post).not.toHaveBeenCalled();
+    });
+
+    it('offline denial recheck stays blocked even when the old data remains in memory', async () => {
+        const visitId = 4301;
+        const editor = await renderLoadedHook(visitId, 2);
+        apiClientMock.get.mockRejectedValueOnce({ response: { status: 403, data: { detail: 'synthetic denied' } } });
+        await act(async () => { await editor.result.current.reloadFromServer(); });
+        expect(editor.result.current.accessDenied).toBe(true);
+        apiClientMock.get.mockRejectedValueOnce({ response: { status: 503, data: { detail: 'synthetic offline' } } });
+        await act(async () => {
+            expect(await editor.result.current.reloadFromServer()).toMatchObject({ accessDenied: true, status: 403 });
+        });
+        expect(editor.result.current.accessDenied).toBe(true);
+        expect(apiClientMock.get).toHaveBeenCalledTimes(3);
+        expect(apiClientMock.get).toHaveBeenNthCalledWith(3, `/v2/emr/${visitId}`, freshConfig(10));
+        expect(await editor.result.current.saveEMR()).toMatchObject({ accessDenied: true });
+        expect(apiClientMock.post).not.toHaveBeenCalled();
+        apiClientMock.get.mockResolvedValueOnce({ status: 200, data: serverEmr(visitId, { row_version: 8 }) });
+        await act(async () => { await editor.result.current.reloadFromServer(); });
+        expect(apiClientMock.get).toHaveBeenNthCalledWith(4, `/v2/emr/${visitId}`, freshConfig(10));
+        expect(editor.result.current.accessDenied).toBe(false);
+        expect(editor.result.current.rowVersion).toBe(8);
+        expect(apiClientMock.post).not.toHaveBeenCalled();
     });
 });
 

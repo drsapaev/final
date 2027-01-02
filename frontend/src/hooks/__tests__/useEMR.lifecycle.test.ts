@@ -25,6 +25,7 @@ vi.mock('../../api/client', () => ({
         post: vi.fn(),
     },
     setSessionInvalidationListener: vi.fn(),
+    getAuthSessionGeneration: () => 1,
 }));
 
 vi.mock('../../stores/auth', () => ({
