@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 
 import { api } from '../api/client';
 import logger from '../utils/logger';
@@ -37,8 +37,15 @@ const normalizeDoctorPayload = (doctorData: Record<string, unknown>) => ({
 
 const useDoctors = () => {
   const [doctors, setDoctors] = useState<Doctor[]>([]);
+  const doctorListRequest = useRef(0);
+  const currentDoctorListRequest = useRef(0);
+  const acceptedDoctorListRequest = useRef(0);
   const [availableUsers, setAvailableUsers] = useState<unknown[]>([]);
+  const [availableUsersLoading, setAvailableUsersLoading] = useState(false);
+  const availableUsersSelection = useRef(0);
+  const availableUsersRequest = useRef(0);
   const [requestState, setRequestState] = useState<AsyncState<unknown>>(idleState<unknown>());
+  const requestStateOwner = useRef(0);
   const [searchTerm, setSearchTerm] = useState('');
   const [filterSpecialization, setFilterSpecialization] = useState('');
   const [filterDepartment, setFilterDepartment] = useState('');
@@ -47,47 +54,93 @@ const useDoctors = () => {
   const loading = requestState.status === 'loading';
   const error = getError(requestState);
 
-  const loadDoctors = useCallback(async () => {
-    setRequestState(loadingState<unknown>());
+  const loadDoctors = useCallback(async (mutationOwner?: number) => {
+    // A follow-up read retains the operation that started it, even when the
+    // mutation response arrives after a newer save or explicit refresh.
+    const owner = mutationOwner ?? ++requestStateOwner.current;
+    // A current-operation read supersedes earlier reads even if it fails.
+    // An obsolete mutation may commit later and read a fresher list, but
+    // merely starting that background read cannot discard the current
+    // operation's successful response.
+    const request = ++doctorListRequest.current;
+    if (owner === requestStateOwner.current) {
+      currentDoctorListRequest.current = request;
+      setRequestState(loadingState<unknown>());
+    }
 
     try {
       const response = await api.get('/admin/doctors');
-      setDoctors(Array.isArray(response.data) ? response.data as Doctor[] : []);
-      setRequestState(successState<unknown>(null));
+      if (request >= currentDoctorListRequest.current &&
+          request > acceptedDoctorListRequest.current) {
+        acceptedDoctorListRequest.current = request;
+        setDoctors(Array.isArray(response.data) ? response.data as Doctor[] : []);
+      }
+      if (owner === requestStateOwner.current) setRequestState(successState<unknown>(null));
     } catch (err) {
       logger.error('Ошибка загрузки врачей:', err);
-      setRequestState(errorState<unknown>(String(err)));
+      if (owner === requestStateOwner.current) setRequestState(errorState<unknown>(String(err)));
     }
   }, []);
 
-  const loadAvailableUsers = useCallback(async (doctorId: unknown = null) => {
+  const refreshDoctors = useCallback(() => loadDoctors(), [loadDoctors]);
+
+  const loadAvailableUsers = useCallback(async (
+    doctorId: unknown = null,
+    mutationSelection?: number,
+  ) => {
+    // An explicit refresh owns the selected editor. A mutation's follow-up
+    // may finish (or even start) after a different editor was selected.
+    // Keep its original request/result contract without replacing newer options.
+    const selection = mutationSelection ?? ++availableUsersSelection.current;
+    const request = selection === availableUsersSelection.current
+      ? ++availableUsersRequest.current
+      : null;
+    const ownsOptions = () => request !== null &&
+      selection === availableUsersSelection.current &&
+      request === availableUsersRequest.current;
+
+    if (ownsOptions()) {
+      // Options from another opening are not authoritative for this editor.
+      if (mutationSelection === undefined) setAvailableUsers([]);
+      setAvailableUsersLoading(true);
+    }
+
     try {
       const response = await api.get('/admin/doctors/available-users', {
         params: doctorId ? { doctor_id: doctorId } : undefined,
       });
       const items = Array.isArray(response.data) ? response.data : [];
-      setAvailableUsers(items);
+      if (ownsOptions()) setAvailableUsers(items);
       return items;
     } catch (err) {
       logger.error('Ошибка загрузки доступных пользователей для врачей:', err);
-      setAvailableUsers([]);
+      if (ownsOptions()) setAvailableUsers([]);
       throw err;
+    } finally {
+      if (ownsOptions()) setAvailableUsersLoading(false);
     }
   }, []);
 
   const createDoctor = useCallback(
     async (doctorData: Partial<Doctor>) => {
+      const selection = availableUsersSelection.current;
+      const owner = ++requestStateOwner.current;
       setRequestState(loadingState<unknown>());
 
       try {
         const response = await api.post('/admin/doctors', normalizeDoctorPayload(doctorData));
-        await Promise.all([loadDoctors(), loadAvailableUsers()]);
+        await Promise.all([loadDoctors(owner), loadAvailableUsers(null, selection)]);
         return response.data;
       } catch (err) {
         logger.error('Ошибка создания врача:', err);
         const errorMessage =
           getErrorMessage(err) || 'Ошибка создания врача';
-        setRequestState(errorState<unknown>(String(err)));
+        if (owner === requestStateOwner.current) {
+          // A sibling follow-up GET may still be pending after Promise.all
+          // rejects. It must not erase the current operation's error.
+          requestStateOwner.current += 1;
+          setRequestState(errorState<unknown>(String(err)));
+        }
         throw new Error(errorMessage);
       }
     },
@@ -96,17 +149,24 @@ const useDoctors = () => {
 
   const updateDoctor = useCallback(
     async (id: string | number, doctorData: Partial<Doctor>) => {
+      const selection = availableUsersSelection.current;
+      const owner = ++requestStateOwner.current;
       setRequestState(loadingState<unknown>());
 
       try {
         const response = await api.put(`/admin/doctors/${id}`, normalizeDoctorPayload(doctorData));
-        await Promise.all([loadDoctors(), loadAvailableUsers(id)]);
+        await Promise.all([loadDoctors(owner), loadAvailableUsers(id, selection)]);
         return response.data;
       } catch (err) {
         logger.error('Ошибка обновления врача:', err);
         const errorMessage =
           getErrorMessage(err) || 'Ошибка обновления врача';
-        setRequestState(errorState<unknown>(String(err)));
+        if (owner === requestStateOwner.current) {
+          // A sibling follow-up GET may still be pending after Promise.all
+          // rejects. It must not erase the current operation's error.
+          requestStateOwner.current += 1;
+          setRequestState(errorState<unknown>(String(err)));
+        }
         throw new Error(errorMessage);
       }
     },
@@ -115,16 +175,23 @@ const useDoctors = () => {
 
   const deleteDoctor = useCallback(
     async (id: string | number) => {
+      const selection = availableUsersSelection.current;
+      const owner = ++requestStateOwner.current;
       setRequestState(loadingState<unknown>());
 
       try {
         await api.delete(`/admin/doctors/${id}`);
-        await Promise.all([loadDoctors(), loadAvailableUsers()]);
+        await Promise.all([loadDoctors(owner), loadAvailableUsers(null, selection)]);
       } catch (err) {
         logger.error('Ошибка удаления врача:', err);
         const errorMessage =
           getErrorMessage(err) || 'Ошибка удаления врача';
-        setRequestState(errorState<unknown>(String(err)));
+        if (owner === requestStateOwner.current) {
+          // A sibling follow-up GET may still be pending after Promise.all
+          // rejects. It must not erase the current operation's error.
+          requestStateOwner.current += 1;
+          setRequestState(errorState<unknown>(String(err)));
+        }
         throw new Error(errorMessage);
       }
     },
@@ -165,14 +232,15 @@ const useDoctors = () => {
   });
 
   useEffect(() => {
-    void loadDoctors();
+    void refreshDoctors();
     void loadAvailableUsers();
-  }, [loadDoctors, loadAvailableUsers]);
+  }, [refreshDoctors, loadAvailableUsers]);
 
   return {
     doctors: filteredDoctors,
     allDoctors: doctors,
     availableUsers,
+    availableUsersLoading,
     loading,
     error,
     searchTerm,
@@ -186,7 +254,7 @@ const useDoctors = () => {
     createDoctor,
     updateDoctor,
     deleteDoctor,
-    refresh: loadDoctors,
+    refresh: refreshDoctors,
     refreshAvailableUsers: loadAvailableUsers,
   };
 };
