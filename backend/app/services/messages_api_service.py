@@ -985,6 +985,7 @@ async def download_chat_file(
         path=str(file_path),
         filename=name or file_path.name,
         headers={
+            "Cache-Control": "private, no-store",
             "X-Content-Type-Options": "nosniff",
             "X-Frame-Options": "DENY",
         },
