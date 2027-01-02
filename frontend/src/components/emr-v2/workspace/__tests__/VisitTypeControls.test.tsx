@@ -6,7 +6,8 @@ import { useEMRWorkspace } from '@/hooks/useEMRWorkspace';
 import { FollowUpEditor, WorkspaceSidePanel } from '../VisitHistory';
 
 vi.mock('@/hooks/useMediaQuery', () => ({ useMediaQuery: () => false }));
-vi.mock('@/hooks/useLabReporting', () => ({ useLabReporting: () => ({}) }));
+const { downloadPdf } = vi.hoisted(() => ({ downloadPdf: vi.fn() }));
+vi.mock('@/hooks/useLabReporting', () => ({ useLabReporting: () => ({ downloadPdf }) }));
 vi.mock('@/api/emrWorkspace', async importOriginal => ({
   ...await importOriginal<typeof import('@/api/emrWorkspace')>(),
   getEMRWorkspace: vi.fn(),
@@ -225,8 +226,8 @@ describe('Workspace history access snapshot', () => {
 
   // Real workspace hook and production component key, with only network
   // mocked. The outer refresh button represents the editor's reload action.
-  function Harness({ change, visitId = 99, patientId = 1 }: {
-    change: (value: FollowUp) => void; visitId?: number; patientId?: number;
+  function Harness({ change, visitId = 99, patientId = 1, readOnly = false }: {
+    change: (value: FollowUp) => void; visitId?: number; patientId?: number; readOnly?: boolean;
   }) {
     const state = useEMRWorkspace(visitId, patientId);
     const data = state.status === 'ready' ? state.data : undefined;
@@ -234,7 +235,7 @@ describe('Workspace history access snapshot', () => {
     const update = (value: FollowUp) => { change(value); setFollowUp(value); };
     return <>
       <button type="button" onClick={state.reload}>Refresh fixture workspace</button>
-      <WorkspaceSidePanel key={state.scope} workspace={data} status={state.status} readOnly={false}
+      <WorkspaceSidePanel key={state.scope} workspace={data} status={state.status} readOnly={readOnly}
         reload={state.reload} followUp={followUp} onFollowUpChange={update} />
       <FollowUpEditor value={followUp} disabled={false} workspace={data} onChange={update} />
     </>;
@@ -479,6 +480,87 @@ describe('Workspace history access snapshot', () => {
     expect(within(sidebar).queryByRole('alert')).not.toBeInTheDocument();
     expect(within(sidebar).getByText(sourceB.recommendations)).toBeVisible();
     expect(change).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { transition: 'denied', response: 'success' },
+    { transition: 'denied', response: 'failure' },
+    { transition: 'replacement', response: 'success' },
+    { transition: 'replacement', response: 'failure' },
+  ] as const)('discards a late PDF $response after workspace $transition, but allows the current read-only report', async ({ transition, response }) => {
+    vi.mocked(getEMRWorkspace).mockReset();
+    vi.mocked(getWorkspaceHistoryDocument).mockReset();
+    downloadPdf.mockReset();
+    const oldReport = deferred<Blob>();
+    const makeReport = (instance_id: number) => ({
+      instance_id, name: 'SYNTHETIC lab', value: '1', unit: null, finalized_at: null, abnormal: null,
+    });
+    const before = workspace([{ ...sourceA, laboratory: [makeReport(901)] }], true);
+    const after = workspace([{ ...sourceB, laboratory: [makeReport(902)] }]);
+    const replacement = deferred<EMRWorkspaceData>();
+    const currentBlob = new Blob(['SYNTHETIC current PDF'], { type: 'application/pdf' });
+    downloadPdf.mockReturnValueOnce(oldReport.promise).mockResolvedValueOnce(currentBlob);
+    vi.mocked(getEMRWorkspace).mockResolvedValueOnce(before);
+    if (transition === 'denied') {
+      vi.mocked(getEMRWorkspace).mockRejectedValueOnce(Object.assign(new Error('synthetic denial'), { response: { status: 403 } }));
+    }
+    vi.mocked(getEMRWorkspace).mockReturnValueOnce(replacement.promise);
+    const create = vi.fn(() => 'blob:synthetic-report');
+    const revoke = vi.fn();
+    const createDescriptor = Object.getOwnPropertyDescriptor(URL, 'createObjectURL');
+    const revokeDescriptor = Object.getOwnPropertyDescriptor(URL, 'revokeObjectURL');
+    Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: create });
+    Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: revoke });
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    const change = vi.fn();
+    try {
+      render(<Harness change={change} readOnly />);
+      await screen.findByText('emr_workspace.history_details');
+      const sidebar = screen.getByRole('complementary', { name: 'emr_workspace.summary' });
+      async function openReport() {
+        const historyDetails = sidebar.querySelector<HTMLDetailsElement>('.emr-workspace-history-details')!;
+        if (!historyDetails.open) fireEvent.click(within(sidebar).getByText('emr_workspace.history_details'));
+        const labs = within(historyDetails).getByText('emr_workspace.previous_labs');
+        if (!labs.closest('details')?.open) fireEvent.click(labs);
+        fireEvent.click(within(historyDetails).getByRole('button', { name: 'emr_workspace.lab_report' }));
+      }
+      await openReport();
+      expect(downloadPdf.mock.calls).toEqual([[901]]);
+      if (transition === 'denied') {
+        fireEvent.click(within(sidebar).getByRole('button', { name: 'emr_workspace.more_history' }));
+        expect(await within(sidebar).findByRole('alert')).toHaveTextContent('emr_workspace.load_error');
+        expect(within(sidebar).queryByText('emr_workspace.history_details')).not.toBeInTheDocument();
+      } else {
+        fireEvent.click(screen.getByRole('button', { name: 'Refresh fixture workspace' }));
+        await act(async () => { replacement.resolve(after); });
+        expect(within(sidebar).getByText('emr_workspace.history_details')).toBeVisible();
+      }
+
+      await act(async () => {
+        if (response === 'success') oldReport.resolve(new Blob(['SYNTHETIC retired PDF'], { type: 'application/pdf' }));
+        else oldReport.reject(new Error('synthetic old PDF failure'));
+      });
+      expect(create).not.toHaveBeenCalled();
+      expect(click).not.toHaveBeenCalled();
+      if (transition === 'denied') {
+        fireEvent.click(within(sidebar).getByRole('button', { name: 'emr_workspace.retry' }));
+        await act(async () => { replacement.resolve(after); });
+      }
+      expect(within(sidebar).queryByRole('alert')).not.toBeInTheDocument();
+      expect(screen.getByText('SYNTHETIC previously transferred draft')).toBeVisible();
+      await openReport();
+      await act(async () => {});
+      expect(downloadPdf.mock.calls).toEqual([[901], [902]]);
+      expect(create).toHaveBeenCalledExactlyOnceWith(currentBlob);
+      expect(click).toHaveBeenCalledOnce();
+      expect(change).not.toHaveBeenCalled();
+    } finally {
+      click.mockRestore();
+      if (createDescriptor) Object.defineProperty(URL, 'createObjectURL', createDescriptor);
+      else Reflect.deleteProperty(URL, 'createObjectURL');
+      if (revokeDescriptor) Object.defineProperty(URL, 'revokeObjectURL', revokeDescriptor);
+      else Reflect.deleteProperty(URL, 'revokeObjectURL');
+    }
   });
 
   it('does not quarantine a replacement workspace on a late denial of its retired pagination', async () => {

@@ -240,7 +240,7 @@ export function WorkspaceSidePanel({
   const [document, setDocument] = useState<HistoryDocument>();
   const [historyStatus, setHistoryStatus] = useState<'loading' | 'error'>();
   const [transferLimit, setTransferLimit] = useState(false);
-  const [labDownloadFailed, setLabDownloadFailed] = useState(false);
+  const [labDownloadFailedFor, setLabDownloadFailedFor] = useState<EMRWorkspaceData>();
   const selectionRequest = useRef(0);
   const currentWorkspace = useRef(workspace);
   useLayoutEffect(() => {
@@ -270,7 +270,12 @@ export function WorkspaceSidePanel({
     .filter(({ values }) => Object.values(values).some(Boolean));
   const hasCurrentMeasurements = Object.values(currentMeasurements).some(Boolean);
 
-  useEffect(() => () => { labDownloadContext.current += 1; }, []);
+  // A PDF completion belongs to the specific authorized workspace snapshot.
+  // Same-visit refresh, terminal refusal and unmount all retire that epoch.
+  useLayoutEffect(() => {
+    labDownloadContext.current += 1;
+    return () => { labDownloadContext.current += 1; };
+  }, [workspace, workspaceDenied]);
 
   // A signed document selection belongs to the authorized workspace snapshot,
   // not merely to its patient/visit key. On failure or replacement, hide it
@@ -288,19 +293,25 @@ export function WorkspaceSidePanel({
   }, [selectionSnapshot, workspace, workspaceDenied]);
 
   async function openLabReport(instanceId: number) {
+    if (!workspace || workspaceDenied) return;
     const context = labDownloadContext.current;
-    setLabDownloadFailed(false);
+    const stillCurrent = () => context === labDownloadContext.current && currentWorkspace.current === workspace;
+    setLabDownloadFailedFor(undefined);
     try {
       const blob = await labReporting.downloadPdf(instanceId);
-      if (context !== labDownloadContext.current) return;
+      if (!stillCurrent()) return;
       const url = URL.createObjectURL(blob);
       const link = window.document.createElement('a');
       link.href = url;
       link.download = `lab-${instanceId}.pdf`;
+      if (!stillCurrent()) {
+        URL.revokeObjectURL(url);
+        return;
+      }
       link.click();
       window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
     } catch {
-      if (context === labDownloadContext.current) setLabDownloadFailed(true);
+      if (stillCurrent()) setLabDownloadFailedFor(workspace);
     }
   }
 
@@ -399,7 +410,7 @@ export function WorkspaceSidePanel({
           <ClinicalSummary workspace={workspace} readOnly={readOnly} reload={reload} />
           <section className="emr-workspace-group">
             <h3>{t('emr_workspace.patient_history')}</h3>
-            {labDownloadFailed && <p role="alert">{t('emr_workspace.load_error')}</p>}
+            {labDownloadFailedFor === workspace && <p role="alert">{t('emr_workspace.load_error')}</p>}
             {history.length === 0 && !hasMoreHistory ? <p>{t('emr_workspace.no_history')}</p> : (
               <details className="emr-workspace-history-details" ref={historyDetailsRef}>
                 <summary>{t('emr_workspace.history_details')}</summary>
