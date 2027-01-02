@@ -213,12 +213,12 @@ def test_explicit_hidden_address_query_is_refused_before_probe(monkeypatch, quer
 
 
 @pytest.mark.parametrize("admin", [
-    "postgresql://synthetic_admin:synthetic@/postgres?host=/tmp/synthetic-socket&port=25492",
+    "postgresql://synthetic_admin:synthetic@/postgres?host=/run/rq24b-synthetic-socket&port=25492",
     "postgresql://synthetic_admin:synthetic@127.0.0.1/postgres",
     "postgresql://synthetic_admin:synthetic@/postgres",
 ])
 def test_scratch_keeps_address_form_and_ambient_port(monkeypatch, admin):
-    fixture = _fixture(monkeypatch, {"RQ24B_PG_ADMIN_URL": admin, "PGHOST": "/tmp/synthetic-socket", "PGPORT": "25492"})
+    fixture = _fixture(monkeypatch, {"RQ24B_PG_ADMIN_URL": admin, "PGHOST": "/run/rq24b-synthetic-socket", "PGPORT": "25492"})
     generator = fixture.scope["pg_engine"]()
     try:
         next(generator)
@@ -226,15 +226,15 @@ def test_scratch_keeps_address_form_and_ambient_port(monkeypatch, admin):
         assert fixture.connect.call_args_list[2].args[0] == expected
         child = fixture.process.call_args.kwargs["env"]
         assert child["DATABASE_URL"] == expected.replace("postgresql://", "postgresql+psycopg://", 1)
-        assert child["PGHOST"] == "/tmp/synthetic-socket"
+        assert child["PGHOST"] == "/run/rq24b-synthetic-socket"
         assert child["PGPORT"] == "25492"
     finally:
         generator.close()
 
 
-@pytest.mark.parametrize("key,changed", [("PGHOST", "/tmp/other-socket"), ("PGPORT", "25493")])
+@pytest.mark.parametrize("key,changed", [("PGHOST", "/run/rq24b-other-socket"), ("PGPORT", "25493")])
 def test_hostless_address_drift_after_probe_refuses_ddl(monkeypatch, key, changed):
-    fixture = _fixture(monkeypatch, {"RQ24B_PG_ADMIN_URL": "postgresql://synthetic_admin:synthetic@/postgres", "PGHOST": "/tmp/synthetic-socket", "PGPORT": "25492"})
+    fixture = _fixture(monkeypatch, {"RQ24B_PG_ADMIN_URL": "postgresql://synthetic_admin:synthetic@/postgres", "PGHOST": "/run/rq24b-synthetic-socket", "PGPORT": "25492"})
     fixture.sql.side_effect = lambda statement, *args, **kwargs: fixture.env.update({key: changed}) if statement == "SELECT 1" else None
     generator = fixture.scope["pg_engine"]()
     try:
@@ -247,9 +247,9 @@ def test_hostless_address_drift_after_probe_refuses_ddl(monkeypatch, key, change
         generator.close()
 
 
-@pytest.mark.parametrize("key,changed", [("PGHOST", "/tmp/other-socket"), ("PGPORT", "25493")])
+@pytest.mark.parametrize("key,changed", [("PGHOST", "/run/rq24b-other-socket"), ("PGPORT", "25493")])
 def test_hostless_address_drift_after_yield_refuses_cleanup(monkeypatch, key, changed):
-    fixture = _fixture(monkeypatch, {"RQ24B_PG_ADMIN_URL": "postgresql://synthetic_admin:synthetic@/postgres", "PGHOST": "/tmp/synthetic-socket", "PGPORT": "25492"})
+    fixture = _fixture(monkeypatch, {"RQ24B_PG_ADMIN_URL": "postgresql://synthetic_admin:synthetic@/postgres", "PGHOST": "/run/rq24b-synthetic-socket", "PGPORT": "25492"})
     generator = fixture.scope["pg_engine"]()
     next(generator)
     fixture.env[key] = changed
@@ -281,7 +281,7 @@ def test_noncanonical_or_parser_divergent_admin_is_refused_before_probe(monkeypa
 
 @pytest.mark.parametrize("admin", [
     "postgresql:///postgres",
-    "postgres://synthetic_admin:synthetic@/postgres?host=%2Ftmp%2Fsynthetic-socket&port=25492",
+    "postgres://synthetic_admin:synthetic@/postgres?host=%2Frun%2Frq24b-synthetic-socket&port=25492",
     "postgresql://synthetic_admin:synthetic@[::1]:25492/postgres",
     "postgresql://synthetic_admin:synthetic@/postgres?host=localhost,127.0.0.1",
     "postgresql://synthetic_admin:synthetic@/postgres?host=localhost,127.0.0.1&port=25492,25493",
