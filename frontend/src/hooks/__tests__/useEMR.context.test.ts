@@ -614,6 +614,114 @@ describe('EMRCACHE-FE-002: writes refresh the cache; 404 placeholders are not ca
     });
 });
 
+describe('M13.10: save and reopen an explicitly transferred previous-visit field', () => {
+    beforeEach(() => {
+        vi.resetAllMocks();
+        authState.profile = { id: 1 };
+        authState.generation = 20;
+    });
+
+    it('preserves mocked canonical source provenance in the new visit without posting to the signed source or promoting history into the current plan', async () => {
+        const sourceVisit = 4400;
+        const targetVisit = 4401;
+        const patientId = 2;
+        const source = serverEmr(sourceVisit, {
+            id: 901, version: 3, row_version: 7, status: 'signed',
+            data: { specialty: 'therapy', recommendations: 'SYNTHETIC signed prior plan' },
+        });
+        const readConfig = expect.objectContaining({
+            adapter: 'fetch', fetchOptions: { cache: 'no-store' }, expectedAuthSessionGeneration: 20,
+        });
+
+        apiClientMock.get.mockResolvedValueOnce({ status: 200, data: source });
+        const previous = renderHook(() => useEMR(sourceVisit, { specialty: 'therapy', patientId }));
+        await waitFor(() => expect(previous.result.current.rowVersion).toBe(7));
+        expect(previous.result.current.isSigned).toBe(true);
+        expect(previous.result.current.data.recommendations).toBe('SYNTHETIC signed prior plan');
+        previous.unmount();
+
+        apiClientMock.get.mockResolvedValueOnce({ status: 404, data: { detail: 'EMR not found' } });
+        const editor = renderHook(() => useEMR(targetVisit, { specialty: 'therapy', patientId }));
+        await waitFor(() => expect(editor.result.current.emr).not.toBeNull());
+        expect(editor.result.current.rowVersion).toBe(0);
+        expect(editor.result.current.data.recommendations).not.toBe('SYNTHETIC signed prior plan');
+        expect(editor.result.current.isSigned).toBe(false);
+        // Same field shape emitted by WorkspaceSidePanel after explicit selection;
+        // the actual selection/confirmation interaction is covered in VisitTypeControls.
+        const selected = {
+            field: 'recommendations', source_visit_id: sourceVisit,
+            source_version: 3, source_document_id: 901, source_patient_id: patientId,
+            // Deliberately different preview metadata to distinguish a
+            // submitted selection from the canonical ACK, not a UI defect.
+            source_visit_date: '1999-01-01', text: 'SYNTHETIC client preview',
+            confirmed_current: false,
+        };
+        const input = { mode: 'follow_up', transferred_fields: [selected] };
+        act(() => {
+            editor.result.current.setField('recommendations', 'SYNTHETIC current plan');
+            editor.result.current.setField('follow_up', input);
+        });
+        expect(editor.result.current.isDirty).toBe(true);
+        expect(apiClientMock.post).not.toHaveBeenCalled();
+
+        // Model the server's canonical TransferredField response (actual
+        // server validation is exercised separately in test_emr_workspace.py).
+        const canonical = { ...input, transferred_fields: [{
+            ...selected, source_visit_date: '2026-12-01', text: 'SYNTHETIC signed prior plan',
+            transferred_by: 1, transferred_at: '2026-12-03T10:00:00Z',
+        }] };
+        const saved = serverEmr(targetVisit, {
+            id: 902, version: 1, row_version: 1, status: 'draft',
+            data: { specialty: 'therapy', recommendations: 'SYNTHETIC current plan', follow_up: canonical },
+        });
+        apiClientMock.post.mockResolvedValueOnce({ status: 200, data: saved });
+        await act(async () => { expect(await editor.result.current.saveEMR()).toMatchObject({
+            id: 902, visit_id: targetVisit, patient_id: patientId, status: 'draft', row_version: 1,
+        }); });
+        expect(apiClientMock.post).toHaveBeenCalledExactlyOnceWith(`/v2/emr/${targetVisit}`, expect.objectContaining({
+            data: expect.objectContaining({ recommendations: 'SYNTHETIC current plan', follow_up: input }),
+            expected_patient_id: patientId, row_version: 0, is_draft: true, client_session_id: expect.any(String),
+        }), { expectedAuthSessionGeneration: 20 });
+        expect(editor.result.current.data.follow_up).toEqual(canonical);
+        expect(editor.result.current.data.recommendations).toBe('SYNTHETIC current plan');
+        expect(editor.result.current.rowVersion).toBe(1);
+        expect(editor.result.current.isDirty).toBe(false);
+        editor.unmount();
+
+        // Reopening the signed source must read that visit, not the new draft.
+        apiClientMock.get.mockResolvedValueOnce({ status: 200, data: source });
+        const reopenedSource = renderHook(() => useEMR(sourceVisit, { specialty: 'therapy', patientId }));
+        await waitFor(() => expect(reopenedSource.result.current.rowVersion).toBe(7));
+        expect(reopenedSource.result.current.emr).toMatchObject({ id: 901, visit_id: sourceVisit, patient_id: patientId });
+        expect(reopenedSource.result.current.isSigned).toBe(true);
+        expect(reopenedSource.result.current.data.recommendations).toBe('SYNTHETIC signed prior plan');
+        expect(reopenedSource.result.current.data.follow_up).toBeUndefined();
+        reopenedSource.unmount();
+
+        // A queue reopen of the target reads the server again, not just its save ACK cache.
+        let readTarget!: (value: { status: number; data: typeof saved }) => void;
+        apiClientMock.get.mockImplementationOnce(() => new Promise(resolve => { readTarget = resolve; }));
+        const reopenedTarget = renderHook(() => useEMR(targetVisit, { specialty: 'therapy', patientId }));
+        expect(reopenedTarget.result.current.emr).toBeNull();
+        expect(reopenedTarget.result.current.data.follow_up).toBeUndefined();
+        expect(apiClientMock.get).toHaveBeenCalledTimes(4);
+        expect(apiClientMock.get).toHaveBeenNthCalledWith(1, `/v2/emr/${sourceVisit}`, readConfig);
+        expect(apiClientMock.get).toHaveBeenNthCalledWith(2, `/v2/emr/${targetVisit}`, readConfig);
+        expect(apiClientMock.get).toHaveBeenNthCalledWith(3, `/v2/emr/${sourceVisit}`, readConfig);
+        expect(apiClientMock.get).toHaveBeenNthCalledWith(4, `/v2/emr/${targetVisit}`, readConfig);
+        await act(async () => { readTarget({ status: 200, data: saved }); });
+        expect(reopenedTarget.result.current.emr).toMatchObject({
+            id: 902, visit_id: targetVisit, patient_id: patientId, status: 'draft', row_version: 1,
+        });
+        expect(reopenedTarget.result.current.data.follow_up).toEqual(canonical);
+        expect(reopenedTarget.result.current.data.recommendations).toBe('SYNTHETIC current plan');
+        expect(reopenedTarget.result.current.rowVersion).toBe(1);
+        expect(reopenedTarget.result.current.isDirty).toBe(false);
+        expect(reopenedTarget.result.current.isSigned).toBe(false);
+        expect(apiClientMock.post).toHaveBeenCalledTimes(1);
+    });
+});
+
 describe('EMRCACHE-FE-001: principal-scoped cache', () => {
     beforeEach(() => {
         vi.resetAllMocks();
