@@ -1,7 +1,8 @@
-import type { ComponentProps } from 'react';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { useState, type ComponentProps } from 'react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
-import { getWorkspaceHistoryDocument, type EMRWorkspaceData, type FollowUp } from '@/api/emrWorkspace';
+import { getEMRWorkspace, getWorkspaceHistoryDocument, type EMRWorkspaceData, type FollowUp, type HistoryDocument } from '@/api/emrWorkspace';
+import { useEMRWorkspace } from '@/hooks/useEMRWorkspace';
 import { FollowUpEditor, WorkspaceSidePanel } from '../VisitHistory';
 
 vi.mock('@/hooks/useMediaQuery', () => ({ useMediaQuery: () => false }));
@@ -183,4 +184,186 @@ it('binds confirmation to one selection, keeps the source and undoes only the se
   expect(screen.getByText(/01\.01\.2026/)).toBeVisible();
   renderLegacy(6);
   expect(screen.queryByText(/01\.01\.2026/)).toBeNull();
+});
+
+describe('Workspace history access snapshot', () => {
+  function deferred<T>() {
+    let resolve!: (value: T) => void;
+    let reject!: (error: Error) => void;
+    const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; });
+    return { promise, resolve, reject };
+  }
+
+  const sourceA: HistoryDocument = {
+    id: 201, visit_id: 98, version: 3, visit_date: '2026-09-05',
+    signed_at: null, status: 'signed', complaints: '', diagnosis: '', treatment: '',
+    recommendations: 'SYNTHETIC-A history detail', vitals: {}, echo: {}, laboratory: [], data: {},
+  };
+  const sourceB: HistoryDocument = {
+    ...sourceA, id: 202, visit_id: 97, visit_date: '2026-09-04',
+    recommendations: 'SYNTHETIC-B history detail',
+  };
+  const sourceC: HistoryDocument = {
+    ...sourceA, id: 203, visit_id: 96, visit_date: '2026-09-03',
+    recommendations: 'SYNTHETIC-C history detail',
+  };
+  const savedSelection: FollowUp = {
+    mode: 'follow_up',
+    transferred_fields: [{
+      field: 'recommendations', source_visit_id: 90, source_version: 1, source_document_id: 190,
+      source_patient_id: 1, source_visit_date: '2026-08-01', text: 'SYNTHETIC previously transferred draft',
+      confirmed_current: false,
+    }],
+  };
+  function workspace(history: EMRWorkspaceData['history'], hasMore = false): EMRWorkspaceData {
+    return {
+      patient: { id: 1, full_name: 'SYNTHETIC patient', birth_date: null, legacy_allergies: null, legacy_conditions: null },
+      visit: { id: 99, date: '2026-11-20', status: 'open' },
+      clinical_entries: [], allergy_state: 'not_checked', history, has_more_history: hasMore,
+    };
+  }
+
+  // Real workspace hook and production component key, with only network
+  // mocked. The outer refresh button represents the editor's reload action.
+  function Harness({ change, visitId = 99, patientId = 1 }: {
+    change: (value: FollowUp) => void; visitId?: number; patientId?: number;
+  }) {
+    const state = useEMRWorkspace(visitId, patientId);
+    const data = state.status === 'ready' ? state.data : undefined;
+    const [followUp, setFollowUp] = useState(savedSelection);
+    const update = (value: FollowUp) => { change(value); setFollowUp(value); };
+    return <>
+      <button type="button" onClick={state.reload}>Refresh fixture workspace</button>
+      <WorkspaceSidePanel key={state.scope} workspace={data} status={state.status} readOnly={false}
+        reload={state.reload} followUp={followUp} onFollowUpChange={update} />
+      <FollowUpEditor value={followUp} disabled={false} workspace={data} onChange={update} />
+    </>;
+  }
+
+  async function openSource(date: string) {
+    const sidebar = screen.getByRole('complementary', { name: 'emr_workspace.summary' });
+    const details = sidebar.querySelector<HTMLDetailsElement>('.emr-workspace-history-details')!;
+    if (!details.open) fireEvent.click(within(sidebar).getByText('emr_workspace.history_details'));
+    fireEvent.click(await within(sidebar).findByRole('button', { name: 'emr_workspace.visit_number · ' + date }));
+    return sidebar;
+  }
+
+  it.each(['resolved', 'pending'] as const)(
+    'does not expose or transfer an old %s history detail after failed refresh and successful retry, but preserves the draft',
+    async phase => {
+      vi.mocked(getEMRWorkspace).mockReset();
+      vi.mocked(getWorkspaceHistoryDocument).mockReset();
+      const initial = workspace([sourceA]);
+      const replacement = workspace([sourceB]);
+      const refresh = deferred<EMRWorkspaceData>();
+      const retry = deferred<EMRWorkspaceData>();
+      const oldDetail = deferred<HistoryDocument>();
+      vi.mocked(getEMRWorkspace)
+        .mockResolvedValueOnce(initial)
+        .mockReturnValueOnce(refresh.promise)
+        .mockReturnValueOnce(retry.promise);
+      vi.mocked(getWorkspaceHistoryDocument).mockReturnValueOnce(oldDetail.promise).mockResolvedValueOnce(sourceB);
+      const change = vi.fn();
+      render(<Harness change={change} />);
+      await screen.findByText('emr_workspace.history_details');
+      const sidebar = await openSource('05.09.2026');
+      if (phase === 'resolved') {
+        await act(async () => { oldDetail.resolve(sourceA); });
+        expect(await within(sidebar).findByText(sourceA.recommendations)).toBeVisible();
+        fireEvent.click(within(sidebar).getByRole('checkbox', { name: 'emr_workspace.choose_field' }));
+        expect(within(sidebar).getByRole('button', { name: 'emr_workspace.transfer' })).toBeEnabled();
+      } else {
+        expect(within(sidebar).getByText('emr_workspace.loading')).toBeVisible();
+      }
+      fireEvent.click(screen.getByRole('button', { name: 'Refresh fixture workspace' }));
+      await act(async () => { refresh.reject(new Error('synthetic refresh refused')); });
+      expect(within(sidebar).getByRole('alert')).toHaveTextContent('emr_workspace.load_error');
+      expect(within(sidebar).queryByText('emr_workspace.no_history')).not.toBeInTheDocument();
+      expect(within(sidebar).queryByText(sourceA.recommendations)).not.toBeInTheDocument();
+      expect(screen.getByText('SYNTHETIC previously transferred draft')).toBeVisible();
+
+      fireEvent.click(within(sidebar).getByRole('button', { name: 'emr_workspace.retry' }));
+      await act(async () => { retry.resolve(replacement); });
+      expect(within(sidebar).queryByRole('alert')).not.toBeInTheDocument();
+      expect(within(sidebar).queryByText('emr_workspace.no_history')).not.toBeInTheDocument();
+      const newDetails = sidebar.querySelector<HTMLDetailsElement>('.emr-workspace-history-details')!;
+      if (!newDetails.open) fireEvent.click(within(sidebar).getByText('emr_workspace.history_details'));
+      expect(within(sidebar).getByRole('button', { name: 'emr_workspace.visit_number · 04.09.2026' })).toBeVisible();
+      if (phase === 'pending') await act(async () => { oldDetail.resolve(sourceA); });
+      expect(within(sidebar).queryByText(sourceA.recommendations)).not.toBeInTheDocument();
+      expect(within(sidebar).queryByRole('button', { name: 'emr_workspace.transfer' })).not.toBeInTheDocument();
+      expect(change).not.toHaveBeenCalled();
+      expect(screen.getByText('SYNTHETIC previously transferred draft')).toBeVisible();
+
+      await openSource('04.09.2026');
+      expect(await within(sidebar).findByText(sourceB.recommendations)).toBeVisible();
+      fireEvent.click(within(sidebar).getByRole('checkbox', { name: 'emr_workspace.choose_field' }));
+      fireEvent.click(within(sidebar).getByRole('button', { name: 'emr_workspace.transfer' }));
+      expect(change).toHaveBeenCalledExactlyOnceWith({
+        ...savedSelection, transferred_fields: [
+          ...savedSelection.transferred_fields!,
+          expect.objectContaining({ source_visit_id: 97, source_document_id: 202, source_patient_id: 1,
+            text: sourceB.recommendations, confirmed_current: false }),
+        ],
+      });
+      expect(vi.mocked(getWorkspaceHistoryDocument).mock.calls).toEqual([[99, 1, 98, 3], [99, 1, 97, 3]]);
+    },
+  );
+
+  it('retains an authorized selection across failed and successful pagination of the same snapshot', async () => {
+    vi.mocked(getEMRWorkspace).mockReset();
+    vi.mocked(getWorkspaceHistoryDocument).mockReset();
+    const initial = workspace([sourceA], true);
+    vi.mocked(getEMRWorkspace)
+      .mockResolvedValueOnce(initial)
+      .mockRejectedValueOnce(new Error('synthetic page failure'))
+      .mockResolvedValueOnce(workspace([sourceC]));
+    vi.mocked(getWorkspaceHistoryDocument).mockResolvedValueOnce(sourceA);
+    const change = vi.fn();
+    render(<Harness change={change} />);
+    await screen.findByText('emr_workspace.history_details');
+    const sidebar = await openSource('05.09.2026');
+    expect(await within(sidebar).findByText(sourceA.recommendations)).toBeVisible();
+    const choose = within(sidebar).getByRole('checkbox', { name: 'emr_workspace.choose_field' });
+    fireEvent.click(choose);
+    fireEvent.click(within(sidebar).getByRole('button', { name: 'emr_workspace.more_history' }));
+    expect(await within(sidebar).findByRole('alert')).toHaveTextContent('emr_workspace.load_error');
+    expect(choose).toBeChecked();
+    expect(within(sidebar).queryByText('emr_workspace.no_history')).not.toBeInTheDocument();
+    fireEvent.click(within(sidebar).getByRole('button', { name: 'emr_workspace.more_history' }));
+    expect(await within(sidebar).findByRole('button', { name: 'emr_workspace.visit_number · 03.09.2026' })).toBeVisible();
+    expect(choose).toBeChecked();
+    expect(within(sidebar).getByText(sourceA.recommendations)).toBeVisible();
+    fireEvent.click(within(sidebar).getByRole('button', { name: 'emr_workspace.transfer' }));
+    expect(change).toHaveBeenCalledOnce();
+    expect(change.mock.calls[0]![0].transferred_fields[1]).toMatchObject({ source_visit_id: 98, source_document_id: 201 });
+  });
+
+  it('does not report empty history on loading or rejection and ignores an aborted previous-patient read', async () => {
+    vi.mocked(getEMRWorkspace).mockReset();
+    vi.mocked(getWorkspaceHistoryDocument).mockReset();
+    const old = deferred<EMRWorkspaceData>();
+    const current = deferred<EMRWorkspaceData>();
+    const retry = deferred<EMRWorkspaceData>();
+    vi.mocked(getEMRWorkspace)
+      .mockReturnValueOnce(old.promise).mockReturnValueOnce(current.promise).mockReturnValueOnce(retry.promise);
+    const change = vi.fn();
+    const { rerender } = render(<Harness change={change} />);
+    expect(screen.getByRole('status')).toHaveTextContent('emr_workspace.loading');
+    expect(screen.queryByText('emr_workspace.no_history')).not.toBeInTheDocument();
+    rerender(<Harness change={change} visitId={199} patientId={2} />);
+    expect(vi.mocked(getEMRWorkspace).mock.calls[0]?.[2]?.aborted).toBe(true);
+    await act(async () => { old.resolve(workspace([sourceA])); });
+    expect(screen.getByRole('status')).toHaveTextContent('emr_workspace.loading');
+    expect(screen.queryByText('emr_workspace.history_details')).not.toBeInTheDocument();
+    await act(async () => { current.reject(new Error('synthetic current workspace failure')); });
+    expect(screen.getByRole('alert')).toHaveTextContent('emr_workspace.load_error');
+    expect(screen.queryByText('emr_workspace.no_history')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'emr_workspace.retry' }));
+    const empty = workspace([]);
+    await act(async () => { retry.resolve({ ...empty, patient: { ...empty.patient, id: 2 }, visit: { ...empty.visit, id: 199 } }); });
+    expect(screen.getByText('emr_workspace.no_history')).toBeVisible();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(change).not.toHaveBeenCalled();
+  });
 });

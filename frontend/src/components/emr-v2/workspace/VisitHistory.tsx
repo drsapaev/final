@@ -218,6 +218,7 @@ export function WorkspaceSidePanel({
     phase?: 'loading' | 'error';
   }>();
   const [source, setSource] = useState<HistorySummary>();
+  const [selectionSnapshot, setSelectionSnapshot] = useState<EMRWorkspaceData>();
   const [version, setVersion] = useState('');
   const [document, setDocument] = useState<HistoryDocument>();
   const [historyStatus, setHistoryStatus] = useState<'loading' | 'error'>();
@@ -248,6 +249,21 @@ export function WorkspaceSidePanel({
 
   useEffect(() => () => { labDownloadContext.current += 1; }, []);
 
+  // A signed document selection belongs to the authorized workspace snapshot,
+  // not merely to its patient/visit key. On failure or replacement, hide it
+  // immediately in render and discard pending detail responses. Pagination
+  // uses the same snapshot and must not disturb the current selection.
+  useEffect(() => {
+    if (!selectionSnapshot || selectionSnapshot === workspace) return;
+    selectionRequest.current += 1;
+    setSelectionSnapshot(undefined);
+    setSource(undefined);
+    setVersion('');
+    setDocument(undefined);
+    setHistoryStatus(undefined);
+    setTransferLimit(false);
+  }, [selectionSnapshot, workspace]);
+
   async function openLabReport(instanceId: number) {
     const context = labDownloadContext.current;
     setLabDownloadFailed(false);
@@ -271,6 +287,7 @@ export function WorkspaceSidePanel({
     // Reveal the destination before rendering or focusing its document.
     if (historyDetailsRef.current) historyDetailsRef.current.open = true;
     const sequence = ++selectionRequest.current;
+    setSelectionSnapshot(workspace);
     setSource(item);
     setVersion(String(selectedVersion));
     setDocument(undefined);
@@ -304,7 +321,7 @@ export function WorkspaceSidePanel({
   }
 
   function transfer(fields: TransferField[], confirmed: boolean) {
-    if (readOnly || !workspace || !document) return false;
+    if (readOnly || !workspace || !document || selectionSnapshot !== workspace) return false;
     const keep = (followUp.transferred_fields ?? []).filter(
       item => item.source_visit_id !== document.visit_id || item.source_version !== document.version || !fields.includes(item.field),
     );
@@ -384,7 +401,7 @@ export function WorkspaceSidePanel({
                   {t(activePage?.phase === 'loading' ? 'emr_workspace.loading' : 'emr_workspace.more_history')}
                 </Button>}
                 {activePage?.phase === 'error' && <p role="alert">{t('emr_workspace.load_error')}</p>}
-                {source && (
+                {source && selectionSnapshot === workspace && (
                   <div className="emr-workspace-group">
                     <h4 tabIndex={-1} ref={headingRef}>{t('emr_workspace.source_document')}</h4>
                     <form onSubmit={event => { event.preventDefault(); void openHistory(source, Number(version)); }}>
