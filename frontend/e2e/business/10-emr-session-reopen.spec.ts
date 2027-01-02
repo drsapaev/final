@@ -52,7 +52,13 @@ test('EMR same-visit reopen after another doctor signs in must read and honor cu
   await page.routeWebSocket('**/*', ws => ws.close());
 
   const clinicalWrites: string[] = [];
-  const reads: Array<{ owner: 'former' | 'current' | 'unexpected' }> = [];
+  const reads: Array<{
+    owner: 'former' | 'current' | 'unexpected';
+    transport: string;
+    phase: 'denied' | 'authorized';
+  }> = [];
+  const currentReadKinds = () => reads.filter(read => read.owner === 'current')
+    .map(read => `${read.transport}:${read.phase}`).sort();
   let loginCount = 0;
   let currentAuthorized = false;
   let releaseDenied!: () => void;
@@ -148,7 +154,11 @@ test('EMR same-visit reopen after another doctor signs in must read and honor cu
     }
     if (path === '/api/v1/registrar/services') { await respond({ services_by_group: {} }); return; }
     if (path === recordPath) {
-      reads.push({ owner });
+      // The no-appointment-ID dermatology fixture has two independent
+      // consumers of this path: parent visit-status via default XHR and
+      // useEMR's network-only fetch adapter. Attribute both to the phase.
+      reads.push({ owner, transport: req.resourceType(),
+        phase: owner === 'current' && !currentAuthorized ? 'denied' : 'authorized' });
       if (owner === 'unexpected') { await respond({ detail: 'Unexpected synthetic login' }, 403); return; }
       if (owner === 'current' && !currentAuthorized) {
         heldCurrentRead = true;
@@ -215,6 +225,9 @@ test('EMR same-visit reopen after another doctor signs in must read and honor cu
     await expect(page).toHaveURL(frontendOrigin + target);
     expect(await page.evaluate(() => performance.timeOrigin)).toBe(documentStartedAt);
     await expect.poll(() => heldCurrentRead).toBe(true);
+    // On entry, both consumers must read for the replacement login while
+    // authorization is still denied. No retry or duplicate editor read.
+    await expect.poll(currentReadKinds).toEqual(['fetch:denied', 'xhr:denied']);
     await expect.poll(visibleFormerComplaint).toBe(false);
     releaseDenied();
     await expect(editor.getByRole('alert').filter({ hasText: 'Нет прав на сохранение этой EMR' })).toBeVisible();
@@ -225,17 +238,21 @@ test('EMR same-visit reopen after another doctor signs in must read and honor cu
     // the current record. No clinical mutation is needed at any stage.
     currentAuthorized = true;
     const refresh = page.waitForResponse(response =>
-      new URL(response.url()).pathname === recordPath && response.request().method() === 'GET' && response.status() === 200);
+      new URL(response.url()).pathname === recordPath && response.request().method() === 'GET'
+      && response.request().resourceType() === 'fetch' && response.status() === 200);
     await editor.locator('.emr-v2-action-menu > summary').click();
     await editor.getByRole('button', { name: 'Обновить EMR', exact: true }).click();
     await refresh;
     await expect(complaint).toHaveValue(currentText);
     await expect(complaint).toBeEnabled();
     await expect(editor.getByRole('alert').filter({ hasText: 'Нет прав на сохранение этой EMR' })).toHaveCount(0);
-    expect(reads.filter(read => read.owner === 'current')).toHaveLength(2);
     expect(reads.filter(read => read.owner === 'unexpected')).toHaveLength(0);
     expect(clinicalWrites).toEqual([]);
     expect(await page.evaluate(() => performance.timeOrigin)).toBe(documentStartedAt);
+    // Exactly two editor fetches (denial and explicit authorized recheck)
+    // and the distinct, denied parent status XHR. An extra read from either
+    // consumer still fails; do not accept three undifferentiated requests.
+    expect(currentReadKinds()).toEqual(['fetch:authorized', 'fetch:denied', 'xhr:denied']);
   } finally {
     releaseDenied();
   }
