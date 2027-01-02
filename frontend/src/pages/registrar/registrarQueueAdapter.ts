@@ -55,16 +55,20 @@ export const adaptQueueEntry = (
       && String(queue.specialist_id ?? '') === String(ownerId ?? '')
       ? queue.specialist_name
       : null);
-  const queueCabinet = fullEntry.queue_cabinet
-    ?? entry.queue_cabinet
-    ?? (ownerKind === 'doctor' ? ownerSpecialist?.cabinet : null)
-    ?? (ownerKind === 'resource' ? queue.resource_cabinet ?? queue.cabinet : null)
-    // A legacy payload may omit per-entry ownership. A cabinet is still safe
-    // only when the payload identifies exactly one doctor with that cabinet.
-    ?? (ownerKind == null && hasOneUnambiguousSpecialist
-      ? specialists[0]?.cabinet
-      : null)
-    ?? null;
+  // The nullable per-entry destination is authoritative. Only an omitted
+  // cabinet permits the legacy bucket/owner fallback.
+  const queueCabinet = fullEntry.queue_cabinet !== undefined
+    ? fullEntry.queue_cabinet
+    : entry.queue_cabinet !== undefined
+      ? entry.queue_cabinet
+      : (ownerKind === 'doctor' ? ownerSpecialist?.cabinet : null)
+        ?? (ownerKind === 'resource' ? queue.resource_cabinet ?? queue.cabinet : null)
+        // A legacy payload may omit per-entry ownership. A cabinet is still safe
+        // only when the payload identifies exactly one doctor with that cabinet.
+        ?? (ownerKind == null && hasOneUnambiguousSpecialist
+          ? specialists[0]?.cabinet
+          : null)
+        ?? null;
   const queueTag = fullEntry.queue_tag ?? queue.queue_tag ?? queue.specialty ?? null;
   const queueName = fullEntry.queue_name
     ?? (ownerKind === 'resource' ? queue.resource_display_name ?? queue.specialist_name : null)
