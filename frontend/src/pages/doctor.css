@@ -132,29 +132,102 @@
 }
 .doctor-empty-action { margin-top: var(--mac-spacing-3); }
 
-/* ─── Stat cards (batch 3) ─── */
-.doctor-stat-row {
+/* A single labelled navigation row. Keep all destinations in view at narrow widths. */
+.doctor-sections,
+.doctor-workspace-tools {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: var(--mac-spacing-4);
+  gap: var(--mac-spacing-2, 8px);
+  margin-bottom: var(--mac-spacing-4, 16px);
 }
-.doctor-stat-icon {
-  width: 48px;
-  height: 48px;
-  border-radius: 50%;
-  display: flex;
+.doctor-sections {
+  padding-bottom: var(--mac-spacing-2, 8px);
+  border-bottom: 1px solid var(--mac-separator);
+}
+.doctor-section {
+  display: inline-flex;
   align-items: center;
   justify-content: center;
-  color: var(--mac-text-on-accent);
+  gap: var(--mac-spacing-2, 8px);
+  min-height: 44px;
+  padding: 6px 14px;
+  border: 1px solid transparent;
+  border-radius: var(--mac-radius-md, 8px);
+  color: var(--mac-text-secondary);
+  background: transparent;
+  font: inherit;
+  font-size: var(--mac-font-size-base, 14px);
+  font-weight: 500;
+  overflow-wrap: anywhere;
+  cursor: pointer;
 }
-.doctor-stat-num {
-  font-size: var(--mac-font-size-2xl, 24px);
-  font-weight: 700;
+.doctor-section svg { flex-shrink: 0; }
+.doctor-section:hover {
+  background: var(--mac-card-hover-bg);
   color: var(--mac-text-primary);
 }
-.doctor-stat-label {
-  font-size: var(--mac-font-size-sm);
+.doctor-section[aria-current] {
+  background: var(--mac-accent-blue-strong);
+  color: var(--mac-text-on-accent);
+  font-weight: 600;
+}
+.doctor-section:focus-visible,
+.doctor-queue-settings summary:focus-visible {
+  outline: 2px solid var(--mac-accent);
+  outline-offset: 2px;
+}
+.doctor-section small {
+  font-size: var(--mac-font-size-xs, 12px);
+  border-inline-start: 1px solid currentColor;
+  padding-inline-start: 8px;
+}
+
+.doctor-worklist-stats,
+.doctor-queue-counts {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--mac-spacing-3, 12px);
   color: var(--mac-text-secondary);
+  margin: 0;
+}
+.doctor-worklist-stats {
+  padding: var(--mac-spacing-3, 12px);
+  background: var(--mac-card-bg);
+  border: 1px solid var(--mac-card-border);
+  border-radius: var(--mac-radius-lg, 12px);
+}
+.doctor-worklist-stats > div,
+.doctor-queue-counts > div {
+  display: flex;
+  flex-direction: column-reverse;
+  justify-content: flex-end;
+  align-items: center;
+  text-align: center;
+  font-size: var(--mac-font-size-sm, 13px);
+  overflow-wrap: anywhere;
+}
+.doctor-worklist-stats dd,
+.doctor-queue-counts dd {
+  color: var(--mac-text-primary);
+  font-size: var(--mac-font-size-xl, 20px);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  margin: 0;
+}
+@media (max-width: 720px) {
+  .doctor-sections,
+  .doctor-worklist-stats,
+  .doctor-queue-counts {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: stretch;
+  }
+  .doctor-section { padding-inline: 6px; }
+  .doctor-section:has(small) {
+    grid-column: 1 / -1;
+    flex-wrap: wrap;
+  }
 }
 
 /* ─── Search box (batch 3) ─── */
@@ -267,7 +340,6 @@
 }
 .doctor-card-pad-0 { padding: 0; }
 .doctor-card-mb-xl { margin-bottom: var(--mac-spacing-8, 32px); }
-.doctor-badge-ml { margin-left: 4px; font-size: 10px; }
 .doctor-ml-4 { margin-left: 4px; }
 
 /* ─── Quick actions grid (batch 5) ─── */
@@ -313,20 +385,10 @@
 .doctor-search-w-mobile { width: 200px; }
 .doctor-search-w-desktop { width: 250px; }
 
-/* ─── Reports grid (batch 6) ─── */
-.doctor-reports-grid {
-  display: grid;
-  gap: var(--mac-spacing-6, 24px);
-}
-.doctor-reports-grid-1 { grid-template-columns: 1fr; }
-.doctor-reports-grid-2 { grid-template-columns: repeat(2, 1fr); }
-.doctor-reports-grid-3 { grid-template-columns: repeat(3, 1fr); }
-
 /* ─── Phase 3: dynamic gradient + state colors via CSS custom properties ─── */
-/* Stat-icon and avatar gradients: parent sets --doctor-gradient-color and --doctor-gradient-color-2,
+/* Avatar gradients: parent sets --doctor-gradient-color and --doctor-gradient-color-2,
    CSS class computes the gradient. Keeps the dynamic color value (no hex in CSS) but
    removes the inline `style={{}}` block from JSX. */
-.doctor-stat-icon,
 .doctor-avatar-sm {
   background: linear-gradient(135deg, var(--doctor-gradient-from) 0%, var(--doctor-gradient-to) 100%);
 }
@@ -383,4 +445,36 @@
 .doctor-queue-time-changed {
   margin-top: 2px;
   color: var(--mac-text-tertiary);
+}
+
+.doctor-queue-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--mac-spacing-4, 16px);
+  overflow-wrap: anywhere;
+}
+.doctor-queue-summary > .doctor-flex-between { flex: 1 1 300px; }
+.doctor-queue-counts { flex: 1 1 420px; }
+.doctor-queue-settings {
+  color: var(--mac-text-secondary);
+  font-size: var(--mac-font-size-sm, 13px);
+}
+.doctor-queue-settings summary {
+  padding: 12px 0;
+  cursor: pointer;
+  font-weight: 500;
+}
+.doctor-queue-settings > div { column-gap: 20px; }
+.doctor-ticket { overflow-wrap: anywhere; }
+.doctor-ticket-identity {
+  display: flex;
+  gap: var(--mac-spacing-3, 12px);
+  align-items: center;
+  min-width: 0;
+}
+.doctor-ticket-actions { justify-content: flex-end; }
+@media (max-width: 720px) {
+  .doctor-ticket-actions { flex: 1 1 100%; justify-content: space-between; }
+  .doctor-ticket-actions button { min-height: 44px; }
 }

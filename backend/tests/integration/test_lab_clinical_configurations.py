@@ -5,6 +5,7 @@ import pytest
 
 from app.models.lab import LabClinicalConfigurationVersion
 from app.models.user import User
+from app.models.user_profile import UserProfile
 from app.services.authentication_service import authentication_service
 from app.services.lab_reporting_service import LabReportingService
 
@@ -223,3 +224,40 @@ def test_report_without_approved_clinic_configuration_cannot_be_released(
     db_session.refresh(report)
     assert report.status == "DRAFT"
     assert report.finalized_at is None
+
+
+def test_assignment_directory_only_lists_active_lab_names_for_admin(
+    client, db_session, admin_auth_headers, registrar_user
+):
+    path = "/api/v1/clinic/lab-physicians"
+    assigned = _lab_user(db_session, "account")
+    fallback = _lab_user(db_session, "profile")
+    unnamed = _lab_user(db_session, "unnamed")
+    inactive = _lab_user(db_session, "inactive")
+    inactive.is_active = False
+    fallback.full_name = " "
+    unnamed.full_name = None
+    db_session.add_all(
+        [
+            UserProfile(user_id=assigned.id, full_name="SYNTHETIC secondary name"),
+            UserProfile(user_id=fallback.id, full_name="SYNTHETIC profile name"),
+        ]
+    )
+    db_session.commit()
+
+    assert client.get(path).status_code == 401
+    for user in (assigned, registrar_user):
+        assert client.get(path, headers=_headers(user)).status_code == 403
+    response = client.get(path, headers=admin_auth_headers)
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "private, no-store"
+    options = {row["id"]: row for row in response.json()}
+    assert inactive.id not in options and registrar_user.id not in options
+    assert options[assigned.id] == {
+        "id": assigned.id,
+        "username": assigned.username,
+        "full_name": assigned.full_name,
+    }
+    assert options[fallback.id]["full_name"] == "SYNTHETIC profile name"
+    assert options[unnamed.id]["full_name"] is None
+    assert all(set(row) == {"id", "username", "full_name"} for row in options.values())

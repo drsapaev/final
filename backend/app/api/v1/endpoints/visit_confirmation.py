@@ -44,6 +44,13 @@ from app.services.profile_contact_security import (
     check_bearer_expiry,
     check_profile_bearer,
 )
+from app.services.visit_confirmation_receipt import (
+    MAX_AGE,
+    browser_proof,
+    cookie_name,
+    issue_cookie,
+    recover_result,
+)
 from app.services.visit_confirmation_service import (
     VisitConfirmationDomainError,
     VisitConfirmationService,
@@ -55,7 +62,28 @@ from app.services.visit_invitation_delivery import (
     stage_visit_invitation,
 )
 
-router = APIRouter()
+_NO_STORE = {"Cache-Control": "private, no-store"}
+
+
+class _ConfirmationRoute(APIRoute):
+    def get_route_handler(self):
+        original = super().get_route_handler()
+
+        async def handler(request: Request):
+            try:
+                response = await original(request)
+            except RequestValidationError:
+                return JSONResponse(status_code=422, content={"detail": "Некорректный запрос"}, headers=_NO_STORE)
+            except HTTPException as exc:
+                exc.headers = {**(exc.headers or {}), **_NO_STORE}
+                raise
+            response.headers.update(_NO_STORE)
+            return response
+
+        return handler
+
+
+router = APIRouter(route_class=_ConfirmationRoute)
 
 
 class TelegramConfirmRequest(BaseModel):
@@ -66,9 +94,21 @@ class TelegramConfirmRequest(BaseModel):
 
 class PWAConfirmRequest(BaseModel):
     token: str = Field(..., min_length=10)
+    receipt_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
     patient_phone: str | None = None
     user_agent: str | None = None
     ip_address: str | None = None
+
+
+class ConfirmationResultRequest(BaseModel):
+    """Use the random page locator OR the original invitation, never both."""
+    receipt_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
+    token: str | None = Field(default=None, min_length=10, max_length=128)
+
+
+class ConfirmationResultResponse(BaseModel):
+    receipt_id: str
+    queue_numbers: list[int]
 
 
 class VisitInfoRequest(BaseModel):
@@ -203,6 +243,8 @@ def confirm_visit_by_pwa(
             patient_phone=request_body.patient_phone,
             source_ip=source_ip,
             user_agent=user_agent,
+            browser=browser_proof(request.cookies.get(cookie_name())),
+            receipt_id=request_body.receipt_id,
         )
         return ConfirmationResponse(**result)
     except VisitConfirmationDomainError as exc:
@@ -215,6 +257,22 @@ def confirm_visit_by_pwa(
                 headers=exc.headers,
             ) from None
         _raise_http_error(exc)
+
+
+@router.post("/patient/visits/confirmation-result", response_model=ConfirmationResultResponse)
+def read_confirmation_result(
+    payload: ConfirmationResultRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    """Read the same browser's live ticket numbers. Never confirm or allocate."""
+    result = recover_result(
+        db, browser=browser_proof(request.cookies.get(cookie_name())),
+        token=payload.token, receipt_id=payload.receipt_id,
+    )
+    if not result:
+        raise HTTPException(status_code=404, detail="Результат недоступен")
+    return ConfirmationResultResponse(**result)
 
 
 @router.get("/visits/info/{token}", response_model=VisitInfoResponse)
@@ -261,6 +319,7 @@ def get_visit_info_by_token(
 @router.post("/visits/info", response_model=VisitInfoResponse)
 def post_visit_info_by_token(
     request_body: VisitInfoRequest,
+    request: Request,
     response: Response,
     db: Session = Depends(get_db),
 ):
@@ -270,7 +329,15 @@ def post_visit_info_by_token(
     service = VisitConfirmationService(db)
 
     try:
-        return service.get_visit_info(request_body.token)
+        info = service.get_visit_info(request_body.token)
+        # Parallel cards share a browser proof. Leave its original expiry intact.
+        if browser_proof(request.cookies.get(cookie_name())) is None:
+            response.set_cookie(
+                cookie_name(), issue_cookie(),
+                max_age=MAX_AGE, httponly=True, secure=settings.is_production,
+                samesite="strict", path="/",
+            )
+        return info
     except VisitConfirmationDomainError as exc:
         # The service includes raw exception text in its 5xx detail; both
         # public routes now publish the same generic message (the legacy
@@ -287,30 +354,6 @@ def post_visit_info_by_token(
         raise HTTPException(
             status_code=500, detail="Не удалось получить информацию о визите"
         ) from None
-
-
-_REISSUE_NO_STORE = {"Cache-Control": "private, no-store"}
-
-
-class _ReissueRoute(APIRoute):
-    def get_route_handler(self):
-        original = super().get_route_handler()
-
-        async def handler(request: Request):
-            try:
-                response = await original(request)
-            except RequestValidationError:
-                return JSONResponse(status_code=422, content={"detail": "Некорректный запрос"}, headers=_REISSUE_NO_STORE)
-            except HTTPException as exc:
-                exc.headers = {**(exc.headers or {}), **_REISSUE_NO_STORE}
-                raise
-            response.headers.update(_REISSUE_NO_STORE)
-            return response
-
-        return handler
-
-
-_reissue_router = APIRouter(route_class=_ReissueRoute)
 
 
 class InvitationReissueServiceItem(BaseModel):
@@ -450,7 +493,7 @@ def _reissue_review_token(actor: User, bearer, snapshot: dict[str, Any], expiry:
     return f"{expiry}.{signature}"
 
 
-@_reissue_router.post("/visits/{visit_id}/confirmation-reissue/review", response_model=InvitationReissueReview)
+@router.post("/visits/{visit_id}/confirmation-reissue/review", response_model=InvitationReissueReview)
 def review_invitation_reissue(
     visit_id: int, request: Request, db: Session = Depends(get_db),
     current_user: User = Depends(require_active_roles("Admin")),
@@ -491,7 +534,7 @@ def review_invitation_reissue(
         raise HTTPException(status_code=500, detail="Не удалось проверить визит") from None
 
 
-@_reissue_router.post("/visits/{visit_id}/confirmation-reissue", response_model=InvitationReissueResponse)
+@router.post("/visits/{visit_id}/confirmation-reissue", response_model=InvitationReissueResponse)
 def reissue_invitation(
     visit_id: int, payload: InvitationReissueRequest, request: Request,
     idempotency_key: str = Header(alias="Idempotency-Key"), db: Session = Depends(get_db),
@@ -587,6 +630,3 @@ def reissue_invitation(
     except Exception:
         db.rollback()
         raise HTTPException(status_code=500, detail="Не удалось подготовить приглашение") from None
-
-
-router.include_router(_reissue_router)

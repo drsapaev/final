@@ -37,6 +37,8 @@ import type {
 } from '../useRegistrarDialogs';
 
 interface RegistrarDialogsLayerProps {
+  clinicDay: string | null;
+  retryClinicDay: () => void;
   // dialog state (useRegistrarDialogs)
   recordPreviewDialog: RecordPreviewDialogState;
   cancelDialog: CancelDialogState;
@@ -89,6 +91,8 @@ interface RegistrarDialogsLayerProps {
 }
 
 const RegistrarDialogsLayer = ({
+  clinicDay,
+  retryClinicDay,
   recordPreviewDialog,
   cancelDialog,
   paymentDialog,
@@ -279,6 +283,8 @@ const RegistrarDialogsLayer = ({
         getFontSize,
       }}>
       <AppointmentWizardV2
+      clinicDay={clinicDay}
+      retryClinicDay={retryClinicDay}
       isOpen={showWizard}
       editMode={wizardEditMode} // ✨ НОВОЕ: Передаем режим
       initialData={wizardInitialData as unknown as null} // ✨ НОВОЕ: Передаем данные
@@ -294,6 +300,7 @@ const RegistrarDialogsLayer = ({
       // PR-UI-13-3: completion flow extracted to useRegistrarWizard
       // (handleWizardComplete — verbatim port: optimistic close + notify +
       // payment/print handoff, then background reload with one silent retry).
+      completionNoticeOwner="caller"
       onComplete={handleWizardComplete} />
     </ErrorBoundary>
 

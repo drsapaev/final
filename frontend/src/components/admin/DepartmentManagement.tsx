@@ -1,4 +1,6 @@
 import { useTranslation } from '../../i18n/useTranslation';
+import ru from '../../i18n/locales/ru';
+import type { ClinicPreset } from './clinicWizardPresets';
 /**
  * DepartmentManagement Component
  * Управление отделениями, вкладками и интеграциями очередей/услуг
@@ -92,8 +94,9 @@ const DEPARTMENT_KEY_MAX_LENGTH = 50;
 // ✅ НОВОЕ: Форма для настройки маппинга услуг
 const DEFAULT_SERVICE_MAPPING = {
   create_service: false,
+  service_kind: '',
   service_category_code: '',
-  service_code_pattern: '',
+  service_code: '',
   service_name: '',
   service_price: '',
   queue_tag: ''
@@ -141,7 +144,7 @@ const PAGE_SIZE_OPTIONS = [
 { value: 20, label: '20' },
 { value: 50, label: '50' }];
 
-const DepartmentManagement = () => {
+const DepartmentManagement = ({ preset }: { preset?: ClinicPreset }) => {
   const { t: rawT } = useTranslation();
   const t = rawT;
   // P-013 fix: shared ConfirmDialog hook (replaces 2 window.confirm() calls).
@@ -156,10 +159,25 @@ const DepartmentManagement = () => {
   const [loading, setLoading] = useState(true);
   const [, setError] = useState<string | null>(null);
 
-  const [formData, setFormData] = useState(DEFAULT_FORM);
+  // Draft only. Do not use query values as free text, infer a price, or submit on mount.
+  const [formData, setFormData] = useState(() => preset ? {
+    ...DEFAULT_FORM,
+    key: preset.key,
+    name_ru: ru.clinicWizard[preset.key],
+  } : DEFAULT_FORM);
   const [integrationForm, setIntegrationForm] = useState(DEFAULT_INTEGRATION_OPTIONS);
-  const [serviceMapping, setServiceMapping] = useState(DEFAULT_SERVICE_MAPPING);
-  const [showAddForm, setShowAddForm] = useState(false);
+  const [serviceMapping, setServiceMapping] = useState(() => preset ? {
+    ...DEFAULT_SERVICE_MAPPING,
+    create_service: true,
+    service_kind: preset.kind,
+    service_category_code: preset.category,
+    // A room can host many exams. Let the administrator name the actual service.
+    service_name: preset.kind === 'doctor'
+      ? ru.admin2.fo_cat_consultation + ' · ' + ru.clinicWizard[preset.key]
+      : '',
+  } : DEFAULT_SERVICE_MAPPING);
+  const [creating, setCreating] = useState(false);
+  const [showAddForm, setShowAddForm] = useState(Boolean(preset));
   const [showEditModal, setShowEditModal] = useState(false);
   const [editingDepartment, setEditingDepartment] = useState<Record<string, unknown> | null>(null);
   const [validationErrors, setValidationErrors] = useState<Record<string, string>>({});
@@ -289,7 +307,23 @@ const DepartmentManagement = () => {
   }, []);
 
   const handleAddDepartment = async () => {
+    if (creating) return;
     const errors = validateDepartment(formData);
+    const { create_service: custom, service_kind, service_category_code } = serviceMapping;
+    const service_name = serviceMapping.service_name.trim();
+    const service_code = serviceMapping.service_code.trim();
+    const queue_tag = serviceMapping.queue_tag.trim() || formData.key;
+    const service_price = serviceMapping.service_price.trim();
+    if (custom) {
+      if (!service_name || !service_kind) errors.service = t('admin2.dept_first_required');
+      else if (service_code && !/^[A-Z0-9]+(?:_[A-Z0-9]+)*$/.test(service_code)) {
+        errors.service = t('admin2.dept_first_code');
+      } else if (!DEPARTMENT_KEY_PATTERN.test(queue_tag) || queue_tag.length > 32) {
+        errors.service = t('admin2.dept_first_tag');
+      } else if (service_price && !/^\d{1,10}(?:\.\d{1,2})?$/.test(service_price)) {
+        errors.service = t('admin2.dept_first_price');
+      }
+    }
     if (Object.keys(errors).length > 0) {
       setValidationErrors(errors);
       toast.error(t('admin2.dept_err_fix_form'));
@@ -297,11 +331,15 @@ const DepartmentManagement = () => {
     }
     setValidationErrors({});
 
+    setCreating(true);
     try {
+      // One atomic create. The API also owns the legacy default service.
       const payload = {
         ...formData,
         display_order: Number(formData.display_order) || 999,
-        integration: sanitizeIntegrationPayload(integrationForm)
+        integration: sanitizeIntegrationPayload(custom ? {
+          ...integrationForm, service_kind, service_name, service_code, service_price, service_category_code, queue_tag
+        } : integrationForm)
       };
       await api.post('/admin/departments', payload);
       toast.success(t('admin2.dept_created_synced'));
@@ -310,18 +348,19 @@ const DepartmentManagement = () => {
       setIntegrationForm(DEFAULT_INTEGRATION_OPTIONS);
       setServiceMapping(DEFAULT_SERVICE_MAPPING);
 
-      // PR-20: Removed frontend POST /services call — backend's
-      // _ensure_department_integrations already creates a default service
-      // with name "Консультация {department.name_ru}". The frontend call
-      // was causing DOUBLE service creation (one from frontend, one from
-      // backend). If admin wants a custom service, they can create it
-      // separately in ServiceCatalog after the department is created.
-
       await loadDepartments();
       broadcastDepartmentsUpdate();
     } catch (err) {
-      logger.error('Ошибка создания отделения:', err);
-      toast.error(getErrorMessage(err) || t('admin2.dept_create_failed'));
+      const status = (err as { response?: { status?: number } })?.response?.status;
+      if (custom && (status === 409 || status === 422)) {
+        const service = t(status === 409 ? 'admin2.dept_first_conflict' : 'admin2.dept_first_invalid');
+        setValidationErrors({ service });
+        toast.error(service);
+      } else {
+        toast.error(getErrorMessage(err) || t('admin2.dept_create_failed'));
+      }
+    } finally {
+      setCreating(false);
     }
   };
 
@@ -918,6 +957,7 @@ const DepartmentManagement = () => {
                             <div className="admin-grid-2col">
                                 <div>
                                     <Input
+                  aria-label={t('admin2.dept_name_ru_ph')}
                   placeholder={t('admin2.dept_name_ru_ph')}
                   value={String(formData.name_ru ?? '')}
                   onChange={(e: React.ChangeEvent<HTMLInputElement>) => setFormData({ ...formData, name_ru: e.target.value })}
@@ -944,6 +984,7 @@ const DepartmentManagement = () => {
                                 </div>
                                 <div>
                                     <Input
+                  aria-label={t('admin2.dept_key_ph')}
                   placeholder={t('admin2.dept_key_ph')}
                   value={String(formData.key ?? '')}
                   onChange={(e: React.ChangeEvent<HTMLInputElement>) => setFormData({ ...formData, key: e.target.value })}
@@ -1005,72 +1046,65 @@ const DepartmentManagement = () => {
                                 </div>
                             </div>
 
-                            {/* ✅ НОВОЕ: Секция настройки маппинга услуг */}
-                            <div className="admin-form-panel-secondary">
-                                <h4 className="admin-title-16-mb-16">
-                                    {t('admin2.dept_service_settings_title')}
-                                </h4>
-
-                                <div className="mb-4">
-                                    <Checkbox
+              <div className="admin-form-panel-secondary">
+                <h4 className="admin-title-16-mb-16">{t('admin2.dept_first_title')}</h4>
+                <Checkbox
                   checked={serviceMapping.create_service}
-                  onChange={(checked: boolean) => setServiceMapping({ ...serviceMapping, create_service: checked })}
-                  label={t('admin2.dept_create_service_label')} />
-
-                                </div>
-
-                                {serviceMapping.create_service &&
-              <div className="admin-grid-2col">
-                                        <div>
-                                            <Input
-                    placeholder={t('admin2.dept_service_name_ph')}
-                    value={serviceMapping.service_name}
-                    onChange={(e: React.ChangeEvent<HTMLInputElement>) => setServiceMapping({ ...serviceMapping, service_name: e.target.value })} />
-
-                                        </div>
-                                        <div>
-                                            <Select
-                    value={serviceMapping.service_category_code}
-                    onChange={(value: unknown) => setServiceMapping({ ...serviceMapping, service_category_code: String(value) })}
-                    options={categoryOptions} />
-                                        </div>
-                                        <div>
-                                            <Input
-                    placeholder={t('admin2.dept_service_code_ph')}
-                    value={serviceMapping.service_code_pattern}
-                    onChange={(e: React.ChangeEvent<HTMLInputElement>) => setServiceMapping({ ...serviceMapping, service_code_pattern: e.target.value.toUpperCase() })} />
-
-                                        </div>
-                                        <div>
-                                            <Input
-                    type="number"
-                    placeholder={t('admin2.dept_service_price_ph')}
-                    value={serviceMapping.service_price}
-                    onChange={(e: React.ChangeEvent<HTMLInputElement>) => setServiceMapping({ ...serviceMapping, service_price: e.target.value })} />
-
-                                        </div>
-                                        <div className="admin-grid-span-all">
-                                            <Input
-                    placeholder={t('admin2.dept_queue_tag_ph')}
-                    value={serviceMapping.queue_tag}
-                    onChange={(e: React.ChangeEvent<HTMLInputElement>) => setServiceMapping({ ...serviceMapping, queue_tag: e.target.value })} />
-
-                                            <div className="admin-hint-text-12-secondary-mt-4">
-                                                {t('admin2.dept_service_mapping_hint', { key: formData.key || '...' })}
-                                            </div>
-                                        </div>
-                                    </div>
-              }
-
-                                {!serviceMapping.create_service &&
-              <div className="admin-hint-box-tertiary">
-                                        {t('admin2.dept_service_mapping_hint_box_prefix')}<code>department_key=&quot;{formData.key || '...'}&quot;</code>{t('admin2.dept_service_mapping_hint_box_middle')}<code>category_code</code>.
-                                    </div>
-              }
-                            </div>
+                  disabled={creating}
+                  onChange={checked => {
+                    setServiceMapping({ ...serviceMapping, create_service: checked });
+                    setValidationErrors({ ...validationErrors, service: '' });
+                  }}
+                  label={t('admin2.dept_first_custom')} />
+                {!serviceMapping.create_service ? (
+                  <p className="admin-hint-box-tertiary">{t('admin2.dept_first_default')}</p>
+                ) : (
+                  <div className="admin-grid-2col">
+                    <Select
+                      label={t('admin2.dept_first_kind')}
+                      placeholder={t('clinicWizard.choose')}
+                      value={serviceMapping.service_kind}
+                      options={[
+                        { value: 'doctor', label: t('admin2.fo_cat_consultation') },
+                        { value: 'resource', label: t('admin2.dept_first_shared') }
+                      ]}
+                      onValueChange={value => setServiceMapping({ ...serviceMapping, service_kind: String(value) })} />
+                    <label>{t('admin2.dept_service_name_label')}
+                      <Input required maxLength={256}
+                        value={serviceMapping.service_name}
+                        onChange={e => setServiceMapping({ ...serviceMapping, service_name: e.target.value })} />
+                    </label>
+                    <Select
+                      label={t('admin2.dept_service_cat_label')}
+                      value={serviceMapping.service_category_code}
+                      options={categoryOptions}
+                      onValueChange={value => setServiceMapping({ ...serviceMapping, service_category_code: String(value) })} />
+                    <label>{t('admin2.dept_service_code_label')}
+                      <Input maxLength={10}
+                        placeholder={t('admin2.dept_service_code_ph')}
+                        value={serviceMapping.service_code}
+                        onChange={e => setServiceMapping({ ...serviceMapping, service_code: e.target.value.toUpperCase() })} />
+                    </label>
+                    <label>{t('admin2.dept_service_price_label')} · {integrationForm.service_currency}
+                      <Input type="number" min={0} step={0.01} max={9999999999.99}
+                        value={serviceMapping.service_price}
+                        onChange={e => setServiceMapping({ ...serviceMapping, service_price: e.target.value })} />
+                    </label>
+                    <label>{t('admin2.qrm_field_tag')}
+                      <Input placeholder={formData.key} maxLength={32}
+                        value={serviceMapping.queue_tag}
+                        onChange={e => setServiceMapping({ ...serviceMapping, queue_tag: e.target.value })} />
+                    </label>
+                    <p className="admin-grid-span-all">{t('admin2.dept_first_hint')}</p>
+                    {validationErrors.service && <div role="alert" className="admin-grid-span-all">
+                      {validationErrors.service}
+                    </div>}
+                  </div>
+                )}
+              </div>
 
                             <div className="admin-flex-gap-12-mt-16">
-                                <Button variant="primary" onClick={handleAddDepartment}>
+                                <Button variant="primary" onClick={handleAddDepartment} disabled={creating}>
                                     <Save size={16} className="mr-2" />
                                     {t('admin2.dept_save_btn')}
                                 </Button>
@@ -1411,76 +1445,9 @@ const DepartmentManagement = () => {
                     </div>
                 </div>
 
-                {/* ✅ НОВОЕ: Секция настройки маппинга услуг в модальном окне */}
-                <div className="admin-form-panel-secondary">
-                    <h4 className="admin-title-16-mb-16">
-                        {t('admin2.dept_service_settings_title')}
-                    </h4>
-
-                    <div className="mb-4">
-                        <Checkbox
-              checked={serviceMapping.create_service}
-              onChange={(checked: boolean) => setServiceMapping({ ...serviceMapping, create_service: checked })}
-              label={t('admin2.dept_create_service_short')} />
-
-                    </div>
-
-                    {serviceMapping.create_service &&
-          <div className="admin-grid-2col">
-                            <div>
-                                <Input
-                label={t('admin2.dept_service_name_label')}
-                placeholder={t('admin2.dept_service_name_label')}
-                value={serviceMapping.service_name}
-                onChange={(e: React.ChangeEvent<HTMLInputElement>) => setServiceMapping({ ...serviceMapping, service_name: e.target.value })} />
-
-                            </div>
-                            <div>
-                                <label className="admin-label-block-md">
-                                    {t('admin2.dept_service_cat_label')}
-                                </label>
-                                <Select
-                value={serviceMapping.service_category_code}
-                onChange={(value: unknown) => setServiceMapping({ ...serviceMapping, service_category_code: String(value) })}
-                options={categoryOptions} />
-                            </div>
-                            <div>
-                                <Input
-                label={t('admin2.dept_service_code_label')}
-                placeholder={t('admin2.dept_service_code_ph')}
-                value={serviceMapping.service_code_pattern}
-                onChange={(e: React.ChangeEvent<HTMLInputElement>) => setServiceMapping({ ...serviceMapping, service_code_pattern: e.target.value.toUpperCase() })} />
-
-                            </div>
-                            <div>
-                                <Input
-                label={t('admin2.dept_service_price_label')}
-                type="number"
-                placeholder={t('admin2.dept_service_price_label')}
-                value={serviceMapping.service_price}
-                onChange={(e: React.ChangeEvent<HTMLInputElement>) => setServiceMapping({ ...serviceMapping, service_price: e.target.value })} />
-
-                            </div>
-                            <div className="admin-grid-span-all">
-                                <Input
-                label={t('admin2.dept_queue_tag_label')}
-                placeholder={t('admin2.dept_queue_tag_ph_modal')}
-                value={serviceMapping.queue_tag}
-                onChange={(e: React.ChangeEvent<HTMLInputElement>) => setServiceMapping({ ...serviceMapping, queue_tag: e.target.value })} />
-
-                                <div className="admin-hint-text-12-secondary-mt-4">
-                                    {t('admin2.dept_service_mapping_hint', { key: formData.key || '...' })}
-                                </div>
-                            </div>
-                        </div>
-          }
-
-                    {!serviceMapping.create_service &&
-          <div className="admin-hint-box-tertiary">
-                            {t('admin2.dept_service_mapping_hint_box_prefix')}<code>department_key=&quot;{formData.key || '...'}&quot;</code>{t('admin2.dept_service_mapping_hint_box_middle')}<code>category_code</code>.
-                        </div>
-          }
-                </div>
+                <a href="/admin/services?servicesTab=catalog">
+                    {t('admin2.asv_tab_catalog')}
+                </a>
 
                 <div className="admin-modal-footer">
                     <Button

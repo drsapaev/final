@@ -26,7 +26,7 @@ import ModernDialog from '../dialogs/ModernDialog';
 import {
   Input, Button, Tooltip,
 } from '../ui/macos';
-import { useRoleAccess } from '../common/RoleGuard';
+import { useAppointmentWizardAccess } from './useAppointmentWizardAccess';
 import { normalizeCategoryCode } from '../../utils/serviceCodeUtils';
 import { formatDateDisplay, getLocalDateString } from '../../utils/dateUtils';
 import {
@@ -133,13 +133,16 @@ import {
   wizardServiceFromCatalogEntry,
   type WizardCatalogServiceData as ServiceData,
   type DoctorsRequestStatus,
-  categories
+  bookingCategories
 } from './wizardUtils';
 
 const AppointmentWizardV2 = ({
   isOpen,
+  clinicDay = getLocalDateString(),
+  retryClinicDay,
   onClose,
   onComplete,
+  completionNoticeOwner = 'wizard',
   isProcessing = false,
   setIsProcessing = (_v: boolean) => {}, // Дефолтная функция-заглушка
   activeTab = null,
@@ -147,10 +150,7 @@ const AppointmentWizardV2 = ({
   initialData = null // ✨ НОВОЕ: Данные для редактирования
 }: WizardProps) => {
   // Проверка прав доступа
-  const { hasRole } = useRoleAccess();
-  // REC-3: 'Receptionist' dropped from the wizard allow-list — the route
-  // alias is gone and the canonical spelling is 'Registrar'.
-  const hasRegistrarAccess = hasRole(['Admin', 'Registrar']);
+  const { hasRole, hasRegistrarAccess } = useAppointmentWizardAccess();
   const { addServiceToday, linkedTodayPatientId, canChooseTodayCard, addServicePatientId,
     awaitingTodayCard, setTodayCardChoice } = useTodayPatientCardChoice(initialData, editMode);
 
@@ -227,6 +227,8 @@ const AppointmentWizardV2 = ({
   const [phoneCheckTimeout, setPhoneCheckTimeout] = useState<ReturnType<typeof setTimeout> | null>(null); // ✅ Timeout для проверки телефона
   const [phoneError, setPhoneError] = useState<{ message?: string; patient?: unknown } | null>(null); // ✅ Ошибка уникальности телефона
   const [servicesData, setServicesData] = useState<ServiceData[]>([]);
+  const [servicesStatus, setServicesStatus] = useState<'loading' | 'loaded' | 'error'>('loading');
+  const servicesRequestId = useRef(0);
   const [doctorsData, setDoctorsData] = useState<DoctorData[]>([]);
   // Round-3 PR #3511 (P2): статус запроса списка врачей. Отличает успешно
   // загруженный ПУСТОЙ roster ('loaded' — тогда закреплённые услуги дают
@@ -234,7 +236,6 @@ const AppointmentWizardV2 = ({
   // ('loading'/'error' — блок instructions не показываем, нет ложной
   // конфиг-ошибки при сбое загрузки).
   const [doctorsRequestStatus, setDoctorsRequestStatus] = useState<DoctorsRequestStatus>('idle');
-  const [filteredServices, setFilteredServices] = useState<ServiceData[]>([]);
   const [showAllServices, setShowAllServices] = useState(false);
   const initialContentRef = useRef<string>('');
   const { formattedBirthDate, setFormattedBirthDate, birthDateEditedRef, handleBirthDateChange: updateBirthDate } =
@@ -818,23 +819,30 @@ const AppointmentWizardV2 = ({
   // Владелец очереди услуги (doctor_selection_required /
   // doctor_booking_available) вычисляется backend'ом date-aware: в edit-
   // режиме это день редактируемой записи (resolveEditRecordDate — тот же
-  // SSOT, что edit-квота/сабмит), в новой записи — сегодняшний локальный
-  // день, которым addToCart штампует visit_date. Без target_date каталог
+  // SSOT, что edit-квота/сабмит), в новой записи — день клиники,
+  // которым addToCart заполняет visit_date. Без target_date каталог
   // отвечал бы для серверного «сегодня» независимо от даты записи —
   // read/write drift: каталог обещает resource-owned без врача, а
   // save-гейт на другой день требует врача → 400 на сохранении.
   const catalogTargetDate = useMemo(
-    () => (editMode ? resolveEditRecordDate(initialData) : null) ?? getLocalDateString(),
-    [editMode, initialData]
+    () => (editMode ? resolveEditRecordDate(initialData) : null) ?? clinicDay,
+    [editMode, initialData, clinicDay]
   );
 
   const loadServices = useCallback(async (): Promise<boolean> => {
+    const requestId = ++servicesRequestId.current;
+    if (!catalogTargetDate) {
+      setServicesStatus('error');
+      return false;
+    }
+    setServicesStatus('loading');
     try {
       // Codex P2 PR 3309 / RQ-05.b: каталог идёт через типизированный
       // wrapper — RegistrarCatalogService доезжает до потребителя, и
       // переименование/удаление doctor_selection_required в DTO ломает
       // компиляцию, а не молча пропускает шаг 2 без врача.
       const data = await fetchRegistrarServices(catalogTargetDate);
+      if (requestId !== servicesRequestId.current) return false;
 
         // Извлекаем все услуги из групп — конверсия из типизированного DTO
         // через SSOT-адаптер wizardServiceFromCatalogEntry (codex P2 PR 3309).
@@ -850,9 +858,11 @@ const AppointmentWizardV2 = ({
         // Каталог мастера охватывает все отделения: вкладка очереди снаружи
         // не должна скрывать других врачей и их услуги на шаге выбора.
         setServicesData(allServices);
-        setFilteredServices(allServices);
+        setServicesStatus('loaded');
         return true;
     } catch (error: unknown) {
+      if (requestId !== servicesRequestId.current) return false;
+      setServicesStatus('error');
       logger.error('Ошибка загрузки услуг:', error);
       return false; // REG-FE-070: провал загрузки — НЕ успех
     }
@@ -966,6 +976,7 @@ const AppointmentWizardV2 = ({
       loadServices();
       loadDoctors();
     }
+    return () => { servicesRequestId.current += 1; };
   }, [isOpen, loadServices, loadDoctors]); // ✅ Обновляем услуги при смене вкладки
 
   const getServiceById = useCallback((serviceId: string | number) => {
@@ -984,20 +995,13 @@ const AppointmentWizardV2 = ({
       return;
     }
 
-    if (!consultationCartItems.length) {
+    if (!consultationCartItems.length || !catalogTargetDate) {
       setRepeatEligibilityByItemId({});
       setIsRepeatEligibilityLoading(false);
       return;
     }
 
     const patientId = wizardData.patient.id;
-    const todayLocal = (() => {
-      const now = new Date();
-      const year = now.getFullYear();
-      const month = String(now.getMonth() + 1).padStart(2, '0');
-      const day = String(now.getDate()).padStart(2, '0');
-      return `${year}-${month}-${day}`;
-    })();
 
     const initialMap: Record<string, { eligible: boolean; reason?: string; repeat_discount_percent?: number; [k: string]: unknown }> = {};
     const previewCandidates: RepeatCandidate[] = [];
@@ -1028,7 +1032,7 @@ const AppointmentWizardV2 = ({
         candidate_key: String(item.id),
         doctor_id: (item as { doctor_id?: string | number }).doctor_id,
         service_id: (item as { service_id?: string | number }).service_id,
-        visit_date: item.visit_date || todayLocal
+        visit_date: item.visit_date || catalogTargetDate
       });
     });
 
@@ -1099,21 +1103,13 @@ const AppointmentWizardV2 = ({
     return () => {
       isCancelled = true;
     };
-  }, [isOpen, wizardData.patient.id, consultationCartItems]);
+  }, [isOpen, wizardData.patient.id, consultationCartItems, catalogTargetDate]);
 
   // Fix D (Codex R1 PR 3095): исходные услуги edit-записи — единый источник
   // для сабмита и edit-квоты (см. buildEditOriginalServiceIdentity).
   const editOriginalServiceIdentity = useMemo(
     () => buildEditOriginalServiceIdentity(Boolean(editMode), initialData, servicesData),
     [editMode, initialData, servicesData]
-  );
-
-  // W2-PR2: день редактируемой записи — edit-квота и edit-сабмит целились в
-  // НЕГО, а не в «сегодня» (getLocalISODate терял будущую дату записи).
-  // Backend дополнительно канонизирует день по preferred-записям.
-  const editRecordDate = useMemo(
-    () => (editMode ? resolveEditRecordDate(initialData) : null),
-    [editMode, initialData]
   );
 
   // Codex R2 PR 3095 (P1): маршрут команды edit-записи. QR-записи
@@ -1146,6 +1142,12 @@ const AppointmentWizardV2 = ({
   // (cartQuoteRequestIdRef) — устаревший ответ не затирает новый.
   useEffect(() => {
     if (!isOpen) {
+      return;
+    }
+    if (!catalogTargetDate) {
+      cartQuoteRequestIdRef.current += 1;
+      setCartQuote(null);
+      setCartQuoteStatus('idle');
       return;
     }
 
@@ -1198,7 +1200,7 @@ const AppointmentWizardV2 = ({
       ...(quotePricingMode === 'edit_delta'
         ? {
             patientId: wizardData.patient?.id ?? null,
-            targetDate: editRecordDate ?? getLocalDateString(),
+            targetDate: catalogTargetDate,
             preferredEntryIds: Array.from(editOriginalServiceIdentity.queueIds),
           }
         : {}),
@@ -1249,7 +1251,7 @@ const AppointmentWizardV2 = ({
     }, 250);
 
     return () => clearTimeout(timeout);
-  }, [isOpen, editMode, wizardData.cart, servicesData, editOriginalServiceIdentity, editRecordDate, fullUpdateQuoteRoute, quoteRefreshNonce, wizardData.patient?.id]);
+  }, [isOpen, editMode, wizardData.cart, servicesData, editOriginalServiceIdentity, catalogTargetDate, fullUpdateQuoteRoute, quoteRefreshNonce, wizardData.patient?.id]);
 
   const repeatSuggestionSummary = useMemo(() => {
     if (!consultationCartItems.length) {
@@ -1327,25 +1329,11 @@ const AppointmentWizardV2 = ({
     toast.warning(MIXED_REPEAT_WARNING);
   }, [repeatSuggestionSummary, isRepeatEligibilityLoading, t]);
 
-  // 🔧 УПРОЩЕННАЯ ФИЛЬТРАЦИЯ: Показываем все услуги без привязки к врачам
-  const filterServices = (allServices: ServiceData[]) => {
-
-    // Если нет услуг, показываем пустой массив
-    if (!Array.isArray(allServices) || allServices.length === 0) {
-      setFilteredServices([]);
-      return;
-    }
-
-    // 🎯 НОВАЯ ЛОГИКА: Всегда показываем ВСЕ услуги
-    // Пользователь может выбирать любые услуги независимо от врачей
-    setFilteredServices(allServices);
-  };
-
   // ===================== КОРЗИНА =====================
 
   const addToCart = (service: CartService, doctor: DoctorData | null = null) => {
     // ✅ SSOT: Всегда используем данные из servicesData
-    if (service.id == null) return;
+    if (service.id == null || !catalogTargetDate) return;
     const serviceFromData = servicesData.find((s) => String(s.id) === String(service.id));
     if (!serviceFromData) return;
     if (qrLockedDoctorId !== undefined && doctor &&
@@ -1360,13 +1348,10 @@ const AppointmentWizardV2 = ({
           serviceFromData,
           doctor,
           createIdempotencyKey(),
-          addServiceToday ? catalogTargetDate : getLocalDateString(),
+          catalogTargetDate,
         )
       }
     }));
-
-    // Обновляем фильтрацию
-    filterServices(servicesData);
   };
 
   const removeFromCart = (itemId: string | number | undefined) => {
@@ -1378,8 +1363,6 @@ const AppointmentWizardV2 = ({
         items: newItems
       }
     }));
-
-    filterServices(servicesData);
   };
 
   const updateCartItem = (itemId: string | number | undefined, field: string, value: unknown) => {
@@ -1631,11 +1614,20 @@ const AppointmentWizardV2 = ({
 
   // ===================== ЗАВЕРШЕНИЕ =====================
 
+  const announceCompletion = (message: string) => {
+    if (completionNoticeOwner === 'wizard') toast.success(message);
+  };
+
+  // A cart may stay open through midnight. Never silently move an already
+  // selected service into another day's queue.
+  const staleDay = !editMode && !!catalogTargetDate && wizardData.cart.items.some(item =>
+    item._new_for_wizard && item.visit_date && item.visit_date !== catalogTargetDate);
+  const quoteReady = !!catalogTargetDate && !staleDay && cartQuoteStatus === 'ready' && cartQuote != null;
   const selectedPatientId = Number(wizardData.patient.id);
   const canStartBenefitReview = hasRole(['Admin']) && !editMode && currentStep === totalSteps &&
     Number.isInteger(selectedPatientId) && selectedPatientId > 0 &&
     wizardData.cart.discount_mode === 'none' && !wizardData.cart.all_free &&
-    cartQuoteStatus === 'ready' && Number(cartQuote?.total_amount) > 0;
+    quoteReady && Number(cartQuote?.total_amount) > 0;
 
   const finishBenefitReview = useCallback((verifiedTotal: string | null) => {
     const saved = pendingBenefitReviewRef.current;
@@ -1663,6 +1655,7 @@ const AppointmentWizardV2 = ({
     }
   };
   const runHandleComplete = async (reviewBenefit: boolean) => {
+    if (!catalogTargetDate || staleDay) return;
     if (addServiceToday && (addServicePatientId === null || wizardData.patient.id !== addServicePatientId)) {
       toast.error(t('misc.aw_patient_not_determined'));
       return;
@@ -1727,12 +1720,10 @@ const AppointmentWizardV2 = ({
     // расчёт (квота). Раньше сумма считалась из item.price (несуществующее
     // поле) и показывала 0 для платных услуг. Если квота не готова —
     // завершение блокируется: недостоверную сумму показывать нельзя.
-    if (cartQuoteStatus !== 'ready' || !cartQuote) {
-      const quoteError =
-        cartQuoteStatus === 'loading'
-          ? t('misc.aw_quote_calculating')
-          : t('misc.aw_quote_error');
-      setErrors((prev) => ({ ...prev, quote: quoteError }));
+    if (!quoteReady || !cartQuote) {
+      // Keyboard shortcuts must respect the same guard as the Finish button.
+      // CartStep displays pending and failed quotes from the live request.
+      // Copying a loading message into errors leaves it there after success.
       setCurrentStep(STEP_CART);
       return;
     }
@@ -1749,13 +1740,13 @@ const AppointmentWizardV2 = ({
     // Codex R8 PR 3115 (P2): отрицательные значения снижения показываются СО
     // ЗНАКОМ — «бесплатно» только для ровно нуля; otherwise the confirmation
     // hid the invoice reduction and mispresented an adjustment as a freebie.
-    const formatQuoteAmount = (value: number) =>
-      `${new Intl.NumberFormat('ru-RU').format(value)} ${t('misc.aw_currency_sum')}`;
+    // The localized total already includes its currency. Item rows do not.
+    const formatQuoteAmount = new Intl.NumberFormat('ru-RU').format;
     const itemizedLines = cartQuote.items.map((item) => {
       const qty = Number(item.quantity ?? 1);
       const finalPrice = Number(item.final_price) || 0;
       const discountSuffix = item.discount_percent > 0 ? ` (−${item.discount_percent}%)` : '';
-      const priceStr = finalPrice !== 0 ? formatQuoteAmount(finalPrice) : t('misc.aw_free');
+      const priceStr = finalPrice !== 0 ? `${formatQuoteAmount(finalPrice)} ${t('misc.aw_currency_sum')}` : t('misc.aw_free');
       return `• ${item.service_name}${qty > 1 ? ` ×${qty}` : ''}${discountSuffix} — ${priceStr}`;
     });
 
@@ -2228,7 +2219,7 @@ const AppointmentWizardV2 = ({
             });
 
             logger.log('✅ QR-запись успешно обновлена:', updateResult);
-            toast.success(t('misc.aw_record_updated_success'));
+            announceCompletion(t('misc.aw_record_updated_success'));
 
             // Завершаем без создания новых записей
             // (QW-08: removed dead if(!editMode){localStorage.removeItem(...)} block)
@@ -2380,7 +2371,7 @@ const AppointmentWizardV2 = ({
               // W2-PR2: день редактируемой записи (зеркало edit-квоты и
               // backend-канонизации по preferred-записям) — правка будущей
               // записи больше не переносится в «сегодня».
-              targetDate: editRecordDate ?? getLocalDateString(),
+              targetDate: catalogTargetDate,
               patientData: patientDataForEditDelta,
               paymentMethod: wizardData.payment.method,
               discountMode: wizardData.cart.discount_mode,
@@ -2411,7 +2402,7 @@ const AppointmentWizardV2 = ({
               toast.error(getErrorMessage(cancelError) || t('misc.aw_record_update_failed'));
               return;
             }
-            toast.success(t('misc.aw_record_updated_short'));
+            announceCompletion(t('misc.aw_record_updated_short'));
             onComplete?.(editDeltaResult);
             onClose?.();
             return;
@@ -2458,7 +2449,7 @@ const AppointmentWizardV2 = ({
               });
 
               logger.log('✅ Batch endpoint успешно создал записи:', batchResult);
-              toast.success(t('misc.aw_added_new_services_to_queue', { count: servicesWithSpecialist.length }));
+              announceCompletion(t('misc.aw_added_new_services_to_queue', { count: servicesWithSpecialist.length }));
 
               // Если есть услуги без специалиста, обрабатываем их через обычный cart endpoint
               if (newServicesWithoutDoctor.length > 0) {
@@ -2544,7 +2535,7 @@ const AppointmentWizardV2 = ({
               // ✅ ИСПРАВЛЕНО: Сохраняем существующие визиты и добавляем только новые
               // По сценарию 5: новые услуги создают новые визиты, существующие не изменяются
               // Но для cart endpoint нужно отправить только новые визиты (существующие уже в БД)
-              const visitDate = getLocalDateString();
+              const visitDate = catalogTargetDate;
               const newVisitsOnly = groupCartItemsByVisit(
                 newServicesWithoutDoctor.map((item) => ({
                   ...item,
@@ -2612,7 +2603,7 @@ const AppointmentWizardV2 = ({
             await cancelRemovedQueueEntries(Array.from(originalQueueIds), wizardData.cart.items, 'patient-update');
           }
 
-          toast.success(t('misc.aw_patient_data_updated'));
+          announceCompletion(t('misc.aw_patient_data_updated'));
           onComplete?.({ success: true, message: t('misc.aw_patient_data_updated') });
           onClose?.();
           return;
@@ -2790,7 +2781,7 @@ const AppointmentWizardV2 = ({
         return;
       }
 
-      toast.success(editMode ? t('misc.aw_record_updated_bang') : t('misc.aw_record_created_success'));
+      announceCompletion(editMode ? t('misc.aw_record_updated_bang') : t('misc.aw_record_created_success'));
 
       onComplete?.(result);
       onClose?.();
@@ -2853,7 +2844,7 @@ const AppointmentWizardV2 = ({
     onClick: currentStep === totalSteps ? () => { void handleComplete(); } : nextStep,
     variant: 'primary',
     icon: currentStep === totalSteps ? <Check size={16} /> : <ArrowRight size={16} />,
-    disabled: isProcessing,
+    disabled: isProcessing || (currentStep === totalSteps && !quoteReady),
     loading: isProcessing
   }] as Array<WizardAction | null>).
   filter((a): a is WizardAction => Boolean(a));
@@ -2862,6 +2853,10 @@ const AppointmentWizardV2 = ({
 
   // Обработчик обновления услуг (для хедера). REG-FE-070: успех = результат загрузки.
   const handleReloadServices = async () => {
+    if (!catalogTargetDate && retryClinicDay) {
+      retryClinicDay();
+      return;
+    }
     setIsReloadingServices(true);
     try {
       const ok = await loadServices();
@@ -3004,7 +2999,7 @@ const AppointmentWizardV2 = ({
 
       {/* 2. Категории (Центр) */}
       <div className="wizard-service-categories">
-        {categories.map((cat) =>
+        {bookingCategories(servicesData, activeServiceCategory).map((cat) =>
       <button
         key={cat.id}
         type="button"
@@ -3050,7 +3045,7 @@ const AppointmentWizardV2 = ({
         <button
         type="button"
         onClick={handleReloadServices}
-        disabled={isReloadingServices}
+        disabled={isReloadingServices || servicesStatus === 'loading'}
         title={t('misc.aw_refresh_services_title')}
         aria-label={t('misc.aw_refresh_services_title')}
         style={{
@@ -3211,6 +3206,7 @@ const AppointmentWizardV2 = ({
 
           {/* Контент шагов */}
           <div className="wizard-content-v2">
+            {staleDay && <p role="alert">{t('registrarPanel.today')} · {catalogTargetDate}. {t('misc.aw_services_unprocessable_readd')}</p>}
             {addServiceToday && <TodayPatientIdentity name={wizardData.patient.fio} patientId={addServicePatientId} />}
             {!editMode && !addServiceToday && currentStep === STEP_CART && wizardData.patient.id != null && (
               <div
@@ -3280,7 +3276,7 @@ const AppointmentWizardV2 = ({
             {currentStep === STEP_CART &&
             <CartStepV2
               cart={wizardData.cart}
-              services={filteredServices}
+              services={servicesData}
               doctorsData={doctorsData}
               doctorsRequestStatus={doctorsRequestStatus}
               showAllServices={showAllServices}
@@ -3297,7 +3293,15 @@ const AppointmentWizardV2 = ({
               calculateTotal={calculateTotal}
               servicesData={servicesData}
               errors={errors}
-              onReloadServices={loadServices}
+              plannedVisitCount={wizardData.cart.items.length > 0 && servicesStatus === 'loaded'
+                ? groupCartItemsByVisit(
+                    wizardData.cart.items as Parameters<typeof groupCartItemsByVisit>[0],
+                    getDepartmentByService,
+                    getResourceQueueTagByService,
+                  ).length
+                : 0}
+              servicesStatus={servicesStatus}
+              onReloadServices={handleReloadServices}
               getServiceName={getServiceName} // ✅ SSOT: Передаем функцию для получения названий услуг
               editMode={editMode}
               lockedDoctorId={qrLockedDoctorId}

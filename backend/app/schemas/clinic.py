@@ -229,6 +229,22 @@ class WeeklyScheduleUpdate(BaseModel):
     """Обновление расписания на всю неделю"""
 
     schedules: list[ScheduleBase] = Field(..., max_length=7)
+    only_if_empty: bool = False
+
+    @model_validator(mode="after")
+    def validate_first_schedule(self):
+        if self.only_if_empty:
+            days = {s.weekday for s in self.schedules}
+            if not days or len(days) != len(self.schedules):
+                raise ValueError("Select distinct weekdays for the first schedule")
+            for shift in self.schedules:
+                if (
+                    not shift.active or not shift.start_time or not shift.end_time
+                    or shift.start_time.tzinfo or shift.end_time.tzinfo
+                    or shift.start_time >= shift.end_time
+                ):
+                    raise ValueError("Select a valid local start and end for each shift")
+        return self
 
 
 # ===================== КАТЕГОРИИ УСЛУГ =====================

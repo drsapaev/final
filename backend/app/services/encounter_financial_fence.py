@@ -16,12 +16,12 @@ from dataclasses import dataclass
 from decimal import Decimal
 from types import MappingProxyType
 
-from sqlalchemy import or_, text
+from sqlalchemy import or_, select, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Query, Session, selectinload
 
 from app.core.config import settings
-from app.db.financial_capability_contract import financial_contract_is_valid
+from app.db.financial_capability_contract import financial_runtime_contract_is_valid
 from app.models.all_free_request import AllFreeRequest, AllFreeRequestLine
 from app.models.billing import Invoice
 from app.models.encounter import Encounter
@@ -147,85 +147,18 @@ def _financial_schema(db: Session) -> str:
     private = _financial_private_schema(db)
     from app.db.capability_namespace import capability_schema_name
 
-    safe = db.execute(
-        text(
-            """
-      SELECT NOT pg_catalog.has_schema_privilege(CURRENT_USER,n.oid,'CREATE')
-        AND NOT EXISTS (SELECT 1 FROM pg_catalog.aclexplode(COALESCE(n.nspacl,pg_catalog.acldefault('n',n.nspowner))) a
-          WHERE a.privilege_type='CREATE' AND a.grantee<>n.nspowner)
-        AND NOT a.rolsuper AND NOT a.rolbypassrls AND a.rolcanlogin AND CURRENT_USER=SESSION_USER
-        AND NOT a.rolcreaterole AND NOT a.rolcreatedb AND NOT a.rolreplication
-        AND (schema_owner.rolsuper OR NOT schema_owner.rolcanlogin)
-        AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles member WHERE NOT member.rolsuper
-          AND member.oid<>schema_owner.oid AND pg_catalog.pg_has_role(member.oid,schema_owner.oid,'MEMBER'))
-        AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles member WHERE NOT member.rolsuper
-          AND member.oid<>a.oid AND pg_catalog.pg_has_role(member.oid,a.oid,'MEMBER'))
-        AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles inherited
-          WHERE inherited.oid<>a.oid AND pg_catalog.pg_has_role(a.oid,inherited.oid,'MEMBER'))
-        AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles elevated
-          WHERE (elevated.rolsuper OR elevated.rolbypassrls OR elevated.rolcreaterole OR elevated.rolcreatedb OR elevated.rolreplication)
-            AND pg_catalog.pg_has_role(a.oid,elevated.oid,'MEMBER'))
-        AND pg_catalog.lower(a.rolname) NOT IN ('anon','authenticated','public')
-        AND private_ns.nspowner=n.nspowner
-        AND pg_catalog.has_schema_privilege(CURRENT_USER,private_ns.oid,'USAGE')
-        AND NOT pg_catalog.has_schema_privilege(CURRENT_USER,private_ns.oid,'CREATE')
-        AND NOT EXISTS (SELECT 1 FROM pg_catalog.aclexplode(COALESCE(private_ns.nspacl,pg_catalog.acldefault('n',private_ns.nspowner))) x
-          WHERE (x.privilege_type='CREATE' AND x.grantee<>private_ns.nspowner) OR x.grantee=0)
-      FROM pg_catalog.pg_namespace n JOIN pg_catalog.pg_roles a ON a.rolname=CURRENT_USER
-        JOIN pg_catalog.pg_roles schema_owner ON schema_owner.oid=n.nspowner
-        JOIN pg_catalog.pg_namespace private_ns ON private_ns.nspname=:private
-      WHERE n.nspname=:schema AND schema_owner.rolname=:expected_owner AND a.rolname=:expected_runtime
-    """
-        ),
-        {
-            "schema": schema,
-            "private": capability_schema_name(schema),
-            "expected_owner": owner,
-            "expected_runtime": runtime,
-        },
-    ).scalar_one_or_none()
-    if safe is not True:
-        raise FinancialFenceError("Финансовая проверка недоступна")
-    names = (
-        f"{private}.financial_lock_rows(text,integer[])",
-        f"{private}.financial_probe_group(integer)",
-    )
-    integrity = db.execute(
-        text(
-            """
-      SELECT count(*)=2 AND count(DISTINCT p.proowner)=1 AND COALESCE(bool_and(p.prosecdef AND p.prokind='f'
-        AND p.proowner=owner.oid AND NOT owner.rolcanlogin AND NOT owner.rolsuper
-        AND NOT owner.rolbypassrls AND NOT owner.rolcreaterole AND NOT owner.rolcreatedb
-        AND NOT owner.rolreplication AND p.provolatile='v'
-        AND pg_catalog.cardinality(p.proconfig)=2
-        AND 'search_path=pg_catalog'=ANY(p.proconfig) AND 'row_security=on'=ANY(p.proconfig)
-        AND pg_catalog.has_function_privilege(CURRENT_USER,p.oid,'EXECUTE')
-        AND NOT EXISTS (SELECT 1 FROM pg_catalog.aclexplode(COALESCE(p.proacl,pg_catalog.acldefault('f',p.proowner))) a
-          WHERE a.grantee NOT IN (p.proowner,(SELECT oid FROM pg_catalog.pg_roles WHERE rolname=CURRENT_USER))
-             OR (a.grantee<>p.proowner AND (a.privilege_type<>'EXECUTE' OR a.is_grantable)))
-        AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles candidate WHERE NOT candidate.rolsuper
-          AND candidate.oid<>owner.oid AND pg_catalog.pg_has_role(candidate.oid,owner.oid,'MEMBER'))
-        AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles inherited WHERE inherited.oid<>owner.oid
-          AND pg_catalog.pg_has_role(owner.oid,inherited.oid,'MEMBER'))
-        AND NOT pg_catalog.pg_has_role(CURRENT_USER,owner.oid,'MEMBER')),false)
-      FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_roles owner ON owner.oid=p.proowner
-      WHERE p.oid IN (pg_catalog.to_regprocedure(:lock_function),pg_catalog.to_regprocedure(:probe_function))
-    """
-        ),
-        {"lock_function": names[0], "probe_function": names[1]},
-    ).scalar_one()
-    if integrity is not True:
-        raise FinancialFenceError("Финансовая проверка недоступна")
+    # Keep the search-path check first. Inspect the runtime role and its
+    # two definer functions together in a fresh catalog snapshot on every call.
     try:
-        backend_oid = db.execute(
-            text("SELECT oid FROM pg_catalog.pg_roles WHERE rolname=CURRENT_USER")
-        ).scalar_one()
-        if not financial_contract_is_valid(
+        if not financial_runtime_contract_is_valid(
             db,
             schema=schema,
             private=capability_schema_name(schema),
             quoted_schema=qualified,
-            backend_oid=backend_oid,
+            expected_owner=owner,
+            expected_runtime=runtime,
+            lock_function=f"{private}.financial_lock_rows(text,integer[])",
+            probe_function=f"{private}.financial_probe_group(integer)",
         ):
             raise FinancialFenceError("Финансовая проверка недоступна")
     except SQLAlchemyError:
@@ -267,19 +200,18 @@ def _verify_complete_backend_reads(db: Session, schema: str) -> None:
         "payment_visits",
         "provider_active_visit_reservations",
     )
+    # Acquire ACCESS SHARE on all eight relations before the separate
+    # policy snapshot. Refer only to granted columns on restricted tables.
+    # The catalog query still requires table SELECT on the first five.
     db.execute(
         text(
-            "LOCK TABLE "
-            + ", ".join(f"{schema}.{name}" for name in full_tables)
-            + " IN ACCESS SHARE MODE"
-        )
-    )
-    # The column-only reads also hold table locks while RLS policies are checked.
-    db.execute(text(f"SELECT id FROM {schema}.payments WHERE false"))
-    db.execute(text(f"SELECT id FROM {schema}.payment_visits WHERE false"))
-    db.execute(
-        text(
-            f"SELECT visit_id FROM {schema}.provider_active_visit_reservations WHERE false"
+            "SELECT v.id, e.id, vs.id, i.id, iv.id, p.id, pv.id, r.visit_id "
+            f"FROM {schema}.visits v CROSS JOIN {schema}.encounters e "
+            f"CROSS JOIN {schema}.visit_services vs "
+            f"CROSS JOIN {schema}.payment_invoices i "
+            f"CROSS JOIN {schema}.payment_invoice_visits iv "
+            f"CROSS JOIN {schema}.payments p CROSS JOIN {schema}.payment_visits pv "
+            f"CROSS JOIN {schema}.provider_active_visit_reservations r WHERE false"
         )
     )
     checked = db.execute(
@@ -385,10 +317,59 @@ def _pending_reconciliation(db: Session, schema: str | None) -> None:
         raise FinancialFenceError("Платежи требуют операторской сверки")
 
 
+def _closed_payment_membership(
+    db: Session, requested: set[int]
+) -> tuple[list[int], list[int], list[int], list[tuple[int, int, int]]] | None:
+    """Read an already closed set of encounters and invoices in one snapshot.
+
+    Include siblings even when they have no invoice. Conversely a zero-value
+    invoice link can point outside these encounters. Keep such links visible
+    with a full join and defer to the bounded traversal if we see one.
+    """
+    seeds = select(Visit.id, Visit.encounter_id).where(Visit.id.in_(requested)).cte()
+    members = select(seeds).union(
+        select(Visit.id, Visit.encounter_id).where(
+            Visit.encounter_id.in_(select(seeds.c.encounter_id))
+        )
+    ).cte()
+    link = PaymentInvoiceVisit
+    touched = select(link.invoice_id).where(link.visit_id.in_(select(members.c.id)))
+    links = select(link.id, link.invoice_id, link.visit_id).where(
+        link.invoice_id.in_(touched)
+    ).subquery()
+    rows = db.execute(
+        select(members, links).select_from(
+            members.join(links, members.c.id == links.c.visit_id, full=True)
+        )
+    )
+    visits: set[int] = set()
+    encounters: set[int] = set()
+    invoices: set[int] = set()
+    edges: list[tuple[int, int, int]] = []
+    for member, encounter, link_id, invoice, visit in rows:
+        if member is None:
+            return None
+        visits.add(member)
+        if encounter is not None:
+            encounters.add(encounter)
+        if link_id is not None:
+            invoices.add(invoice)
+            edges.append((link_id, invoice, visit))
+    if not requested.issubset(visits):
+        raise FinancialFenceError("Состав обращения изменился")
+    if max(len(visits), len(encounters), len(invoices)) > 1000:
+        raise FinancialFenceError("Обращение слишком велико для безопасной оплаты")
+    return sorted(visits), sorted(encounters), sorted(invoices), sorted(edges)
+
+
 def _discover_payment_closure(
     db: Session, requested: set[int]
 ) -> tuple[list[int], list[int], list[int], list[tuple[int, int, int]]]:
     """Bounded transitive closure over encounter membership and invoice links."""
+    if db.get_bind().dialect.name == "postgresql":
+        closed = _closed_payment_membership(db, requested)
+        if closed is not None:
+            return closed
     visits = set(requested)
     encounters: set[int] = set()
     invoices: set[int] = set()
@@ -519,6 +500,11 @@ def _preflight_recheck(
     if not _same_lock_scope(db, marker):
         raise FinancialFenceError("Транзакция проверки завершилась")
     _require_clean_context(db)
+    # Discovery already locked the complete closure. A change must affect a
+    # locked visit, membership in a locked encounter, or a link touching a
+    # locked visit or invoice. Read both ends, including zero-value links,
+    # and reject the first difference instead of expanding a new closure.
+    encounter_ids = [group[0] for group in marker.groups]
     rows = (
         db.query(
             Visit.id,
@@ -526,8 +512,11 @@ def _preflight_recheck(
             Visit.encounter_id,
             Visit.confirmation_context_epoch,
         )
-        .filter(Visit.id.in_(marker.visit_ids))
+        .filter(
+            or_(Visit.id.in_(marker.visit_ids), Visit.encounter_id.in_(encounter_ids))
+        )
         .order_by(Visit.id)
+        .limit(len(marker.visit_ids) + 1)
         .all()
     )
     if tuple(
@@ -536,38 +525,51 @@ def _preflight_recheck(
         r.encounter_id is not None for r in rows if r.id in marker.ungrouped
     ):
         raise FinancialFenceError("Контекст обращения изменился")
-    visits, groups, invoices, links = _discover_payment_closure(
-        db, set(marker.visit_ids)
+    links = (
+        db.query(
+            PaymentInvoiceVisit.id,
+            PaymentInvoiceVisit.invoice_id,
+            PaymentInvoiceVisit.visit_id,
+        )
+        .filter(
+            or_(
+                PaymentInvoiceVisit.visit_id.in_(marker.visit_ids),
+                PaymentInvoiceVisit.invoice_id.in_(marker.invoice_ids),
+            )
+        )
+        .order_by(PaymentInvoiceVisit.id)
+        .limit(len(marker.invoice_links) + 1)
+        .all()
     )
-    if (
-        visits != list(marker.visit_ids)
-        or groups != [group[0] for group in marker.groups]
-        or invoices != list(marker.invoice_ids)
-        or links != list(marker.invoice_links)
-    ):
+    if tuple(links) != marker.invoice_links:
         raise FinancialFenceError("Состав счётов изменился")
     # Mutex is acquired only after every Visit, Encounter and Invoice lock.
     _pending_reconciliation(db, schema)
-    for encounter_id, generation, members in marker.groups:
-        current = (
-            db.query(Encounter.generation).filter(Encounter.id == encounter_id).scalar()
-        )
-        ids = tuple(
-            row[0]
-            for row in db.query(Visit.id)
-            .filter(Visit.encounter_id == encounter_id)
-            .order_by(Visit.id)
-            .all()
-        )
-        if current != generation or ids != members:
+    if schema and encounter_ids:
+        # Re-read the caller-visible state and the independent definer probe
+        # together, after the mutex. Never reuse results across rechecks.
+        private = _financial_private_schema(db)
+        groups = db.execute(
+            text(
+                f"""
+                SELECT e.id, e.generation,
+                       ARRAY(SELECT v.id FROM {schema}.visits v
+                             WHERE v.encounter_id = e.id ORDER BY v.id),
+                       {private}.financial_probe_group(e.id)
+                FROM {schema}.encounters e
+                WHERE e.id = ANY(:ids)
+                ORDER BY e.id
+                """
+            ),
+            {"ids": encounter_ids},
+        ).all()
+        if len(groups) != len(marker.groups):
             raise FinancialFenceError("Состав обращения изменился")
-        if schema:
-            probe = db.execute(
-                text(
-                    f"SELECT {_financial_private_schema(db)}.financial_probe_group(:encounter)"
-                ),
-                {"encounter": encounter_id},
-            ).scalar_one()
+        for row, expected in zip(groups, marker.groups, strict=True):
+            encounter_id, generation, ids, probe = row
+            members = tuple(ids)
+            if (encounter_id, generation, members) != expected:
+                raise FinancialFenceError("Состав обращения изменился")
             if (
                 not isinstance(probe, dict)
                 or probe.get("members") != list(members)
@@ -576,24 +578,41 @@ def _preflight_recheck(
                 raise FinancialFenceError("Финансовая проверка недоступна")
             if probe["pending"]:
                 raise FinancialFenceError("Есть заявка на бесплатные услуги")
-        elif (
-            db.query(AllFreeRequest.id)
-            .filter(
-                AllFreeRequest.visit_id.in_(members), AllFreeRequest.status == "pending"
+    elif not schema:
+        for encounter_id, generation, members in marker.groups:
+            current = db.query(Encounter.generation).filter(
+                Encounter.id == encounter_id
+            ).scalar()
+            ids = tuple(
+                row[0]
+                for row in db.query(Visit.id)
+                .filter(Visit.encounter_id == encounter_id)
+                .order_by(Visit.id)
+                .all()
             )
-            .first()
-        ):
-            raise FinancialFenceError("Есть заявка на бесплатные услуги")
+            if current != generation or ids != members:
+                raise FinancialFenceError("Состав обращения изменился")
+            if (
+                db.query(AllFreeRequest.id)
+                .filter(
+                    AllFreeRequest.visit_id.in_(members),
+                    AllFreeRequest.status == "pending",
+                )
+                .first()
+            ):
+                raise FinancialFenceError("Есть заявка на бесплатные услуги")
     for visit_id in marker.ungrouped:
         lock_visit_without_pending(db, visit_id)
 
 
-def preflight_payment_groups(db: Session, visit_ids: list[int]) -> None:
+def preflight_payment_groups(db: Session, visit_ids: list[int]) -> tuple[int, ...]:
     """Lock the union of groups before any payment mutation in this tx.
 
     This is a private application protocol, not a request flag. A marker is
     tied to this exact root transaction and cannot be extended after locks
     were acquired; callers must supply their complete batch up front.
+    Return the complete visit set for immediate evidence reads in this call.
+    A later collection must preflight again, even in the same transaction.
     """
     if (
         not isinstance(visit_ids, list)
@@ -606,11 +625,13 @@ def preflight_payment_groups(db: Session, visit_ids: list[int]) -> None:
         dialect = db.get_bind().dialect.name
         schema = None
         if dialect == "postgresql":
-            db.execute(text("SET LOCAL lock_timeout='2s'"))
-            if (
-                db.execute(text("SHOW transaction_isolation")).scalar_one()
-                != "read committed"
-            ):
+            _, isolation = db.execute(
+                text(
+                    "SELECT pg_catalog.set_config('lock_timeout', '2s', true), "
+                    "pg_catalog.current_setting('transaction_isolation')"
+                )
+            ).one()
+            if isolation != "read committed":
                 raise FinancialFenceError("Проверка доступна только в READ COMMITTED")
             schema = _financial_schema(db)
             _verify_complete_backend_reads(db, schema)
@@ -627,7 +648,7 @@ def preflight_payment_groups(db: Session, visit_ids: list[int]) -> None:
             if not requested.issubset(existing.visit_ids):
                 raise FinancialFenceError("Все визиты нужно проверить до начала оплаты")
             _preflight_recheck(db, existing, schema)
-            return
+            return existing.visit_ids
         all_ids, group_ids, invoice_ids, links = _lock_full_financial_closure(
             db, requested, schema
         )
@@ -711,6 +732,7 @@ def preflight_payment_groups(db: Session, visit_ids: list[int]) -> None:
         )
         _preflight_recheck(db, marker, schema)
         db.info[_PAYMENT_PREFLIGHT_KEY] = marker
+        return marker.visit_ids
 
 
 def ensure_payment_preflight(db: Session, visit_id: int) -> None:
@@ -787,11 +809,13 @@ def preflight_payment_record(db: Session, payment_id: int) -> LockedPaymentRecor
         _require_clean_context(db)
         schema = None
         if db.get_bind().dialect.name == "postgresql":
-            db.execute(text("SET LOCAL lock_timeout='2s'"))
-            if (
-                db.execute(text("SHOW transaction_isolation")).scalar_one()
-                != "read committed"
-            ):
+            _, isolation = db.execute(
+                text(
+                    "SELECT pg_catalog.set_config('lock_timeout', '2s', true), "
+                    "pg_catalog.current_setting('transaction_isolation')"
+                )
+            ).one()
+            if isolation != "read committed":
                 raise FinancialFenceError("Проверка доступна только в READ COMMITTED")
             schema = _financial_schema(db)
             _verify_complete_backend_reads(db, schema)

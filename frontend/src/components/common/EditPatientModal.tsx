@@ -12,6 +12,9 @@
 // (used by RegistrarPanel), enforces RBAC via useRoleAccess, and emits
 // onComplete when the edit succeeds. We delegate to that path instead
 // of duplicating the form.
+import type { ComponentProps } from 'react';
+import { useClinicDay } from '../../hooks/useClinicDay';
+import { resolveEditRecordDate } from '../wizard/wizardUtils';
 import AppointmentWizardV2 from '../wizard/AppointmentWizardV2';
 import logger from '../../utils/logger';
 
@@ -23,6 +26,19 @@ interface EditPatientModalProps {
   loading?: boolean;
   theme?: unknown;
   specialtyFilter?: string;
+}
+
+// Only the open editor with an undated row needs its own clinic clock.
+// Keep the wizard props stable when the clock arrives so drafts survive.
+function WizardWithClinicClock(props: ComponentProps<typeof AppointmentWizardV2>) {
+  const clock = useClinicDay();
+  return (
+    <AppointmentWizardV2
+      {...props}
+      clinicDay={clock.ready ? clock.day : ''}
+      retryClinicDay={clock.retry}
+    />
+  );
 }
 
 const EditPatientModal = ({ isOpen, onClose, patient, onSave, loading = false, theme, specialtyFilter }: EditPatientModalProps = {}) => {
@@ -44,6 +60,7 @@ const EditPatientModal = ({ isOpen, onClose, patient, onSave, loading = false, t
   // authoritative sources, so this is additive for all callers.
   const initialData = patient
     ? {
+        record_date: resolveEditRecordDate(patient),
         id: patient?.id ?? patient?.appointment_id ?? patient?.queue_entry_id ?? null,
         queue_entry_id:
           patient?.queue_entry_id ?? patient?.queueEntryId ?? patient?.id ?? null,
@@ -83,8 +100,9 @@ const EditPatientModal = ({ isOpen, onClose, patient, onSave, loading = false, t
     }
   };
 
+  const Wizard = initialData?.record_date ? AppointmentWizardV2 : WizardWithClinicClock;
   return (
-    <AppointmentWizardV2
+    <Wizard
       isOpen={isOpen}
       editMode={true}
       // The wizard's `initialData` prop is inferred as `null | undefined` from

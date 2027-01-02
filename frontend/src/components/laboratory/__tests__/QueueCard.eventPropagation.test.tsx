@@ -42,6 +42,18 @@ function renderCard(onOpenAppointment: ReturnType<typeof vi.fn>) {
   );
 }
 
+it.each([false, true])('shows only an issued ticket number with a queue entry (worklist %s)', (worklist) => {
+  const row = { ...APPOINTMENT, ...(worklist ? { work_date: '2099-01-02', status: 'pending' } : {}) };
+  const card = (entry: number | null, number: number | null) =>
+    <QueueCard appointment={{ ...row, queue_entry_id: entry, queue_number: number }} onOpenAppointment={vi.fn()} />;
+  const { container, rerender } = render(card(42, 917));
+  expect(container).toHaveTextContent('917');
+  rerender(card(null, 917));
+  expect(container).not.toHaveTextContent('917');
+  rerender(card(917, null));
+  expect(container).not.toHaveTextContent('917');
+});
+
 describe('LABQ-FE-003 — patient-ID disclosure is a peer interactive region', () => {
   it('clicking the disclosure summary does NOT open the appointment (pre-fix: bubbled into the parent)', () => {
     const onOpenAppointment = vi.fn();
@@ -89,4 +101,19 @@ describe('LABQ-FE-003 — patient-ID disclosure is a peer interactive region', (
     fireEvent.keyDown(screen.getByRole('button'), { key: 'Enter' });
     expect(onOpenAppointment).toHaveBeenCalledTimes(1);
   });
+});
+
+it('distinguishes the initial order from a new visit for the same study and patient', () => {
+  const open = vi.fn();
+  const base = { ...APPOINTMENT, work_date: '2026-12-28', status: 'pending', service_codes: ['L01'] };
+  const initial = { ...base, order_id: 12, visit_id: 91 };
+  const repeat = { ...base, visit_id: 92 };
+  render(<>
+    <QueueCard appointment={initial} onOpenAppointment={open} />
+    <QueueCard appointment={repeat} onOpenAppointment={open} />
+  </>);
+  expect(screen.getByRole('button', { name: /SYNTHETIC PATIENT A.*#12.*L01/ })).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: /SYNTHETIC PATIENT A.*#92.*L01/ }));
+  expect(open).toHaveBeenCalledWith(repeat);
+  expect(open).toHaveBeenCalledTimes(1);
 });

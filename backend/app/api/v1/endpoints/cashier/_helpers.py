@@ -6,7 +6,7 @@ API endpoints для кассира
 import logging  # noqa: F401
 from datetime import UTC, date, datetime  # noqa: F401
 from decimal import Decimal  # noqa: F401
-from typing import Any, Generic, TypeVar  # noqa: F401
+from typing import Any, Generic, Literal, TypeVar  # noqa: F401
 from uuid import UUID  # noqa: F401
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status  # noqa: F401
@@ -168,11 +168,18 @@ class PendingPaymentItem(BaseModel):
 
 class PaymentHistoryItem(BaseModel):
     """Элемент истории платежей"""
+    refund_requires_selection: bool = False
     id: int
     patient_id: int
     patient_name: str
     visit_id: int | None = None
+    services_names: list[str] = Field(
+        default_factory=list,
+        description="Наименования услуг визита в порядке добавления, без распределения суммы платежа.",
+    )
     amount: Decimal
+    refunded_amount: Decimal = Decimal("0")
+    refundable_amount: Decimal = Decimal("0")
     currency: str | None = None
     method: str
     status: str
@@ -380,13 +387,55 @@ class GroupedPaymentResponse(BaseModel):
     allocations: list[GroupedPaymentAllocationItem]
 
 
+class CashierReceiptCheck(BaseModel):
+    """The exact original payment intent, with no receipt or patient details."""
+
+    model_config = ConfigDict(extra="forbid")
+    client_request_id: UUID
+    endpoint: Literal["single", "grouped"]
+    patient_id: int = Field(gt=0)
+    visit_ids: list[int] = Field(min_length=1)
+    amount: Decimal = Field(gt=0)
+    method: Literal["cash", "card"]
+
+    @model_validator(mode="after")
+    def _check_visits(self) -> "CashierReceiptCheck":
+        if any(key <= 0 for key in self.visit_ids) or (
+            self.endpoint == "single" and len(self.visit_ids) != 1
+        ):
+            raise ValueError("Invalid cashier visit allocation")
+        return self
+
+
+class CashierReceiptStatus(BaseModel):
+    """False means no matching committed receipt is visible yet."""
+
+    confirmed: bool
+
+
 class CancelPaymentRequest(BaseModel):
     """Запрос на отмену платежа"""
     reason: str | None = None
 
 
+class RefundLine(BaseModel):
+    visit_service_id: int
+    name: str
+    line_total: Decimal
+    refundable_amount: Decimal
+
+
+class RefundOptions(BaseModel):
+    payment_id: int
+    remaining_amount: Decimal
+    requires_selection: bool
+    lines: list[RefundLine]
+
+
 class RefundRequest(BaseModel):
     """Запрос на возврат средств"""
+    visit_service_id: int | None = Field(None, gt=0, strict=True)
+    whole_remaining: bool = Field(False, strict=True)
     amount: Decimal = Field(..., gt=0, description="Сумма возврата")
     reason: str = Field(..., min_length=3, description="Причина возврата")
     client_request_id: UUID = Field(..., description="Постоянный ключ одной операции возврата")
@@ -394,6 +443,8 @@ class RefundRequest(BaseModel):
 
 class RefundResponse(BaseModel):
     """Ответ на запрос возврата"""
+    visit_service_id: int | None = None
+    whole_remaining: bool = False
     id: int
     original_amount: Decimal
     currency: str | None = None
@@ -528,7 +579,13 @@ async def _emit_payment_notification(
         if not recipient:
             return
 
-        amount_value = _decimal_to_float(getattr(payment, "amount", None))
+        currency = _cashier_payment_currency(getattr(payment, "currency", None))
+        # A final refund may itself return just the balance after earlier
+        # partial refunds. Never describe the original charge as this refund.
+        refund = change_type in {"partial_refund", "full_refund"}
+        amount_value = _decimal_to_float(
+            (extra_metadata or {}).get("refund_amount") if refund else payment.amount
+        )
         metadata: dict[str, Any] = {
             "payment_id": payment.id,
             "visit_id": payment.visit_id,
@@ -537,6 +594,8 @@ async def _emit_payment_notification(
             "payment_method": getattr(payment, "method", None),
             "change_type": change_type,
         }
+        if currency is not None:
+            metadata["currency"] = currency
         if amount_value is not None:
             metadata["amount"] = amount_value
         if reason:
@@ -562,8 +621,8 @@ async def _emit_payment_notification(
         }
         title = title_map.get(change_type, "Обновление статуса платежа")
         message = message_map.get(change_type, "Статус платежа обновлен.")
-        if amount_value is not None:
-            message = f"{message} Сумма: {amount_value:,.2f} UZS."
+        if amount_value is not None and currency is not None:
+            message = f"{message} Сумма: {amount_value:,.2f} {currency}."
 
         await notification_sender_service.send_canonical_notification_to_user(
             db=db,

@@ -45,10 +45,12 @@ from app.api.v1.endpoints import (
     cardio,
     cashier,
     clinic_management,
+    clinic_wizard,
     cloud_printing,
     dental,
     departments,
     derma,
+    diagnostic_study,
     discount_benefits,
     display_websocket,
     docs,
@@ -182,6 +184,12 @@ logger = logging.getLogger(__name__)
 from app.api.v1.endpoints import visit_payments as visit_payments_ep
 
 api_router = APIRouter()
+
+# Keep these disjoint, high-traffic paths ahead of the large clinical
+# routers. FastAPI walks included routers in registration order.
+api_router.include_router(health_ep.router, tags=["health"])
+api_router.include_router(cashier.router, prefix="/cashier", tags=["cashier"])
+api_router.include_router(activation_ep.router, tags=["activation"])
 
 # Auth (/login, /me и т.д.)
 api_router.include_router(auth.router, prefix="/auth", tags=["auth"])
@@ -355,6 +363,8 @@ api_router.include_router(
 api_router.include_router(admin_ai.router, prefix="/admin", tags=["admin"])
 api_router.include_router(admin_appointments.router, tags=["admin-appointments"])
 api_router.include_router(admin_clinic.router, prefix="/admin", tags=["admin"])
+api_router.include_router(diagnostic_study.router, prefix="/diagnostics", tags=["diagnostics"])
+api_router.include_router(clinic_wizard.router, prefix="/admin", tags=["clinic-wizard"])
 api_router.include_router(
     admin_public_booking_calendar.router,
     prefix="/admin",
@@ -541,9 +551,7 @@ api_router.include_router(
 api_router.include_router(
     specialized_panels.router, prefix="/specialized", tags=["specialized-panels"]
 )
-api_router.include_router(health_ep.router, tags=["health"])
 api_router.include_router(observability.router, tags=["observability"])
-api_router.include_router(activation_ep.router, tags=["activation"])
 api_router.include_router(setup.router, tags=["setup"])
 api_router.include_router(settings_ep.router, tags=["settings"])
 api_router.include_router(
@@ -585,9 +593,6 @@ api_router.include_router(billing.router, prefix="/billing", tags=["billing"])
 api_router.include_router(
     discount_benefits.router, prefix="/discount-benefits", tags=["discount-benefits"]
 )
-
-# Эндпоинты для кассира
-api_router.include_router(cashier.router, prefix="/cashier", tags=["cashier"])
 
 # WebSocket для кассира (real-time updates)
 api_router.include_router(cashier_ws.router, prefix="/ws", tags=["cashier-ws"])

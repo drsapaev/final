@@ -11,7 +11,7 @@ import { CheckCircle } from 'lucide-react';
 
 import { AppError, Badge, Button, Skeleton } from '../../../components/ui/macos';
 import { formatUZS } from '../../../utils/formatCurrency';
-import { formatRegistrarDate, formatRegistrarTime } from '../../../utils/dateUtils';
+import { cashierTimestamp } from '../cashierPaymentRows';
 import type { Appointment } from '../../../types/domain/clinic';
 import {
   canCreateCashierPayment,
@@ -22,6 +22,8 @@ import {
 import CashierServiceBadges from './CashierServiceBadges';
 
 interface CashierPendingTableProps {
+  filtered?: boolean;
+  timezone?: string;
   appointments: Appointment[];
   pendingLoading: boolean;
   /** CSH-FE-001: last pending-read failure (null = last load succeeded).
@@ -43,7 +45,7 @@ interface CashierPendingTableProps {
 }
 
 const CashierPendingTable = ({
-  appointments,
+  appointments, filtered, timezone,
   pendingLoading,
   pendingError,
   onRetryLoad,
@@ -143,13 +145,13 @@ const CashierPendingTable = ({
                     <div className="cashier-date-stack">
                       <span className="cashier-date-main">
                         {appointment.created_at ?
-                    formatRegistrarDate(appointment.created_at) :
+                    cashierTimestamp(appointment.created_at, timezone).date :
                     appointment.appointment_date || '—'
                     }
                       </span>
                       <span className="cashier-date-sub">
                         {appointment.created_at ?
-                    formatRegistrarTime(appointment.created_at) :
+                    cashierTimestamp(appointment.created_at, timezone).time :
                     appointment.appointment_time || '—'
                     }
                       </span>
@@ -170,6 +172,16 @@ const CashierPendingTable = ({
                   </td>
                   <td className="cashier-text-sm cashier-text-primary">
                     <CashierServiceBadges serviceCodes={appointment.services} serviceNames={appointment.services_names} tI18n={tI18n} />
+                    {Array.isArray(appointment.services) && appointment.services.map(service =>
+                      service?.name && typeof service.visit_service_id === 'number' && Number(service.refund_due) > 0 ? (
+                        <div className="cashier-date-sub" key={service.visit_service_id}>
+                          {tI18n('cashier.service_debt')} · {service.name} · №{service.visit_service_id} · {format(Number(service.refund_due))}
+                        </div>
+                      ) : null
+                    )}
+                    {isBackendGroupedCashierPayment(appointment) && appointment.status === 'partial' && (
+                      <div className="cashier-date-sub">{tI18n('cashier.grouped_balance_hint')}</div>
+                    )}
                   </td>
                   <td className="cashier-text-sm cashier-text-accent">
                     {/* CSH-FE-007: показываем канонический остаток долга, а не
@@ -182,8 +194,8 @@ const CashierPendingTable = ({
                     <Badge
                       variant="warning"
                       role="status"
-                      aria-label={tI18n('cashier.status_pending_aria')}>
-                      {tI18n('cashier.pending_payment_badge')}
+                      aria-label={tI18n(appointment.status === 'partial' ? 'cashier.status_partial_aria' : 'cashier.status_pending_aria')}>
+                      {tI18n(appointment.status === 'partial' ? 'cashier.partially_paid_badge' : 'cashier.pending_payment_badge')}
                     </Badge>
                   </td>
                   <td className="cashier-cell-padded">
@@ -192,7 +204,7 @@ const CashierPendingTable = ({
                   size="small"
                   variant="outline"
                   onClick={() => openPaymentWidget(appointment)}
-                  disabled={!canCreateDirectCashierPayment(appointment) || isBackendGroupedCashierPayment(appointment)}
+                  disabled={loadFailed || !canCreateDirectCashierPayment(appointment) || isBackendGroupedCashierPayment(appointment)}
                   aria-label={tI18n('cashier.start_online_payment_aria')}
                   title={!canCreateDirectCashierPayment(appointment) || isBackendGroupedCashierPayment(appointment)
                     ? tI18n('cashier.online_payment_disabled_title')
@@ -205,7 +217,7 @@ const CashierPendingTable = ({
                   onClick={() => {
                     onOpenCashPaymentModal(appointment);
                   }}
-                  disabled={!canCreateCashierPayment(appointment)}
+                  disabled={loadFailed || !canCreateCashierPayment(appointment)}
                   aria-label={tI18n('cashier.cash_payment_aria')}
                   title={!canCreateCashierPayment(appointment) ? tI18n('cashier.cash_payment_disabled_title') : tI18n('cashier.cash_payment_aria')}>
 
@@ -244,6 +256,7 @@ const CashierPendingTable = ({
         }
           </div> :
 
+      filtered ? <div role="status" className="cashier-empty-state">{tI18n('queue.no_matches')}</div> :
       (/* UX Audit #4.3: actionable empty state вместо голого текста. */
       <div className="cashier-empty-state" role="status">
         <CheckCircle size={32} className="cashier-empty-state-icon" aria-hidden="true" />

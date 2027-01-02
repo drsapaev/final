@@ -13,13 +13,15 @@
  * with the sidebar's own localized nav.* labels.
  */
 import { Calendar, ChevronRight, Search, Users } from 'lucide-react';
-;
+import type { ReactNode } from 'react';
 // RQ-20 (срез RQ-20.a): the department crumb resolves its title through the
 // shared helper so it always matches the worklist header and the tab button
 // (the panel passes TabItem objects, whose display title is `label`).
 import { resolveRegistrarTabLabel } from '../registrarHelpers';
 
 interface RegistrarBreadcrumbProps {
+  /** The current worklist supplies a full route list. Legacy mode keeps the quick links. */
+  navigation?: ReactNode;
   activeTab: string | null;
   activeDoctorLabel?: string | null;
   // RQ-20 (срез RQ-20.a): TabItem objects carry a localized `label`; the
@@ -40,6 +42,7 @@ interface RegistrarBreadcrumbProps {
 }
 
 const RegistrarBreadcrumb = ({
+  navigation,
   activeTab,
   activeDoctorLabel,
   queueProfiles,
@@ -52,15 +55,17 @@ const RegistrarBreadcrumb = ({
   onNavigateToPatients,
   tI18n,
 }: RegistrarBreadcrumbProps) => (
-  <nav aria-label={tI18n('registrarPanel.rp_aria_breadcrumb_nav')} className="registrar-breadcrumb-nav">
+  <nav aria-label={tI18n(navigation ? 'nav.registrar' : 'registrarPanel.rp_aria_breadcrumb_nav')}
+    className={navigation ? 'registrar-breadcrumb-nav reg-toolbar reg-navigation' : 'registrar-breadcrumb-nav'}>
     <button
       type="button"
+      aria-current={navigation && window.location.pathname === '/registrar/welcome' ? 'page' : undefined}
       onClick={onNavigateToWelcome}
       className="registrar-breadcrumb-link"
     >
-      {tI18n('registrarPanel.rp_breadcrumb_root')}
+      {tI18n(navigation ? 'nav.overview' : 'registrarPanel.rp_breadcrumb_root')}
     </button>
-    {(activeTab || activeDoctorLabel) && (
+    {!navigation && (activeTab || activeDoctorLabel) && (
       <>
         <ChevronRight size={16} className="registrar-breadcrumb-separator" aria-hidden="true" />
         {/* RQ-20 (срез RQ-20.a): resolve through the shared helper — the
@@ -70,7 +75,7 @@ const RegistrarBreadcrumb = ({
         <span>{activeDoctorLabel || resolveRegistrarTabLabel(activeTab, queueProfiles, (key) => tI18n('registrarPanel.' + key))}</span>
       </>
     )}
-    {searchQuery && (
+    {!navigation && searchQuery && (
       <>
         <ChevronRight size={16} className="registrar-breadcrumb-separator" aria-hidden="true" />
         <span>{tI18n('registrarPanel.rp_breadcrumb_search', { query: searchQuery })}</span>
@@ -82,7 +87,7 @@ const RegistrarBreadcrumb = ({
         <span>{wizardEditMode ? tI18n('registrarPanel.rp_breadcrumb_edit') : tI18n('registrarPanel.rp_breadcrumb_new')}</span>
       </>
     )}
-    <span className="registrar-breadcrumb-quicklinks">
+    {navigation ?? <span className="registrar-breadcrumb-quicklinks">
       <button
         type="button"
         className="registrar-breadcrumb-link registrar-breadcrumb-quicklink"
@@ -107,7 +112,7 @@ const RegistrarBreadcrumb = ({
         <Search size={14} aria-hidden="true" />
         <span>{tI18n('nav.patients')}</span>
       </button>
-    </span>
+    </span>}
   </nav>
 );
 

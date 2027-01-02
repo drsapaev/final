@@ -28,6 +28,8 @@ interface MacOSTabProps {
   size?: TabSize | string;
   variant?: TabVariant | string;
   orientation?: TabOrientation;
+  /** Allow labels to wrap and fill the available width on compact panels. */
+  fit?: boolean;
   className?: string;
   style?: CSSProperties;
   id?: string;
@@ -54,12 +56,13 @@ const MacOSTab = ({
   size = 'md',
   variant = 'default',
   orientation = 'horizontal',
+  fit = false,
   className,
   style
 }: MacOSTabProps) => {
   const { t } = useTranslation();
   void t;
-  void orientation;
+
   const sizeStyles: Record<TabSize, TabSizeStyle> = {
     sm: {
       padding: '6px 12px',
@@ -108,7 +111,7 @@ const MacOSTab = ({
   };
 
   const tabButtonStyle = (isActive: boolean): TabButtonStyle => ({
-    padding: currentSize.padding,
+    padding: fit ? '8px clamp(4px, 1vw, 16px)' : currentSize.padding,
     border: 'none',
     borderRadius: variant === 'filled' ? 'var(--mac-radius-sm)' : variant === 'pills' ? 'var(--mac-radius-lg)' : '0',
     fontSize: currentSize.fontSize,
@@ -122,7 +125,8 @@ const MacOSTab = ({
     outline: 'none !important',
     outlineOffset: '0',
     position: 'relative',
-    whiteSpace: 'nowrap',
+    whiteSpace: fit ? 'normal' : 'nowrap',
+    ...(fit && { justifyContent: 'center', overflowWrap: 'anywhere', minWidth: 0 }),
     minHeight: '40px',
     boxSizing: 'border-box',
     boxShadow: 'none'
@@ -136,7 +140,20 @@ const MacOSTab = ({
     if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault();
       onTabChange(tabId);
+      return;
     }
+    if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    const previous = orientation === 'vertical' ? 'ArrowUp' : 'ArrowLeft';
+    const next = orientation === 'vertical' ? 'ArrowDown' : 'ArrowRight';
+    if (![previous, next, 'Home', 'End'].includes(e.key)) return;
+    const buttons = e.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>(':scope > button:not(:disabled)');
+    if (!buttons?.length) return;
+    const index = Array.from(buttons).indexOf(e.currentTarget);
+    const target = e.key === 'Home' ? 0 : e.key === 'End' ? buttons.length - 1
+      : (index + (e.key === next ? 1 : -1) + buttons.length) % buttons.length;
+    e.preventDefault();
+    buttons[target].focus();
+    buttons[target].click();
   };
 
   const handleMouseEnter = (e: ReactMouseEvent<HTMLButtonElement>, isActive: boolean) => {
@@ -170,7 +187,7 @@ const MacOSTab = ({
           div, which fails axe aria-required-parent (a tab must be contained
           by a tablist; flagged on cashier/admin-users/admin-family
           surfaces). */}
-      <div style={{ display: 'flex', gap: currentVariant.gap || currentSize.gap }} role="tablist">
+      <div style={{ display: 'flex', gap: fit ? 4 : currentVariant.gap || currentSize.gap }} role="tablist" aria-orientation={orientation}>
         {tabs.map((tab) => {
           const isActive = activeTab === tab.id;
           const IconComponent = tab.icon;
@@ -178,6 +195,8 @@ const MacOSTab = ({
           return (
             <button
               key={tab.id}
+              type="button"
+              disabled={tab.disabled}
               className="mac-tab-button"
               onClick={() => handleTabClick(tab.id)}
               onKeyDown={(e) => handleKeyDown(e, tab.id)}

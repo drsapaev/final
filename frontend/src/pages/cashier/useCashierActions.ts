@@ -25,6 +25,8 @@
 
 import { useRef, useState } from 'react';
 
+import { getAuthSessionGeneration } from '../../api/client';
+import { getErrorStatus } from '../../utils/error-utils';
 import notify from '../../services/notify';
 import logger from '../../utils/logger';
 import { useHotkeys } from '../../hooks/useHotkeys';
@@ -39,11 +41,15 @@ import {
   createGroupedCashierPayment,
   generateCashierClientRequestId,
   isBackendGroupedCashierPayment,
-  resolvePaymentId,
   resolveReceiptPaymentIds,
   resolveSingleCashierVisitId,
+  resolveCashierVisitIds,
+  matchesCashierRow,
+  cashierPatientId,
+  type UncertainPayment,
   type CashierPaymentData,
   type CashierPaymentRow,
+  type RefundTarget,
   type CashierPaymentRowOrId,
   type CashierTranslationFn,
 } from './cashierPaymentContracts';
@@ -83,6 +89,9 @@ export interface UseCashierActionsParams {
   paymentModal: ReturnType<typeof useModal>;
   paymentWidget: ReturnType<typeof useModal>;
   selectedDate: string;
+  exportSearch?: string;
+  exportStatus?: string;
+  enableWorklistHotkeys?: boolean;
 }
 
 export const useCashierActions = ({
@@ -95,6 +104,8 @@ export const useCashierActions = ({
   paymentModal,
   paymentWidget,
   selectedDate,
+  exportSearch, exportStatus,
+  enableWorklistHotkeys = true,
 }: UseCashierActionsParams) => {
   // UX Audit #4.5: anti-double-click state для action-кнопок.
   // Хранит {type, id} текущего action; пока не null — все action-кнопки disabled.
@@ -124,7 +135,8 @@ export const useCashierActions = ({
   // Note: handlers use lazy references via refs because some callbacks (exportToCSV)
   // are defined further down in the component body.
   const handlersRef = useRef({} as { refresh?: () => void; export?: () => void });
-  useHotkeys({
+  // The refunds tab has its own filters. Never export a hidden list.
+  useHotkeys(enableWorklistHotkeys ? {
     'ctrl+f': (e) => {
       e.preventDefault();
       const node = document.getElementById('cashier-search-input');
@@ -142,7 +154,7 @@ export const useCashierActions = ({
       e.preventDefault();
       handlersRef.current.export?.();
     },
-  });
+  } : {});
 
   // UX Audit #2.3: используем единый formatUZS из utils/formatCurrency.js.
   // Раньше тут было inline-определение new Intl.NumberFormat('ru-RU').format(n) + ' сум',
@@ -168,7 +180,36 @@ export const useCashierActions = ({
     paymentWidget.closeModal();
   };
 
+  // Keep the exact original key and tender across dialog remounts. A
+  // different visit set for this patient still requires reconciliation.
+  const [uncertain, setUncertain] = useState(new Map<number, UncertainPayment>());
+  const pendingFor = (row: Appointment | null) => {
+    const id = cashierPatientId(row);
+    const pending = id && uncertain.get(id);
+    return pending && pending.session === getAuthSessionGeneration() ? pending : undefined;
+  };
+  const recovery = pendingFor(paymentModal.selectedItem);
+  const finishPayment = (patientId?: number) => {
+    if (patientId) setUncertain(previous => {
+      const next = new Map(previous);
+      next.delete(patientId);
+      return next;
+    });
+    paymentModal.closeModal();
+    setPendingPage(1);
+    bumpRefreshKey();
+  };
+  const receiptConfirmed = (attempt: UncertainPayment) => {
+    if (recovery !== attempt || attempt.session !== getAuthSessionGeneration()) return;
+    notify.success(tI18n('cashier.payment_receipt_confirmed'));
+    finishPayment(attempt.patientId);
+  };
+
   const openPaymentWidget = (appointment: Appointment) => {
+    if (pendingFor(appointment)) {
+      paymentModal.openModal(appointment as unknown as null);
+      return;
+    }
     if (!canCreateDirectCashierPayment(appointment) || isBackendGroupedCashierPayment(appointment)) {
       const message = tI18n('cashier.online_payment_group_unavailable');
       setPaymentError(message);
@@ -188,11 +229,27 @@ export const useCashierActions = ({
       return;
     }
     processPaymentInFlightRef.current = true;
-    // CashPaymentModal declares `onProcessPayment?: (...args: unknown[]) => Promise<void>`
-    // so the args arrive as `unknown`. Narrow to domain types for the body.
+    // CashPaymentModal displays the returned message for this intent only.
     const appt = appointment as Appointment;
     const pData = paymentData as CashierPaymentData;
+    const session = getAuthSessionGeneration();
+    const patientId = cashierPatientId(appt);
+    const pending = pendingFor(appt);
+    const remember = () => {
+      if (!pData.client_request_id || !patientId || session !== getAuthSessionGeneration()) return;
+      const snapshot: UncertainPayment = {
+        session,
+        patientId,
+        visitIds: resolveCashierVisitIds(appt),
+        grouped: isBackendGroupedCashierPayment(appt),
+        payment: { ...pData },
+      };
+      setUncertain(previous => new Map(previous).set(snapshot.patientId, snapshot));
+    };
     try {
+      if (pending && (pData !== pending.payment || !matchesCashierRow(pending, appt))) {
+        return tI18n('cashier.payment_check_failed');
+      }
       const groupedPayment = isBackendGroupedCashierPayment(appt);
       const visitId = resolveSingleCashierVisitId(appt);
 
@@ -207,24 +264,26 @@ export const useCashierActions = ({
         // «внесено/сдача» (cash) и ключ идемпотентности доходят до
         // POST /cashier/payments без сужения (прежде терялись здесь).
         const result = await paymentsApi.createPayment(
-          buildCashierPaymentPayload(visitId, pData, tI18n('cashier.payment_note_default')) as Parameters<typeof paymentsApi.createPayment>[0],
+          {
+            ...buildCashierPaymentPayload(visitId, pData, tI18n('cashier.payment_note_default')),
+            ...(patientId ? { patient_id: patientId } : {}),
+          },
         );
 
-        if (!(result as { success?: boolean }).success) {
-          throw new Error(tI18n('cashier.payment_visit_failed', { visitId, error: (result as { error?: string }).error }));
+        if (!result.success) {
+          if (result.outcomeUnknown) remember();
+          return result.error || tI18n('cashier.payment_process_failed');
         }
       }
 
+      if (session !== getAuthSessionGeneration()) return;
       notify.success(tI18n('cashier.payment_success', { amount: format(pData.amount) }));
-      paymentModal.closeModal();
-      setPendingPage(1);
-      bumpRefreshKey(); // Принудительное обновление списка
+      finishPayment(patientId);
 
     } catch (error: unknown) {
-      logger.error('Ошибка обработки платежа:', error);
-      const message = getErrorMessage(error, tI18n('cashier.payment_process_failed'));
-      setPaymentError(message);
-      notify.error(message);
+      const status = getErrorStatus(error);
+      if (!status || status === 408 || status >= 500) remember();
+      return getErrorMessage(error, tI18n('cashier.payment_process_failed'));
     } finally {
       // CSH-FE-008: always release the guard — both on success (the modal is
       // closed anyway) and on failure (the modal stays open and the cashier
@@ -314,6 +373,8 @@ export const useCashierActions = ({
   const exportToCSV = async () => {
     const { date_from, date_to } = getDateParams();
     const result = await paymentsApi.exportPayments({
+      ...(exportSearch && { search: exportSearch }),
+      ...(exportStatus && exportStatus !== 'all' && { status: exportStatus }),
       date_from: date_from || undefined,
       date_to: date_to || undefined
     });
@@ -338,14 +399,18 @@ export const useCashierActions = ({
   handlersRef.current.export = exportToCSV;
 
   // ✅ v2.0: Обработчик возврата
-  const handleRefund = async () => {
+  const handleRefund = async (target?: RefundTarget) => {
     if (!refundPaymentId || !refundAmount || !refundReason || refundReason.length < 3) {
       notify.warning(tI18n('cashier.refund_fields_required'));
       return;
     }
     if (refundInFlightRef.current) return;
 
-    const paymentKey = String(refundPaymentId);
+    // Match the server's two-decimal refund fingerprint without rounding
+    // or changing the submitted amount after a lost response.
+    const [units, fraction = ''] = refundAmount.split('.');
+    const amountKey = units.replace(/^0+(?=\d)/, '') + '.' + fraction.padEnd(2, '0');
+    const paymentKey = JSON.stringify([String(refundPaymentId), target, amountKey, refundReason]);
     const requestId = refundRequestIdsRef.current.get(paymentKey) ?? generateCashierClientRequestId();
     refundRequestIdsRef.current.set(paymentKey, requestId);
     refundInFlightRef.current = true;
@@ -353,6 +418,8 @@ export const useCashierActions = ({
       // UX Audit #4.5: anti-double-click protection.
       setProcessingAction({ type: 'refund', id: refundPaymentId ?? undefined });
       const result = await paymentsApi.refundPayment(refundPaymentId, {
+        whole_remaining: false,
+        ...target,
         amount: refundAmount,
         reason: refundReason,
         client_request_id: requestId,
@@ -360,7 +427,7 @@ export const useCashierActions = ({
       if ((result as { success?: boolean }).success) {
         refundRequestIdsRef.current.delete(paymentKey);
         resetRefundDialog();
-        notify.success(tI18n('cashier.refund_success_amount', { amount: ((result as { data?: { refunded_amount?: number } }).data?.refunded_amount) }));
+        notify.success(tI18n('cashier.refund_success_amount', { amount: refundAmount }));
         triggerDataReload();
       } else {
         notify.error(getErrorMessage((result as { error?: string }).error, tI18n('cashier.refund_create_failed')));
@@ -419,6 +486,8 @@ export const useCashierActions = ({
     handlePaymentCancel,
     openPaymentWidget,
     processPayment,
+    recovery,
+    receiptConfirmed,
     confirmPayment,
     openCancelDialog,
     handleCancelPayment,

@@ -72,7 +72,6 @@ services:
       SENTRY_DSN: ${SENTRY_DSN:-https://65b5195082de2f0522c27dd6695536b7@o4511673323749376.ingest.us.sentry.io/4511673347670016}
       SENTRY_ENV: ${SENTRY_ENV:-${ENV:-dev}}
       SENTRY_TRACES_SAMPLE_RATE: ${SENTRY_TRACES_SAMPLE_RATE:-0.05}
-      APP_VERSION: ${APP_VERSION:-0.9.0}
       # Licensing / Activation
       REQUIRE_LICENSE: ${REQUIRE_LICENSE:-0}
       LICENSE_MODE: ${LICENSE_MODE:-activation}
@@ -107,7 +106,8 @@ services:
       VITE_WS_PROXY_TARGET: ${VITE_WS_PROXY_TARGET:-ws://backend:18000}
     volumes:
       - ../frontend:/app:rw
-      - frontend_node_modules:/app/node_modules
+      # A fresh volume prevents pre-lockfile installs from masking the patched image.
+      - frontend_node_modules_ci:/app/node_modules
     working_dir: /app
     command: ["npm", "run", "dev", "--", "--host", "0.0.0.0", "--port", "5173"]
     ports:
@@ -186,6 +186,6 @@ services:
 
 volumes:
   backend_data:
-  frontend_node_modules:
+  frontend_node_modules_ci:
   postgres_data:
   redis_data:

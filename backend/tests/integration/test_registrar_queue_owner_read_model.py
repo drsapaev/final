@@ -19,6 +19,97 @@ from app.models.user import User
 from app.models.visit import Visit, VisitService
 
 
+def test_today_queues_preserves_served_and_in_progress_lab_tickets(
+    client,
+    db_session,
+    auth_headers,
+    admin_user,
+):
+    today = clinic_today(db_session)
+    patient = Patient(first_name="SYNTHETIC", last_name="LAB")
+    other = Patient(first_name="SYNTHETIC", last_name="OTHER")
+    resource = QueueResource(
+        code="test_registrar_lab",
+        queue_tag="laboratory",
+        display_name="SYNTHETIC LAB",
+        active=True,
+    )
+    db_session.add_all([patient, other, resource])
+    db_session.flush()
+    queue = DailyQueue(day=today, queue_resource_id=resource.id, queue_tag="laboratory")
+    db_session.add(queue)
+    db_session.flush()
+    expected = {}
+    entries = []
+    for number, (visit_status, ticket_status, owner) in enumerate(
+        [
+            ("completed", "served", patient),
+            ("in_progress", "in_progress", patient),
+            ("canceled", "canceled", patient),
+            ("no_show", "no_show", patient),
+            ("canceled", "served", patient),
+            ("completed", "served", other),
+        ],
+        start=1,
+    ):
+        visit = Visit(
+            patient_id=patient.id,
+            visit_date=today,
+            department="laboratory",
+            status=visit_status,
+        )
+        db_session.add(visit)
+        db_session.flush()
+        entry = OnlineQueueEntry(
+            queue_id=queue.id,
+            number=number,
+            patient_id=owner.id,
+            visit_id=visit.id,
+            source="desk",
+            status=ticket_status,
+        )
+        db_session.add(entry)
+        db_session.flush()
+        entries.append(entry.id)
+        if number <= 2:
+            expected[entry.id] = (visit.id, visit_status, ticket_status)
+    db_session.commit()
+
+    response = client.get(
+        "/api/v1/registrar/queues/today",
+        params={"target_date": today.isoformat()},
+        headers=auth_headers,
+    )
+    assert response.status_code == 200, response.text
+    page = get_today_queues_page(
+        db=db_session,
+        current_user=admin_user,
+        target_date=today.isoformat(),
+        department="laboratory",
+        limit=100,
+        offset=0,
+    )
+    for payload in (response.json(), page):
+        rows = [
+            row
+            for bucket in payload["queues"]
+            for row in bucket["entries"]
+            if row["queue_entry_id"] in entries
+        ]
+        assert len(rows) == 2
+        for row in rows:
+            assert row["record_kind"] == "online_queue"
+            assert row["queue_owner_id"] == resource.id
+            assert row["queue_status"] == row["canonical_status"]
+            assert (row["visit_id"], row["visit_status"], row["queue_status"]) == (
+                expected[row["queue_entry_id"]]
+            )
+            assert "transfer_queue" not in row["available_actions"]
+            assert "start_visit" not in row["available_actions"]
+            if row["queue_status"] == "served":
+                assert "cancel" not in row["available_actions"]
+
+
 def test_today_queues_exposes_actual_owner_for_each_entry(
     client, db_session, auth_headers, admin_user, test_doctor, test_service
 ):

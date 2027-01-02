@@ -16,6 +16,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ThemeProvider } from '@/contexts/ThemeContext';
 import DepartmentManagement from '../DepartmentManagement';
+import { parseDepartmentLaunch } from '../clinicWizardPresets';
 import { api } from '@/api/client';
 import { toast } from 'react-toastify';
 
@@ -141,6 +142,66 @@ describe('DepartmentManagement create-form key contract (rounds 2 and 5 review P
       expect(mockedToastError).toHaveBeenCalledWith('Исправьте ошибки в форме');
     },
   );
+
+
+  it.each([
+    ['xray', 'Рентген', 'Кабинет с общей очередью', ''],
+    ['ent', 'ЛОР', 'Консультация врача', 'Консультация врача · ЛОР'],
+  ])('starts an editable %s draft without creating records', async (key, name, kind, service) => {
+    const { preset } = parseDepartmentLaunch('?clinicTab=departments&firstService=' + key);
+    render(<ThemeProvider><DepartmentManagement preset={preset} /></ThemeProvider>);
+    expect(await screen.findByPlaceholderText('Название (русский)')).toHaveValue(name);
+    expect(screen.getByPlaceholderText('Ключ (например, cardio)')).toHaveValue(key);
+    expect(screen.getByLabelText('Кто оказывает услугу')).toHaveTextContent(kind);
+    expect(screen.getByLabelText('Название услуги')).toHaveValue(service);
+    expect(screen.getByLabelText('Тег направления')).toHaveAttribute('placeholder', key);
+    expect(screen.getByLabelText(/Цена услуги/)).toHaveValue(null);
+    expect(mockedPost).not.toHaveBeenCalled();
+  });
+
+  it('asks for the service owner and sends exactly one department request with the service', async () => {
+    const user = userEvent.setup();
+    renderPanel();
+    await openAddForm(user);
+    await fillCreateForm(user, 'syn_room');
+    await user.click(screen.getByRole('checkbox', { name: /Указать свою услугу/ }));
+    await user.click(screen.getByRole('button', { name: 'Сохранить' }));
+    expect(screen.getByRole('alert')).toHaveTextContent('Выберите исполнителя');
+    expect(mockedPost).not.toHaveBeenCalled();
+    await user.click(screen.getByLabelText('Кто оказывает услугу'));
+    await user.click(await screen.findByText('Кабинет с общей очередью'));
+    await user.type(screen.getByLabelText('Название услуги'), 'SYNTHETIC exam');
+    await user.click(screen.getByLabelText('Категория услуги'));
+    await user.click(await screen.findByText('Процедуры (O)'));
+    await user.type(screen.getByLabelText('Код услуги'), 'syn_exam');
+    await user.type(screen.getByLabelText(/Цена услуги/), '18000.25');
+    await user.type(screen.getByLabelText('Тег направления'), 'syn_exam');
+    await user.click(screen.getByRole('button', { name: 'Сохранить' }));
+    await waitFor(() => expect(mockedPost).toHaveBeenCalledTimes(1));
+    expect(mockedPost).toHaveBeenCalledWith('/admin/departments', expect.objectContaining({
+      key: 'syn_room',
+      integration: {
+        service_kind: 'resource', queue_tag: 'syn_exam', service_name: 'SYNTHETIC exam',
+        service_code: 'SYN_EXAM', service_category_code: 'O', service_price: 18000.25,
+        service_currency: 'UZS',
+      },
+    }));
+  });
+
+  it('omits the custom fields after opting out', async () => {
+    const user = userEvent.setup();
+    renderPanel();
+    await openAddForm(user);
+    await fillCreateForm(user, 'syn_legacy');
+    const toggle = screen.getByRole('checkbox', { name: /Указать свою услугу/ });
+    await user.click(toggle);
+    await user.type(screen.getByLabelText('Название услуги'), 'SYNTHETIC exam');
+    await user.click(toggle);
+    await user.click(screen.getByRole('button', { name: 'Сохранить' }));
+    await waitFor(() => expect(mockedPost).toHaveBeenCalledTimes(1));
+    expect(mockedPost).toHaveBeenCalledWith('/admin/departments',
+      expect.objectContaining({ integration: { service_currency: 'UZS' } }));
+  });
 
   it('accepts a contract-conforming key and submits it to the API', async () => {
     const user = userEvent.setup();

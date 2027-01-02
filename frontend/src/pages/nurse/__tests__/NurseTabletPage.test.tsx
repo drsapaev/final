@@ -258,6 +258,16 @@ describe('NURSE-V2 N2-5 tablet — station board', () => {
     expect(await screen.findByText('Анна Тестова')).toBeInTheDocument();
     expect(screen.getByText('№ 17')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Вызвать следующего' })).toBeEnabled();
+    expect(screen.getByText('Следующий')).toBeInTheDocument();
+    expect(screen.queryByText('Сейчас у вас никого нет')).not.toBeInTheDocument();
+    expect(screen.queryByText('Текущий пациент')).not.toBeInTheDocument();
+  });
+
+  it('shows one empty queue and keeps the call action disabled without a ticket', async () => {
+    setup({ board: { ...WAITING_BOARD, waiting: [], counts: { ...WAITING_BOARD.counts, waiting: 0 } } });
+    expect(await screen.findByText('Ожидающих нет')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Вызвать следующего' })).toBeDisabled();
+    expect(screen.queryByText('Следующий')).not.toBeInTheDocument();
   });
 
   it('called patient: start / no-show / entry-incomplete actions per server state', async () => {
@@ -664,6 +674,61 @@ describe('NURSE-V2 N2-5 tablet — board-read 403/404 (owner review P1)', () => 
     ).toBeInTheDocument();
   });
 
+  it('distinguishes the inactive daily queue and reloads it after registration', async () => {
+    const user = userEvent.setup();
+    setup({ board: WAITING_BOARD });
+    expect(await screen.findByText('Анна Тестова')).toBeInTheDocument();
+    boardMock.mockRejectedValueOnce({
+      response: { status: 404, data: {
+        detail: "Очередь рабочего места не активна на дату 2026-09-21 (queue_tag='tag_proc')",
+      } },
+    });
+    await user.click(screen.getByRole('button', { name: 'Обновить' }));
+    const message = await screen.findByText(/Очередь на сегодня не открыта/);
+    expect(message.closest('[role="status"]')).not.toBeNull();
+    expect(screen.queryByText('Анна Тестова')).not.toBeInTheDocument();
+    expect(screen.queryByText(/Рабочее место недоступно/)).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Повторить' })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Обновить' }));
+    expect(await screen.findByText('Анна Тестова')).toBeInTheDocument();
+    expect(message).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ['station_queue_inactive', 10, true],
+    ['station_queue_inactive', 20, false],
+    ['station_queue_inactive', null, false],
+    ['resource_missing', 10, false],
+  ] as const)('matches code %s and station %s independently of the message', async (code, id, inactive) => {
+    const user = userEvent.setup();
+    setup({ board: WAITING_BOARD });
+    await screen.findByText('Анна Тестова');
+    boardMock.mockRejectedValueOnce({
+      response: { status: 404, data: {
+        code, queue_resource_id: id,
+        detail: inactive ? 'No active queue' :
+          "Очередь рабочего места не активна на дату 2026-09-21 (queue_tag='tag_proc')",
+      } },
+    });
+    await user.click(screen.getByRole('button', { name: 'Обновить' }));
+    await screen.findByText(inactive ? /Очередь на сегодня не открыта/ : /Рабочее место недоступно/);
+    expect(screen.queryByText('Анна Тестова')).not.toBeInTheDocument();
+  });
+
+  it('does not treat a different station’s 404 as an inactive daily queue', async () => {
+    const user = userEvent.setup();
+    setup({ board: WAITING_BOARD });
+    expect(await screen.findByText('Анна Тестова')).toBeInTheDocument();
+    boardMock.mockRejectedValueOnce({
+      response: { status: 404, data: {
+        detail: "Очередь рабочего места не активна на дату 2026-09-21 (queue_tag='other')",
+      } },
+    });
+    await user.click(screen.getByRole('button', { name: 'Обновить' }));
+    expect(await screen.findByText(/Рабочее место недоступно/)).toBeInTheDocument();
+    expect(screen.queryByText(/Очередь на сегодня не открыта/)).not.toBeInTheDocument();
+  });
+
   it('network failure on refresh: the stale board STAYS and the error is VISIBLE', async () => {
     const user = userEvent.setup();
     setup({ board: WAITING_BOARD });
@@ -931,6 +996,8 @@ describe('NURSE-V2 N2-5 tablet — station switch PHI boundary (owner review rou
     expect(screen.getByRole('heading', { name: 'Перевязочная' })).toBeInTheDocument();
     expect(screen.queryByText('Анна Тестова')).not.toBeInTheDocument();
     expect(screen.getByText('Загрузка…')).toBeInTheDocument();
+    expect(screen.queryByText('Ожидающих нет')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Вызвать следующего' })).not.toBeInTheDocument();
 
     // B lands — its own patient renders.
     resolveB(BOARD_B);

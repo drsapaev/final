@@ -1,5 +1,5 @@
 import '@testing-library/jest-dom';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -16,6 +16,7 @@ import { api } from '@/api/client';
 
 const syntheticBoard = {
   id: 'main_board',
+  name: 'main_board',
   display_name: 'Синтетическое табло',
   location: 'Synthetic Hall',
   theme: 'light',
@@ -35,13 +36,24 @@ vi.mock('@/api/client', () => {
   const apiMock = {
     get: vi.fn((url: string) => {
       if (url === '/admin/display/boards') {
-        return Promise.resolve({ status: 200, data: [syntheticBoard] });
+        return Promise.resolve({ status: 200, data: [
+          syntheticBoard,
+          { ...syntheticBoard, id: 2, name: 'synthetic-room', display_name: 'Синтетический кабинет' },
+        ] });
       }
       if (url === '/admin/display/themes') {
         return Promise.resolve({ status: 200, data: [] });
       }
       if (url === '/admin/display/stats') {
-        return Promise.resolve({ status: 200, data: {} });
+        return Promise.resolve({ status: 200, data: { total_boards: 2, total_calls_today: null, uptime_percentage: null } });
+      }
+      if (url === '/admin/display/cabinets') return Promise.resolve({ status: 200, data: ['207', '208'] });
+      if (url === '/admin/display/boards/2/devices') {
+        return Promise.resolve({ status: 200, data: [
+          { id: 51, device_name: 'Синтетический монитор', status: 'active', cabinets: ['207', '208'] },
+          { id: 52, device_name: 'Отозванный монитор', status: 'revoked' },
+          { id: 53, device_name: 'Синтетический монитор', status: 'active', cabinets: null },
+        ] });
       }
       return Promise.resolve({ status: 200, data: [] });
     }),
@@ -111,5 +123,70 @@ describe('DisplayBoardSettings privacy contract (QR-FE-013)', () => {
     // boolean false for every choice and the backend rejects booleans (422).
     expect(body.show_patient_names).toBe(value);
     expect(body.show_patient_names).not.toBe(false);
+  });
+
+  it.each(['before', 'after'])('discards an acknowledgment received %s a cabinet change for the same device', async (timing) => {
+    await renderScreen();
+    fireEvent.click(screen.getByLabelText('Профиль табло'));
+    fireEvent.click(await screen.findByRole('option', { name: 'Синтетический кабинет' }));
+    await waitFor(() => expect(screen.getByLabelText('Монитор для теста')).toBeEnabled());
+    fireEvent.click(screen.getByLabelText('Монитор для теста'));
+    fireEvent.click(await screen.findByRole('option', { name: /#51 · 207, 208/ }));
+    let acknowledge!: () => void;
+    const reply = new Promise<void>((resolve) => { acknowledge = resolve; });
+    vi.mocked(api.post).mockImplementationOnce(async () => {
+      await reply;
+      return { data: { status: 'displayed', audio_status: 'blocked' } } as Awaited<ReturnType<typeof api.post>>;
+    });
+    fireEvent.click(screen.getByText('Тест вызова'));
+    expect(api.post).toHaveBeenCalledWith('/admin/display/boards/2/test', { device_id: 51, test_type: 'call' });
+    if (timing === 'before') {
+      await act(async () => { acknowledge(); });
+      expect(screen.getByText('Показ подтверждён')).toBeInTheDocument();
+    }
+
+    fireEvent.click(screen.getByLabelText('Настройка монитора'));
+    fireEvent.click(await screen.findByRole('option', { name: /#51/ }));
+    fireEvent.click(screen.getByLabelText('207'));
+    fireEvent.click(screen.getByText('Сохранить кабинеты'));
+    expect(api.put).toHaveBeenCalledWith('/admin/display/boards/2/devices/51/cabinets', { cabinets: ['208'] });
+    expect(await screen.findByText(/#51 · 208/)).toBeInTheDocument();
+    if (timing === 'after') await act(async () => { acknowledge(); });
+    expect(screen.queryByText('Показ подтверждён')).not.toBeInTheDocument();
+    expect(screen.queryByText('Браузер заблокировал звук')).not.toBeInTheDocument();
+
+    vi.mocked(api.post).mockResolvedValueOnce({ data: { status: 'displayed' } });
+    fireEvent.click(screen.getByText('Тест вызова'));
+    expect(await screen.findByText('Показ подтверждён')).toBeInTheDocument();
+  });
+
+  it('distinguishes same-name monitors by ID and rooms, tests the chosen ID and reports its acknowledgment', async () => {
+    await renderScreen();
+    expect(screen.getAllByText('Данные пока не собираются')).toHaveLength(2);
+    await userEvent.click(screen.getByRole('button', { name: 'Профиль табло' }));
+    await userEvent.click(await screen.findByRole('option', { name: 'Синтетический кабинет' }));
+    await waitFor(() => expect(api.get).toHaveBeenCalledWith('/admin/display/boards/2/devices'));
+    await userEvent.click(screen.getByRole('button', { name: 'Монитор для теста' }));
+    expect(screen.queryByRole('option', { name: /Отозванный монитор/ })).not.toBeInTheDocument();
+    expect(screen.getByRole('option', { name: /Синтетический монитор · #53 · Все кабинеты/ })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('option', { name: /Синтетический монитор · #51 · 207, 208/ }));
+
+    vi.mocked(api.post).mockResolvedValueOnce({ data: { status: 'unconfirmed' } });
+    await userEvent.click(screen.getByRole('button', { name: 'Тест вызова' }));
+    expect(api.post).toHaveBeenCalledWith('/admin/display/boards/2/test', {
+      device_id: 51, test_type: 'call',
+    });
+    expect(await screen.findByText('Подтверждение не получено')).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Монитор для теста' }));
+    await userEvent.click(screen.getByRole('option', { name: /Синтетический монитор · #53 · Все кабинеты/ }));
+    expect(screen.queryByText('Подтверждение не получено')).not.toBeInTheDocument();
+    vi.mocked(api.post).mockResolvedValueOnce({ data: { status: 'displayed', audio_status: 'blocked' } });
+    await userEvent.click(screen.getByRole('button', { name: 'Тест вызова' }));
+    expect(api.post).toHaveBeenLastCalledWith('/admin/display/boards/2/test', {
+      device_id: 53, test_type: 'call',
+    });
+    expect(await screen.findByText('Показ подтверждён')).toBeInTheDocument();
+    expect(screen.getByText('Браузер заблокировал звук')).toBeInTheDocument();
   });
 });

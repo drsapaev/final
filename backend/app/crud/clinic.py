@@ -567,12 +567,16 @@ def update_schedule(
 
 
 def update_weekly_schedule(
-    db: Session, doctor_id: int, schedules: list[dict]
+    db: Session, doctor_id: int, schedules: list[dict], *, only_if_empty: bool = False
 ) -> list[Schedule]:
     """Обновить недельное расписание врача"""
     _lock_doctor_schedule_mutation(db, doctor_id)
-    # Деактивируем старые расписания
-    db.query(Schedule).filter(Schedule.doctor_id == doctor_id).update({"active": False})
+    if only_if_empty:
+        # Check inside the same lock as all other schedule and slot writers.
+        if get_doctor_schedules(db, doctor_id):
+            raise HTTPException(status_code=409, detail="Doctor already has a schedule")
+    else:
+        db.query(Schedule).filter(Schedule.doctor_id == doctor_id).update({"active": False})
 
     # Создаем новые
     new_schedules = []

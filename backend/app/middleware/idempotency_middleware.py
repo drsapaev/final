@@ -119,7 +119,11 @@ def _is_display_device_idempotency_exempt(method: str, path: str) -> bool:
     if method.upper() != "POST":
         return False
     normalized_path = path.rstrip("/") or "/"
-    return normalized_path == _DISPLAY_DEVICE_TOKEN_PATH or bool(
+    return normalized_path in {
+        _DISPLAY_DEVICE_TOKEN_PATH,
+        _DISPLAY_DEVICE_TOKEN_PATH + "/pair",
+        _DISPLAY_DEVICE_TOKEN_PATH + "/pair/poll",
+    } or bool(
         _DISPLAY_DEVICE_ISSUANCE_PATH.fullmatch(normalized_path)
     )
 

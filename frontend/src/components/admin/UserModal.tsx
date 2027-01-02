@@ -30,6 +30,8 @@ interface UserModalUser {
 }
 
 interface UserModalProps {
+  staffOnly?: boolean;
+  saveFailed?: boolean;
   isOpen: boolean;
   onClose: () => void;
   user?: UserModalUser | null;
@@ -142,6 +144,8 @@ const FormField = ({
 );
 
 const UserModal = ({
+  staffOnly = false,
+  saveFailed = false,
   isOpen,
   onClose,
   user = null,
@@ -156,7 +160,7 @@ const UserModal = ({
     username: '',
     email: '',
     full_name: '',
-    role: 'Patient',
+    role: staffOnly ? '' : 'Patient',
     is_active: true,
     password: '',
     confirmPassword: '',
@@ -212,7 +216,7 @@ const UserModal = ({
   // mode. Edit mode keeps the user's current (possibly legacy) role so a
   // plain save does not silently migrate the role.
   const createRoleOptions = baseRoleOptions.filter(
-    (option) => !isLegacyDoctorRoleValue(String(option.value))
+    (option) => !isLegacyDoctorRoleValue(String(option.value)) && (!staffOnly || option.value !== 'Patient')
   );
   const roleOptions = user && !createRoleOptions.some((option) => option.value === user.role)
     ? [...createRoleOptions, { value: user.role as string, label: user.role as string }]
@@ -310,7 +314,7 @@ const UserModal = ({
           username: '',
           email: '',
           full_name: '',
-          role: 'Patient',
+          role: staffOnly ? '' : 'Patient',
           is_active: true,
           password: '',
           confirmPassword: '',
@@ -323,10 +327,17 @@ const UserModal = ({
       }
       setErrors({});
     }
-  }, [isOpen, user]);
+  }, [isOpen, user, staffOnly]);
 
   const validateForm = () => {
     const newErrors: Record<string, string> = {};
+
+    if (staffOnly && !createRoleOptions.some(r => r.value === formData.role)) {
+      newErrors.role = t('admin2.umdl_field_role');
+    }
+    if (staffOnly && isDoctorOnboarding && !formData.full_name.trim()) {
+      newErrors.full_name = t('admin2.umdl_field_full_name');
+    }
 
     if (!formData.username.trim()) {
       newErrors.username = t('admin2.umdl_err_username_required');
@@ -467,6 +478,7 @@ const UserModal = ({
       closable
     >
       <form onSubmit={handleSubmit}>
+        {saveFailed && <p role="alert">{t('clinicWizard.accountError')}</p>}
         {/* Username */}
         <FormField
           label={t('admin2.umdl_field_username')}
@@ -485,7 +497,7 @@ const UserModal = ({
         </FormField>
 
         {/* Full Name */}
-        <FormField label={t('admin2.umdl_field_full_name')}>
+        <FormField label={t('admin2.umdl_field_full_name')} error={errors.full_name}>
           <Input
             type="text"
             value={formData.full_name}
@@ -512,8 +524,10 @@ const UserModal = ({
         </FormField>
 
         {/* Role */}
-        <FormField label={t('admin2.umdl_field_role')} icon={Shield}>
+        <FormField label={t('admin2.umdl_field_role')} icon={Shield} error={errors.role}>
           <Select
+            aria-label={t('admin2.umdl_field_role')}
+            placeholder={t('clinicWizard.choose')}
             value={formData.role}
             onValueChange={(value) => handleChange('role', value)}
             options={roleOptions}

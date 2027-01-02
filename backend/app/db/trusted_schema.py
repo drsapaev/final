@@ -35,6 +35,17 @@ def _names(values: object) -> tuple[str, ...]:
     return names
 
 
+# Project each owner's complete transitive non-superuser membership in the
+# same snapshot as its identity. A privileged member produces NULL, which
+# can never match the validated string allowlist, even if explicitly named.
+_OWNER_MEMBERS_SQL = """
+    ARRAY(SELECT CASE WHEN m.rolbypassrls OR m.rolcreaterole OR m.rolcreatedb OR m.rolreplication
+                      THEN NULL ELSE CAST(m.rolname AS pg_catalog.text) END
+          FROM pg_catalog.pg_roles m WHERE m.oid<>o.oid AND NOT m.rolsuper
+            AND pg_catalog.pg_has_role(m.oid,o.oid,'MEMBER')) AS owner_members
+"""
+
+
 def _check_owner_members(db: Session, owner_oid: int, expected: tuple[str, ...]) -> None:
     actual = db.execute(text("""
       SELECT r.rolname,r.rolbypassrls,r.rolcreaterole,r.rolcreatedb,r.rolreplication
@@ -52,6 +63,10 @@ def _approved_roles(
     runtime_oid: int, runtime_name: str, role_groups: tuple[tuple[str, ...], ...],
 ) -> dict[str, int]:
     names = set().union(*role_groups)
+    # No optional grantees to resolve. Owner, runtime, ACL and RLS checks
+    # still run in the callers on every transaction.
+    if not names:
+        return {}
     if owner_name in names or runtime_name in names:
         raise TrustedSchemaUnavailable("Trusted database schema unavailable")
     rows = db.execute(text("""
@@ -76,6 +91,8 @@ def _approved_roles(
     # Inherited access is reviewed separately for each privilege group: a
     # read-only role may not inherit an approved writer's authority.
     for group in role_groups:
+        if not group:
+            continue
         group_oids = [oids[name] for name in group]
         incoming = db.execute(text("""
           SELECT r.rolname FROM pg_catalog.pg_roles r
@@ -88,104 +105,88 @@ def _approved_roles(
     return oids
 
 
-def _verify_blacklist_visibility(
+def _verify_auth_relations(
     db: Session, *, schema: str, runtime_oid: int, runtime_name: str,
     expected_auth_owner: str | None, trusted_auth_owner_members: tuple[str, ...],
     trusted_auth_read_roles: tuple[str, ...], trusted_auth_write_roles: tuple[str, ...],
-) -> None:
-    """Hold a relation lock and prove the JTI query cannot hide a row."""
-    owner = _identifier(expected_auth_owner)
-    owner_members = _names(trusted_auth_owner_members)
-    read_roles = _names(trusted_auth_read_roles)
-    write_roles = _names(trusted_auth_write_roles)
-    if owner == runtime_name:
-        raise TrustedSchemaUnavailable("Trusted database schema unavailable")
-    quote = db.get_bind().dialect.identifier_preparer.quote_identifier
-    qualified = f"{quote(schema)}.token_blacklist"
-    # Policy and owner DDL require stronger table locks. Retain this lock until
-    # the same auth/JTI transaction commits or rolls back.
-    db.execute(text(f"LOCK TABLE {qualified} IN ACCESS SHARE MODE"))
-    relation = db.execute(text("""
-      SELECT c.oid,c.relowner,c.relkind,c.relrowsecurity,c.relforcerowsecurity,r.rolname AS owner_name,
-             pg_catalog.has_table_privilege(:runtime,c.oid,'SELECT') AS can_select,
-             EXISTS(SELECT 1 FROM pg_catalog.pg_inherits i WHERE i.inhrelid=c.oid OR i.inhparent=c.oid) AS inherited
-      FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
-      JOIN pg_catalog.pg_roles r ON r.oid=c.relowner
-      WHERE n.nspname=:schema AND c.relname='token_blacklist'
-    """), {"runtime": runtime_oid, "schema": schema}).mappings().first()
-    if (relation is None or relation["relkind"] != "r" or relation["inherited"]
-        or relation["owner_name"] != owner or relation["relowner"] == runtime_oid or not relation["can_select"]):
-        raise TrustedSchemaUnavailable("Trusted database schema unavailable")
-    _check_owner_members(db, relation["relowner"], owner_members)
-    approved = _approved_roles(db, owner_oid=relation["relowner"], owner_name=owner,
-                               owner_members=owner_members, runtime_oid=runtime_oid,
-                               runtime_name=runtime_name, role_groups=(read_roles, write_roles))
-    grants = db.execute(text("""
-      SELECT a.grantee,a.privilege_type,a.is_grantable FROM pg_catalog.pg_class c,
-        LATERAL pg_catalog.aclexplode(COALESCE(c.relacl,pg_catalog.acldefault('r',c.relowner))) a
-      WHERE c.oid=:oid AND a.grantee<>c.relowner
-      UNION ALL
-      SELECT a.grantee,a.privilege_type,a.is_grantable FROM pg_catalog.pg_attribute col,
-        LATERAL pg_catalog.aclexplode(col.attacl) a
-      WHERE col.attrelid=:oid AND col.attnum>0 AND NOT col.attisdropped
-        AND a.grantee<>:owner
-    """), {"oid": relation["oid"], "owner": relation["relowner"]}).all()
-    readers = {runtime_oid, *(approved[name] for name in read_roles)}
-    writers = {runtime_oid, *(approved[name] for name in write_roles)}
-    if any(grant.is_grantable or grant.grantee not in (readers if grant.privilege_type == "SELECT" else writers)
-           for grant in grants):
-        raise TrustedSchemaUnavailable("Trusted database schema unavailable")
-    if relation["relrowsecurity"]:
-        policies = db.execute(text("""
-          SELECT p.polpermissive,pg_catalog.pg_get_expr(p.polqual,p.polrelid) AS predicate
-          FROM pg_catalog.pg_policy p WHERE p.polrelid=:oid AND p.polcmd IN ('r','*')
-            AND (0=ANY(p.polroles) OR :runtime=ANY(p.polroles))
-        """), {"oid": relation["oid"], "runtime": runtime_oid}).mappings().all()
-        if (any(not policy["polpermissive"] for policy in policies)
-            or not any(policy["polpermissive"] and policy["predicate"] == "true" for policy in policies)):
-            raise TrustedSchemaUnavailable("Trusted database schema unavailable")
-
-
-def _verify_users_integrity(
-    db: Session, *, schema: str, runtime_oid: int, runtime_name: str,
     expected_users_owner: str | None, trusted_users_owner_members: tuple[str, ...],
     trusted_users_write_roles: tuple[str, ...],
 ) -> None:
-    """Fence unauthorized writes to identity, privileges and auth epochs."""
-    owner = _identifier(expected_users_owner)
-    owner_members = _names(trusted_users_owner_members)
-    write_roles = _names(trusted_users_write_roles)
-    if owner == runtime_name:
+    """Read both tables together but check owners and grantees independently."""
+    owners = {
+        "token_blacklist": (_identifier(expected_auth_owner), _names(trusted_auth_owner_members)),
+        "users": (_identifier(expected_users_owner), _names(trusted_users_owner_members)),
+    }
+    if any(owner == runtime_name for owner, _ in owners.values()):
         raise TrustedSchemaUnavailable("Trusted database schema unavailable")
-    quote = db.get_bind().dialect.identifier_preparer.quote_identifier
-    db.execute(text(f"LOCK TABLE {quote(schema)}.users IN ACCESS SHARE MODE"))
-    relation = db.execute(text("""
-      SELECT c.oid,c.relowner,c.relkind,r.rolname AS owner_name,
+
+    # Policy and owner DDL require stronger locks. Keep the existing acquisition
+    # order and retain both locks until this transaction commits or rolls back.
+    quoted = db.get_bind().dialect.identifier_preparer.quote_identifier(schema)
+    db.execute(text(f"LOCK TABLE {quoted}.token_blacklist, {quoted}.users IN ACCESS SHARE MODE"))
+    # Check both ACL levels and the blacklist's active read policies in the
+    # same post-lock snapshot. A grant option becomes NULL, which cannot
+    # match an approved OID. Selective users reads are intentionally allowed.
+    rows = db.execute(text(f"""
+      SELECT c.relname,c.oid,c.relowner,c.relkind,c.relrowsecurity,o.rolname AS owner_name,
              pg_catalog.has_table_privilege(:runtime,c.oid,'SELECT') AS can_select,
-             EXISTS(SELECT 1 FROM pg_catalog.pg_inherits i WHERE i.inhrelid=c.oid OR i.inhparent=c.oid) AS inherited
+             EXISTS(SELECT 1 FROM pg_catalog.pg_inherits i WHERE i.inhrelid=c.oid OR i.inhparent=c.oid) AS inherited,
+             acl.readers,acl.writers,
+             CASE WHEN c.relname='token_blacklist' AND c.relrowsecurity THEN (
+               SELECT pg_catalog.bool_and(p.polpermissive) AND
+                      pg_catalog.bool_or(p.polpermissive AND pg_catalog.pg_get_expr(p.polqual,p.polrelid)='true')
+               FROM pg_catalog.pg_policy p WHERE p.polrelid=c.oid AND p.polcmd IN ('r','*')
+                 AND (0=ANY(p.polroles) OR :runtime=ANY(p.polroles))
+             ) ELSE true END AS visible,
+             {_OWNER_MEMBERS_SQL}
       FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
-      JOIN pg_catalog.pg_roles r ON r.oid=c.relowner
-      WHERE n.nspname=:schema AND c.relname='users'
-    """), {"runtime": runtime_oid, "schema": schema}).mappings().first()
-    if (relation is None or relation["relkind"] != "r" or relation["inherited"]
-        or relation["owner_name"] != owner or relation["relowner"] == runtime_oid or not relation["can_select"]):
+      JOIN pg_catalog.pg_roles o ON o.oid=c.relowner
+      CROSS JOIN LATERAL (
+        SELECT pg_catalog.array_agg(CASE WHEN NOT g.is_grantable THEN g.grantee END)
+                 FILTER (WHERE g.privilege_type='SELECT') AS readers,
+               pg_catalog.array_agg(CASE WHEN NOT g.is_grantable THEN g.grantee END)
+                 FILTER (WHERE g.privilege_type<>'SELECT') AS writers
+        FROM (
+          SELECT * FROM pg_catalog.aclexplode(COALESCE(c.relacl,pg_catalog.acldefault('r',c.relowner)))
+          UNION ALL
+          SELECT a.* FROM pg_catalog.pg_attribute col, LATERAL pg_catalog.aclexplode(col.attacl) a
+          WHERE col.attrelid=c.oid AND col.attnum>0 AND NOT col.attisdropped
+        ) g
+        WHERE g.grantee<>c.relowner
+      ) acl
+      WHERE n.nspname=:schema AND c.relname IN ('token_blacklist','users')
+    """), {"runtime": runtime_oid, "schema": schema}).mappings()
+    relations = {row["relname"]: row for row in rows}
+    if relations.keys() != owners.keys():
         raise TrustedSchemaUnavailable("Trusted database schema unavailable")
-    _check_owner_members(db, relation["relowner"], owner_members)
-    approved = _approved_roles(db, owner_oid=relation["relowner"], owner_name=owner,
-                               owner_members=owner_members, runtime_oid=runtime_oid,
-                               runtime_name=runtime_name, role_groups=(write_roles,))
-    grants = db.execute(text("""
-      SELECT a.grantee,a.is_grantable FROM pg_catalog.pg_class c,
-        LATERAL pg_catalog.aclexplode(COALESCE(c.relacl,pg_catalog.acldefault('r',c.relowner))) a
-      WHERE c.oid=:oid AND a.privilege_type<>'SELECT' AND a.grantee<>c.relowner
-      UNION ALL
-      SELECT a.grantee,a.is_grantable FROM pg_catalog.pg_attribute col,
-        LATERAL pg_catalog.aclexplode(col.attacl) a
-      WHERE col.attrelid=:oid AND col.attnum>0 AND NOT col.attisdropped
-        AND a.privilege_type<>'SELECT' AND a.grantee<>:owner
-    """), {"oid": relation["oid"], "owner": relation["relowner"]}).all()
-    allowed = {runtime_oid, *(approved[name] for name in write_roles)}
-    if any(grant.grantee not in allowed or grant.is_grantable for grant in grants):
+    for name, (owner, members) in owners.items():
+        relation = relations[name]
+        if (relation["relkind"] != "r" or relation["inherited"] or not relation["can_select"]
+            or relation["owner_name"] != owner or relation["relowner"] == runtime_oid
+            or set(relation["owner_members"]) != set(members)):
+            raise TrustedSchemaUnavailable("Trusted database schema unavailable")
+
+    blacklist, users = relations["token_blacklist"], relations["users"]
+    read_roles = _names(trusted_auth_read_roles)
+    write_roles = _names(trusted_auth_write_roles)
+    user_roles = _names(trusted_users_write_roles)
+    approved = _approved_roles(
+        db, owner_oid=blacklist["relowner"], owner_name=blacklist["owner_name"],
+        owner_members=owners["token_blacklist"][1], runtime_oid=runtime_oid,
+        runtime_name=runtime_name, role_groups=(read_roles, write_roles),
+    )
+    user_writers = _approved_roles(
+        db, owner_oid=users["relowner"], owner_name=users["owner_name"],
+        owner_members=owners["users"][1], runtime_oid=runtime_oid,
+        runtime_name=runtime_name, role_groups=(user_roles,),
+    )
+    readers = {runtime_oid, *(approved[name] for name in read_roles)}
+    writers = {runtime_oid, *(approved[name] for name in write_roles)}
+    allowed_users = {runtime_oid, *user_writers.values()}
+    if (not blacklist["visible"]
+        or not set(blacklist["readers"] or ()).issubset(readers)
+        or not set(blacklist["writers"] or ()).issubset(writers)
+        or not set(users["writers"] or ()).issubset(allowed_users)):
         raise TrustedSchemaUnavailable("Trusted database schema unavailable")
 
 
@@ -215,7 +216,7 @@ def pin_application_schema(
         raise TrustedSchemaUnavailable("Trusted database schema unavailable")
     members = _names(trusted_owner_members)
     try:
-        row = db.execute(text("""
+        row = db.execute(text(f"""
           SELECT n.oid AS schema_oid,n.nspowner,o.rolname AS owner_name,
                  r.oid AS runtime_oid,r.rolcanlogin,r.rolsuper,r.rolbypassrls,
                  r.rolcreaterole,r.rolcreatedb,r.rolreplication,
@@ -224,7 +225,11 @@ def pin_application_schema(
                  pg_catalog.has_schema_privilege(r.oid,n.oid,'USAGE') AS can_use_schema,
                  EXISTS(SELECT 1 FROM pg_catalog.aclexplode(
                    COALESCE(n.nspacl,pg_catalog.acldefault('n',n.nspowner))) a
-                   WHERE a.privilege_type='CREATE' AND a.grantee<>n.nspowner) AS unsafe_create
+                   WHERE a.privilege_type='CREATE' AND a.grantee<>n.nspowner) AS unsafe_create,
+                 EXISTS(SELECT 1 FROM pg_catalog.pg_roles m WHERE m.oid<>r.oid AND (
+                   (NOT m.rolsuper AND pg_catalog.pg_has_role(m.oid,r.oid,'MEMBER')) OR
+                   pg_catalog.pg_has_role(r.oid,m.oid,'MEMBER'))) AS unsafe_runtime_membership,
+                 {_OWNER_MEMBERS_SQL}
           FROM pg_catalog.pg_namespace n
           JOIN pg_catalog.pg_roles o ON o.oid=n.nspowner
           JOIN pg_catalog.pg_roles r ON r.rolname=:runtime
@@ -240,14 +245,8 @@ def pin_application_schema(
         # nonadministrative NOLOGIN capability owners, whose table privileges
         # are not visible from role attributes alone. Superusers remain the
         # trusted database-admin boundary.
-        unsafe_runtime_membership = db.execute(text("""
-          SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_roles r WHERE r.oid<>:runtime_oid AND (
-            (NOT r.rolsuper AND pg_catalog.pg_has_role(r.oid,:runtime_oid,'MEMBER')) OR
-            pg_catalog.pg_has_role(:runtime_oid,r.oid,'MEMBER')))
-        """), {"runtime_oid": row["runtime_oid"]}).scalar_one()
-        if unsafe_runtime_membership:
+        if row["unsafe_runtime_membership"] or set(row["owner_members"]) != set(members):
             raise TrustedSchemaUnavailable("Trusted database schema unavailable")
-        _check_owner_members(db, row["nspowner"], members)
         quoted = dialect.identifier_preparer.quote_identifier(name)
         db.execute(text("SELECT pg_catalog.set_config('search_path',:path,true)"),
                    {"path": f"pg_catalog, {quoted}, pg_temp"})
@@ -259,13 +258,10 @@ def pin_application_schema(
         expected = ["pg_catalog", name] + ([state["temp"]] if state["temp"] else [])
         if list(state["actual"]) != expected:
             raise TrustedSchemaUnavailable("Trusted database schema unavailable")
-        _verify_blacklist_visibility(
+        _verify_auth_relations(
             db, schema=name, runtime_oid=row["runtime_oid"], runtime_name=runtime,
             expected_auth_owner=expected_auth_owner, trusted_auth_owner_members=trusted_auth_owner_members,
             trusted_auth_read_roles=trusted_auth_read_roles, trusted_auth_write_roles=trusted_auth_write_roles,
-        )
-        _verify_users_integrity(
-            db, schema=name, runtime_oid=row["runtime_oid"], runtime_name=runtime,
             expected_users_owner=expected_users_owner, trusted_users_owner_members=trusted_users_owner_members,
             trusted_users_write_roles=trusted_users_write_roles,
         )

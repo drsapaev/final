@@ -102,6 +102,16 @@ def test_cart_groups_all_dates_but_not_another_cart(
     assert first.status_code == 200, first.text
     ids = first.json()["visit_ids"]
     assert len(ids) == 2
+    details = first.json()["created_visits"]
+    assert [row["visit_id"] for row in details] == ids
+    assert [row["visit_date"] for row in details] == [
+        future.isoformat(),
+        (future + timedelta(days=1)).isoformat(),
+    ]
+    for row in details:
+        assert row["patient_name"] == test_patient.short_name()
+        assert row["doctor_name"] == "Без врача"
+        assert [item["name"] for item in row["services"]] == [service.name]
     visits = [db_session.get(Visit, visit_id) for visit_id in ids]
     assert all(v.patient_id == patient_id for v in visits)
     assert visits[0].encounter_id is not None

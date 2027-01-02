@@ -16,7 +16,7 @@
  * portal только при открытии), поэтому тест открывает dropdown кликом по
  * триггеру и читает метки опций (t-мок возвращает ключи 1:1 значениям).
  */
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('../../../i18n/useTranslation', () => ({
@@ -76,6 +76,24 @@ describe('CashPaymentModal — CSH-FE-039 method provenance', () => {
       .map((o) => o.textContent);
     expect(optionLabels).not.toContain('payment.pay_cash_method_click');
     expect(optionLabels).not.toContain('payment.pay_cash_method_payme');
+  });
+
+  it.each(['card', 'cash'])('submits the selected %s method as a value for grouped payments', async (method) => {
+    const process = vi.fn().mockResolvedValue(undefined);
+    const grouped = { ...visit, visit_ids: [1, 2], can_create_grouped_payment: true };
+    render(<CashPaymentModal appointment={grouped} onProcessPayment={process} onClose={vi.fn()} />);
+    openMethodDropdown();
+    fireEvent.click(screen.getByRole('option', { name: 'payment.pay_cash_method_card' }));
+    if (method === 'cash') {
+      openMethodDropdown();
+      fireEvent.click(screen.getByRole('option', { name: 'payment.pay_cash_method_cash' }));
+      fireEvent.change(screen.getByLabelText('payment.pay_cash_received_aria'), { target: { value: '50000' } });
+    }
+    const amount = screen.getByLabelText('payment.pay_cash_amount_aria');
+    fireEvent.change(amount, { target: { value: '50000' } });
+    expect(screen.getByLabelText('payment.pay_cash_method_aria').textContent).toContain(`payment.pay_cash_method_${method}`);
+    fireEvent.submit(amount.closest('form')!);
+    await waitFor(() => expect(process).toHaveBeenCalledWith(grouped, expect.objectContaining({ method, amount: 50000 })));
   });
 
   it('defaults to cash (trigger shows the cash label before opening)', () => {

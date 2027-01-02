@@ -170,6 +170,21 @@ describe('DoctorQueuePanel', () => {
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
+  it('shows the actual specialty on a callable desk queue without an opening timestamp', async () => {
+    apiGet.mockImplementation(async (url: string) => {
+      if (url.endsWith('/my-info')) return { data: { id: 7, specialty: 'neurology' } };
+      return { data: {
+        queue_exists: true, opened_at: null, doctor: { specialty: 'neurology' },
+        entries: [{ id: 11, number: 1, patient_name: 'SYNTHETIC', source: 'desk',
+          status: 'waiting', can_call: true, available_actions: ['call'] }],
+      } };
+    });
+    render(<DoctorQueuePanel specialty="neurology" />);
+    expect(await screen.findByText('Неврология')).toBeVisible();
+    expect(screen.getByText('Вызвать')).toBeVisible();
+    expect(screen.queryByText('Не открыта')).toBeNull();
+  });
+
   it('labels diagnosis, no-show and unknown queue states without treating them as waiting', async () => {
     apiGet.mockImplementation(async (url: string) => {
       if (url.endsWith('/my-info')) return { data: { id: 7, specialty: 'cardiology' } };

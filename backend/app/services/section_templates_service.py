@@ -125,7 +125,7 @@ class DoctorSectionTemplatesService:
                 return new_template
 
         except Exception as e:
-            logger.error(f"Error in learn_from_signed_emr: {e}")
+            logger.error("Error in learn_from_signed_emr (%s)", type(e).__name__)
             self.db.rollback()
             return None
 
@@ -331,7 +331,7 @@ class DoctorSectionTemplatesService:
             return True, "Закреплён"
 
         except Exception as e:
-            logger.error(f"Error in pin_template: {e}")
+            logger.error("Error in pin_template (%s)", type(e).__name__)
             self.db.rollback()
             return False, str(e)
 
@@ -361,7 +361,7 @@ class DoctorSectionTemplatesService:
             return True, "Откреплён"
 
         except Exception as e:
-            logger.error(f"Error in unpin_template: {e}")
+            logger.error("Error in unpin_template (%s)", type(e).__name__)
             self.db.rollback()
             return False, str(e)
 
@@ -487,7 +487,7 @@ class DoctorSectionTemplatesService:
                 return None, f"Неизвестный режим: {mode}"
 
         except Exception as e:
-            logger.error(f"Error in update_template: {e}")
+            logger.error("Error in update_template (%s)", type(e).__name__)
             self.db.rollback()
             return None, str(e)
 
@@ -513,6 +513,6 @@ class DoctorSectionTemplatesService:
                 return False, "Не найден"
 
         except Exception as e:
-            logger.error(f"Error in delete_template: {e}")
+            logger.error("Error in delete_template (%s)", type(e).__name__)
             self.db.rollback()
             return False, str(e)

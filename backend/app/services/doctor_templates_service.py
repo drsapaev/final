@@ -83,17 +83,8 @@ class DoctorTemplatesService:
                     existing.is_deleted = False
                     existing.deleted_at = None
                     logger.info(f"Restored soft-deleted template: {existing.id}")
-                # Обновляем ICD код если изменился (один шаблон может применяться к разным диагнозам)
-                if existing.icd10_code != icd10_code:
-                    logger.info(
-                        f"Template {existing.id} used for different ICD: "
-                        f"{existing.icd10_code} -> {icd10_code}"
-                    )
                 await self.db.commit()
-                logger.info(
-                    f"Updated treatment template: doctor={doctor_id}, "
-                    f"icd10={icd10_code}, usage_count={existing.usage_count}"
-                )
+                logger.info("Updated treatment template")
                 return existing
             else:
                 # Создаем новый шаблон
@@ -110,14 +101,11 @@ class DoctorTemplatesService:
                 self.db.add(template)
                 await self.db.commit()
                 await self.db.refresh(template)
-                logger.info(
-                    f"Created treatment template: doctor={doctor_id}, "
-                    f"icd10={icd10_code}, id={template.id}"
-                )
+                logger.info("Created treatment template")
                 return template
 
         except Exception as e:
-            logger.error(f"Error learning treatment pattern: {e}")
+            logger.error("Error learning treatment pattern (%s)", type(e).__name__)
             await self.db.rollback()
             return None
 
@@ -197,7 +185,7 @@ class DoctorTemplatesService:
             )
 
         except Exception as e:
-            logger.error(f"Error fetching treatment templates: {e}")
+            logger.error("Error fetching treatment templates (%s)", type(e).__name__)
             return DoctorTreatmentTemplatesListResponse(
                 source="doctor_history",
                 icd10_code=icd10_code,
@@ -238,7 +226,7 @@ class DoctorTemplatesService:
             return False
 
         except Exception as e:
-            logger.error(f"Error deleting treatment template: {e}")
+            logger.error("Error deleting treatment template (%s)", type(e).__name__)
             await self.db.rollback()
             return False
 
@@ -277,7 +265,7 @@ class DoctorTemplatesService:
             ]
 
         except Exception as e:
-            logger.error(f"Error fetching all templates: {e}")
+            logger.error("Error fetching all templates (%s)", type(e).__name__)
             return []
 
     # ============== Pin/Unpin Methods ==============
@@ -337,7 +325,7 @@ class DoctorTemplatesService:
             return True
 
         except Exception as e:
-            logger.error(f"Error pinning template: {e}")
+            logger.error("Error pinning template (%s)", type(e).__name__)
             await self.db.rollback()
             return False
 
@@ -366,7 +354,7 @@ class DoctorTemplatesService:
             return True
 
         except Exception as e:
-            logger.error(f"Error unpinning template: {e}")
+            logger.error("Error unpinning template (%s)", type(e).__name__)
             await self.db.rollback()
             return False
 
@@ -459,7 +447,7 @@ class DoctorTemplatesService:
                 return original
 
         except Exception as e:
-            logger.error(f"Error updating template: {e}")
+            logger.error("Error updating template (%s)", type(e).__name__)
             await self.db.rollback()
             return None
 

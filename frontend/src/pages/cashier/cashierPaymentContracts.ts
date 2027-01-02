@@ -13,24 +13,35 @@
  *    grouped-payment allocation via /cashier/payments/grouped)
  */
 
-import { api } from '../../api/client';  // PR-53: replace raw fetch with axios
+import { api, type AuthSessionRequestConfig } from '../../api/client';  // PR-53: replace raw fetch with axios
 import type { Appointment } from '../../types/domain/clinic';
 import tokenManager from '../../utils/tokenManager';
-import { formatRegistrarDate, formatRegistrarTime, parseRegistrarTimestamp } from '../../utils/dateUtils';
+import { formatRegistrarDate, formatRegistrarTime, parseRegistrarTimestamp, getLocalDateString } from '../../utils/dateUtils';
 
-// Функция для получения даты в формате YYYY-MM-DD
-export const getLocalDateString = (date = new Date()) => {
-  const d = new Date(date);
-  const year = d.getFullYear();
-  const month = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  return `${year}-${month}-${day}`;
-};
+export { getLocalDateString };
 
 // STRAT#31 i18n: minimal translation fn signature accepted by the helpers below.
 // The real `t` from useTranslation accepts (key, params?) and returns string;
 // this loose signature keeps the helpers decoupled from the i18n adapter.
 export type CashierTranslationFn = (key: string, params?: Record<string, unknown>) => string;
+
+export type RefundTarget = { visit_service_id: number } | { whole_remaining: true };
+
+export interface CashierRefundOptions {
+  payment_id: number;
+  remaining_amount: string;
+  requires_selection: boolean;
+  lines: { visit_service_id: number; name: string; line_total: string; refundable_amount: string }[];
+}
+
+export async function loadRefundOptions(paymentId: number | string): Promise<CashierRefundOptions> {
+  const { data } = await api.get<CashierRefundOptions>(`/cashier/payments/${paymentId}/refund-options`);
+  if (data.payment_id !== Number(paymentId) || !data.requires_selection || !Array.isArray(data.lines) ||
+      !(Number(data.remaining_amount) > 0)) {
+    throw new Error('Invalid cashier refund options');
+  }
+  return data;
+}
 
 // Shape of a payment row surfaced by the cashier/payments endpoints.
 // All fields are optional because the backend returns different shapes for
@@ -59,7 +70,9 @@ export interface CashierPaymentRow {
   patient_name?: unknown;
   patient_phone?: string;
   patient_id?: string | number;
-  refunded_amount?: number;
+  refunded_amount?: number | string;
+  refundable_amount?: number | string;
+  refund_requires_selection?: boolean;
   available_actions?: unknown[];
   can_cancel?: boolean;
   can_refund?: boolean;
@@ -162,19 +175,17 @@ export const generateCashierClientRequestId = (): string => {
 // UX Audit #1.4: Quick date presets for typical financial reporting ranges.
 // Replaces single "Сегодня" button with a 4-option segmented control.
 // Saves cashier clicks when reconciling shifts (typical: «Вчера» / «Неделя»).
-export const shiftDay = (days: number) => {
-  const d = new Date();
-  d.setDate(d.getDate() + days);
-  return getLocalDateString(d);
+export const shiftDay = (days: number, today = getLocalDateString()) => {
+  const date = new Date(today + 'T00:00:00Z');
+  date.setUTCDate(date.getUTCDate() + days);
+  return date.toISOString().slice(0, 10);
 };
 
-// STRAT#31 i18n: DATE_PRESETS uses stable `id` for option value matching.
-// The user-visible label is computed inside the component via tI18n('cashier.range_<id>').
 export const DATE_PRESETS = [
-  { id: 'today',   getRange: () => ({ from: getLocalDateString(), to: getLocalDateString() }) },
-  { id: 'yesterday', getRange: () => ({ from: shiftDay(-1), to: shiftDay(-1) }) },
-  { id: 'week',    getRange: () => ({ from: shiftDay(-6), to: getLocalDateString() }) },
-  { id: 'month',   getRange: () => ({ from: shiftDay(-29), to: getLocalDateString() }) },
+  { id: 'today', getRange: (day = getLocalDateString()) => ({ from: day, to: day }) },
+  { id: 'yesterday', getRange: (day = getLocalDateString()) => ({ from: shiftDay(-1, day), to: shiftDay(-1, day) }) },
+  { id: 'week', getRange: (day = getLocalDateString()) => ({ from: shiftDay(-6, day), to: day }) },
+  { id: 'month', getRange: (day = getLocalDateString()) => ({ from: shiftDay(-29, day), to: day }) },
 ];
 
 // Вспомогательная функция для создания прозрачного цвета была удалена (MEDIUM #14 dead code cleanup)
@@ -455,6 +466,47 @@ export const createGroupedCashierPayment = async (appointment: Appointment, paym
 
   return response.data;
 };
+
+// Memory only, scoped to the active cashier panel. Never place payment
+// details or patient identifiers in a browser store or a query string.
+export interface UncertainPayment {
+  session: number;
+  patientId: number;
+  visitIds: number[];
+  grouped: boolean;
+  payment: CashierPaymentData;
+}
+
+// The wire DTO uses integer IDs, while legacy Appointment rows can
+// carry branded decimal strings. Treat both as the same patient.
+export function cashierPatientId(row: Appointment | null): number | undefined {
+  const raw = row?.patient_id;
+  if (!/^[1-9]\d*$/.test(String(raw))) return undefined;
+  const id = Number(raw);
+  return Number.isSafeInteger(id) ? id : undefined;
+}
+
+export function matchesCashierRow(attempt: UncertainPayment, row: Appointment) {
+  const ids = resolveCashierVisitIds(row);
+  return attempt.patientId === cashierPatientId(row) &&
+    attempt.grouped === isBackendGroupedCashierPayment(row) &&
+    ids.length === attempt.visitIds.length && ids.every(id => attempt.visitIds.includes(id));
+}
+
+export async function checkCashierReceipt(attempt: UncertainPayment): Promise<boolean> {
+  const { payment, grouped, patientId, visitIds } = attempt;
+  const config: AuthSessionRequestConfig = { expectedAuthSessionGeneration: attempt.session };
+  const { data } = await api.post<{ confirmed: boolean }>('/cashier/payment-receipts/check', {
+    client_request_id: payment.client_request_id,
+    endpoint: grouped ? 'grouped' : 'single',
+    patient_id: patientId,
+    visit_ids: visitIds,
+    amount: payment.amount,
+    method: payment.method,
+  }, config);
+  if (typeof data?.confirmed !== 'boolean') throw new Error('Invalid cashier receipt status');
+  return data.confirmed;
+}
 
 export const PAYMENT_ACTION_CAN_FIELD = {
   cancel: 'can_cancel',

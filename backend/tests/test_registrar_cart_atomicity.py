@@ -27,7 +27,7 @@ from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import event, select
 from sqlalchemy.orm import Session
 
 from app.api.v1.endpoints.registrar_wizard import _cart as cart_module
@@ -35,8 +35,8 @@ from app.crud.clinic import clinic_today
 from app.models.all_free_request import AllFreeRequest
 from app.models.clinic import ClinicSettings
 from app.models.online_queue import DailyQueue, OnlineQueueEntry, QueueResource
-from app.models.payment import Payment
 from app.models.patient_access_audit import PatientAccessAuditLog
+from app.models.payment import Payment
 from app.models.payment_invoice import PaymentInvoice, PaymentInvoiceVisit
 from app.models.service import Service
 from app.models.visit import Visit, VisitService
@@ -691,6 +691,81 @@ def test_cart_response_carries_scoped_price_for_issued_queue(
     assert assignment["queue_tag"] == tag
     assert assignment["number"] > 0
     assert Decimal(assignment["service_price"]) == Decimal(unit_price) * 2
+
+
+def test_quoted_cart_locks_catalog_once_and_batches_issued_prices(
+    client: TestClient, db_session: Session, admin_user, test_patient
+):
+    services = []
+    for index, price in enumerate((Decimal("15"), Decimal("0"))):
+        tag = f"synthetic_ticket_{index}"
+        service = Service(
+            code=f"SYNTH-BATCH-{index}",
+            service_code=f"SYNTH-BATCH-{index}",
+            name=f"SYNTHETIC ticket {index}",
+            queue_tag=tag,
+            duration_minutes=(15, 481)[index],
+            price=price,
+            requires_doctor=False,
+            is_consultation=False,
+            active=True,
+        )
+        db_session.add_all([
+            QueueResource(code=tag, queue_tag=tag, display_name=f"SYNTHETIC {index}"),
+            service,
+        ])
+        services.append(service)
+    db_session.commit()
+
+    day = clinic_today(db_session).isoformat()
+    visits = [{**_visit(service.id), "visit_date": day} for service in services]
+    headers = _auth_headers(admin_user)
+    quote = client.post(
+        "/api/v1/registrar/cart/quote",
+        headers=headers,
+        json={"items": [visit["services"][0] for visit in visits]},
+    )
+    assert quote.status_code == 200
+    payload = _cart_payload(patient_id=test_patient.id, visits=visits)
+    payload["quote_token"] = quote.json()["quote_token"]
+    statements = []
+
+    def observe(_conn, _cursor, statement, _parameters, _context, _many):
+        statements.append(" ".join(statement.split()))
+
+    engine = db_session.get_bind()
+    event.listen(engine, "before_cursor_execute", observe)
+    try:
+        response = client.post("/api/v1/registrar/cart", headers=headers, json=payload)
+    finally:
+        event.remove(engine, "before_cursor_execute", observe)
+    assert response.status_code == 200
+    result = response.json()
+    assert len(result["visit_ids"]) == 2
+    for index, visit_id in enumerate(result["visit_ids"]):
+        [ticket] = result["queue_numbers"][str(visit_id)]
+        assert ticket["queue_tag"] == services[index].queue_tag
+        assert Decimal(ticket["service_price"]) == services[index].price
+
+    assert sum("ORDER BY services.id" in sql for sql in statements) == 1
+    # Durations use the same locked catalog as prices, including the limit
+    # on out-of-range durations. No individual service re-read per line.
+    assert not any(
+        "FROM services WHERE services.id =" in sql and "services.active IS" in sql
+        for sql in statements
+    )
+    assert [
+        line.duration_minutes_snapshot
+        for line in db_session.query(VisitService)
+        .filter(VisitService.visit_id.in_(result["visit_ids"]))
+        .order_by(VisitService.id)
+    ] == [15, None]
+    issued_reads = [
+        sql for sql in statements
+        if "FROM queue_entries" in sql and "queue_entries.services" in sql
+        and "queue_entries.number) IN" in sql
+    ]
+    assert len(issued_reads) == 1
 
 
 def test_ticket_price_stays_unknown_when_a_visit_cannot_be_priced_by_one_queue():

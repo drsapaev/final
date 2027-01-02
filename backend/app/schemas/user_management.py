@@ -772,6 +772,10 @@ class UserPhoneScopeConflictDetail(BaseModel):
 class UserUpdateRequest(BaseModel):
     """Схема обновления пользователя"""
 
+    repair_doctor_name: int | None = Field(
+        default=None, gt=0, description="Only fill a blank account name for this private Doctor from the reviewed profile."
+    )
+
     model_config = ConfigDict(protected_namespaces=())
 
     username: str | None = Field(None, min_length=3, max_length=50)

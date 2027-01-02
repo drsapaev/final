@@ -96,7 +96,7 @@ def _owner(db: Connection) -> None:
     )
     _require(
         db.execute("SELECT version_num FROM public.alembic_version").fetchall()
-        == [("0181_cart_rls_visibility",)],
+        == [("0184_diagnostic_visit_idx",)],
         "Unexpected migration head",
     )
 

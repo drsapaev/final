@@ -29,6 +29,7 @@
 
 .nurse-tablet__station {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--mac-spacing-3, 12px);
   min-width: 0;
@@ -43,6 +44,12 @@
 }
 
 /* ——— cards ——————————————————————————————————————————————— */
+
+.nurse-board {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--mac-spacing-3, 12px);
+}
 
 .nurse-card {
   display: flex;
@@ -135,7 +142,34 @@
 .nurse-next__row {
   display: flex;
   align-items: center;
+  min-width: 0;
   gap: var(--mac-spacing-3, 12px);
+}
+
+.nurse-call {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--mac-spacing-3, 12px);
+}
+
+.nurse-call .nurse-next__row {
+  flex: 1 1 240px;
+}
+
+.nurse-call .nurse-next__name {
+  font-size: var(--mac-font-size-xl, 20px);
+  font-weight: 600;
+}
+
+.nurse-call .nurse-next__number {
+  color: var(--mac-accent-blue-strong);
+  white-space: nowrap;
+}
+
+.nurse-call .nurse-btn {
+  flex: 1 1 220px;
+  overflow-wrap: anywhere;
 }
 
 .nurse-next__number {
@@ -308,6 +342,12 @@
 .nurse-btn:disabled {
   opacity: 0.45;
   cursor: not-allowed;
+}
+
+.nurse-tablet__header .nurse-btn--small {
+  background: var(--mac-bg-secondary);
+  border: 1px solid var(--mac-border);
+  color: var(--mac-text-primary);
 }
 
 .nurse-btn:focus-visible {
@@ -547,6 +587,11 @@
 
   .nurse-actions {
     flex-direction: column;
+  }
+
+  .nurse-call .nurse-btn {
+    flex-basis: 100%;
+    min-width: 0;
   }
 
   .nurse-btn {

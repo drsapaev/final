@@ -134,9 +134,12 @@ describe('Fix D: trusted pricing contract', () => {
   });
 
   it('blocks completion while the quote is not ready (no untrustworthy totals)', () => {
-    expect(source).toContain('if (cartQuoteStatus !== \'ready\' || !cartQuote) {');
-    expect(source).toContain('t(\'misc.aw_quote_calculating\')');
-    expect(source).toContain('t(\'misc.aw_quote_error\')');
+    expect(source).toContain("const quoteReady = !!catalogTargetDate && !staleDay && cartQuoteStatus === 'ready' && cartQuote != null;");
+    expect(source).toContain('disabled: isProcessing || (currentStep === totalSteps && !quoteReady)');
+    expect(source).toMatch(/if \(!quoteReady \|\| !cartQuote\) \{[^}]*setCurrentStep\(STEP_CART\);\s*return;/);
+    const cartStep = readCartStepSource();
+    expect(cartStep).toContain("if (cartQuoteStatus === 'loading') return t('misc.aw_quote_calculating')");
+    expect(cartStep).toContain("if (cartQuoteStatus === 'error') return t('misc.aw_quote_error')");
   });
 
   it('only the latest quote response is applied (stale responses discarded)', () => {
@@ -150,11 +153,11 @@ describe('Fix D: trusted pricing contract', () => {
     // команды (fullUpdateQuoteRoute — QR-записи квотируются по full-update);
     // Codex R6 PR 3095: и от пациента (edit-контекст дельты: patient_id +
     // target_date + preferred entries входят в запрос квоты);
-    // W2-PR2: и от дня редактируемой записи (editRecordDate)
-    expect(source).toContain('}, [isOpen, editMode, wizardData.cart, servicesData, editOriginalServiceIdentity, editRecordDate, fullUpdateQuoteRoute, quoteRefreshNonce, wizardData.patient?.id]);');
+    // W2-PR2: и от дня редактируемой записи (catalogTargetDate)
+    expect(source).toContain('}, [isOpen, editMode, wizardData.cart, servicesData, editOriginalServiceIdentity, catalogTargetDate, fullUpdateQuoteRoute, quoteRefreshNonce, wizardData.patient?.id]);');
     expect(source).toContain('patientId: wizardData.patient?.id ?? null');
     // W2-PR2: день редактируемой записи, не «сегодня»
-    expect(source).toContain('targetDate: editRecordDate ?? getLocalDateString()');
+    expect(source.match(/targetDate: catalogTargetDate,/g)).toHaveLength(2);
     expect(source).toContain('preferredEntryIds: Array.from(editOriginalServiceIdentity.queueIds)');
   });
 

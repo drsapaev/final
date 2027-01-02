@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { Alert, Badge, Button, Card, CardContent } from '../components/ui/macos';
+import { Alert, Button, Card } from '../components/ui/macos';
 import LabQueueWorkbench from '../components/laboratory/LabQueueWorkbench';
+import { labQueueKey, sameLabQueueRow } from '../components/laboratory/labQueueIdentity';
 import LabSpecimenWorkbench from '../components/laboratory/LabSpecimenWorkbench';
 import LabOrderIdentity from '../components/laboratory/LabOrderIdentity';
 import LabOperationsWorkbench from '../components/laboratory/LabOperationsWorkbench';
@@ -26,7 +27,7 @@ import { useLabHotkeys } from '../hooks/useLabHotkeys';
 import notifyService from '../services/notify';
 import './lab.css';
 import { useTranslation } from '../i18n/useTranslation';
-import { BriefcaseMedical, FileText, ListChecks, RotateCw, Settings2, SquareStack, TestTube2, X } from 'lucide-react';
+import { BriefcaseMedical, RotateCw, Settings2, X } from 'lucide-react';
 
 // P-03 fix: API_V1_BASE и tokenManager больше не нужны — loadLabAppointments
 // использует labReportingApi.listQueueToday() с собственным auth-токеном.
@@ -105,16 +106,6 @@ function getInstancePatientId(instance: Record<string, unknown> | null) {
 function getPositiveId(value: unknown): number | null {
   const id = typeof value === 'string' || typeof value === 'number' ? Number(value) : 0;
   return Number.isSafeInteger(id) && id > 0 ? id : null;
-}
-
-function getAppointmentSelectionKey(appointment: Record<string, unknown> | null) {
-  if (!appointment) return null;
-  if (appointment.order_id != null) return `order:${String(appointment.order_id)}`;
-  if (appointment.appointment_id != null) return `appointment:${String(appointment.appointment_id)}`;
-  if (appointment.id != null) return `row:${String(appointment.id)}`;
-  if (appointment.visit_id != null) return `visit:${String(appointment.visit_id)}`;
-  if (appointment.patient_id != null) return `patient:${String(appointment.patient_id)}`;
-  return null;
 }
 
 function appointmentMatchesInstance(
@@ -208,10 +199,10 @@ export default function LabPanel() {
   const { t: rawT } = useTranslation();
   const t = rawT;
   const tabs = [
-    { id: 'queue', label: t('labWorkspace.title'), icon: TestTube2 },
-    { id: 'reports', label: t('misc.lp_otchety'), icon: FileText },
-    { id: 'templates', label: t('misc.lp_shablony'), icon: SquareStack },
-    { id: 'operations', label: t('labWorkspace.operations'), icon: ListChecks },
+    { id: 'queue', label: t('labWorkspace.title') },
+    { id: 'reports', label: t('misc.lp_otchety') },
+    { id: 'templates', label: t('misc.lp_shablony') },
+    { id: 'operations', label: t('labWorkspace.operations') },
   ];
   const location = useLocation();
   const navigate = useNavigate();
@@ -322,7 +313,7 @@ export default function LabPanel() {
       epoch: labOperationEpochRef.current,
       selectionKey: instanceId != null
         ? `instance:${String(instanceId)}`
-        : getAppointmentSelectionKey(appointment),
+        : labQueueKey(appointment),
       patientId: (
         appointment?.patient_id
         ?? activeInstancePatientIdRef.current
@@ -423,13 +414,13 @@ export default function LabPanel() {
   const reportHistoryRequestRef = useRef(0);
   const recentReportsRequestRef = useRef(0);
 
-  const mergeResolvedVisitIntoState = useCallback((appointmentId: string | number, visitId: string | number) => {
-    if (!appointmentId || !visitId) {
+  const mergeResolvedVisitIntoState = useCallback((appointment: Record<string, unknown>, visitId: string | number) => {
+    if (!appointment.appointment_id || !visitId) {
       return;
     }
     setAppointments((current) => {
       const next = current.map((item) =>
-        item.appointment_id === appointmentId && !item.visit_id
+        sameLabQueueRow(appointment, item) && !item.visit_id
           ? { ...item, visit_id: visitId }
           : item
       );
@@ -437,7 +428,7 @@ export default function LabPanel() {
       return next;
     });
     setSelectedAppointment((current) => {
-      if (!current || current.appointment_id !== appointmentId || current.visit_id) {
+      if (!current || !sameLabQueueRow(appointment, current) || current.visit_id) {
         return current;
       }
       const next = { ...current, visit_id: visitId };
@@ -586,15 +577,7 @@ export default function LabPanel() {
   const refreshSelectedAppointmentFromEntries = useCallback((entries: Record<string, unknown>[]) => {
     const current = selectedAppointmentRef.current;
     if (!current) return false;
-    const refreshed = entries.find(
-      (item) => {
-        if (item.order_id != null || current.order_id != null) {
-          return item.order_id != null && current.order_id != null && String(item.order_id) === String(current.order_id);
-        }
-        return (current.id != null && item.id === current.id)
-          || (current.appointment_id != null && item.appointment_id === current.appointment_id);
-      }
-    );
+    const refreshed = entries.find((item) => sameLabQueueRow(current, item));
     if (!refreshed) return false;
     selectedAppointmentRef.current = refreshed;
     selectedAppointmentPatientIdRef.current = (
@@ -767,8 +750,14 @@ export default function LabPanel() {
         return;
       }
       const newEntries = normalizeListPayload(payload?.entries ?? []);
-      const seen = new Set(appointmentsRef.current.map((entry) => entry.id));
-      const merged = [...appointmentsRef.current, ...newEntries.filter((entry) => !seen.has(entry.id))];
+      const seen = new Set(appointmentsRef.current.map(labQueueKey));
+      const merged = [...appointmentsRef.current, ...newEntries.filter((entry) => {
+        const key = labQueueKey(entry);
+        if (key == null) return true;
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      })];
       appointmentsRef.current = merged;
       setAppointments(merged);
       if (!refreshSelectedAppointmentFromEntries(newEntries)) {
@@ -868,6 +857,9 @@ export default function LabPanel() {
     (state: LabOperationPendingState | null) => setOperationSourcePending('report', state),
     [setOperationSourcePending],
   );
+  const handleClinicalConfigPending = useCallback((pending: boolean) => {
+    setOperationSourcePending('clinical-config', pending ? LAB_OPERATION_PENDING_ALL : null);
+  }, [setOperationSourcePending]);
   const handleTemplateOperationPendingChange = useCallback(
     (state: LabOperationPendingState | null) => setOperationSourcePending('template', state),
     [setOperationSourcePending],
@@ -1105,8 +1097,8 @@ export default function LabPanel() {
       setTemplateResolution(resolution);
       const apptId = appointment?.appointment_id as string | number | undefined;
       const visitId = resolution?.visit_id as string | number | undefined;
-      if (apptId && visitId && !appointment.visit_id) {
-        mergeResolvedVisitIntoState(apptId, visitId);
+      if (apptId && visitId && appointment && !appointment.visit_id) {
+        mergeResolvedVisitIntoState(appointment, visitId);
       }
     } catch (error) {
       if (requestId !== templateResolutionRequestRef.current) return;
@@ -1688,9 +1680,8 @@ export default function LabPanel() {
 
   const statusCounters = useMemo<Record<string, number>>(() => ({
     queue: worklistPage ? queueTotal : appointments.length,
-    templates: templates.length,
     reports: reportsCounter
-  }), [appointments.length, queueTotal, reportsCounter, templates.length, worklistPage]);
+  }), [appointments.length, queueTotal, reportsCounter, worklistPage]);
 
   const expectedOrderId = getPositiveId(selectedAppointment?.order_id);
   const activeOrderId = getPositiveId(activeInstance?.order_id);
@@ -1825,22 +1816,15 @@ export default function LabPanel() {
                     aria-controls={getLabPanelTabPanelId(tab.id)}
                     aria-describedby={statusCounters[tab.id] == null ? undefined : `${getLabPanelTabId(tab.id)}-count-description`}
                     tabIndex={activeTab === tab.id ? 0 : -1}
-                    variant={activeTab === tab.id ? 'primary' : 'outline'}
+                    variant={activeTab === tab.id ? 'primary' : 'ghost'}
                     onClick={() => switchTab(tab.id)}
                     onKeyDown={(event: React.KeyboardEvent<HTMLElement>) => handleTabKeyDown(event, tab.id)}
                   >
-                    <tab.icon size={16} aria-hidden="true" />
-                    {tab.label}
-                    {statusCounters[tab.id] != null && ' '}
-                    {statusCounters[tab.id] != null && <Badge
-                      variant={activeTab === tab.id ? 'success' : 'info'}
-                    >
-                      {statusCounters[tab.id]}
-                    </Badge>}
+                    {statusCounters[tab.id] == null ? tab.label : `${tab.label} ${statusCounters[tab.id]}`}
                   </Button>
                 ))}
               </div>
-              {/* The tab name comes from its visible label and badge. The
+              {/* The tab name comes from its visible label and count. The
                   localized count meaning is a separate screen-reader description. */}
               {tabs.map((tab) => statusCounters[tab.id] != null && (
                 <span key={tab.id} id={`${getLabPanelTabId(tab.id)}-count-description`} hidden>
@@ -1853,7 +1837,9 @@ export default function LabPanel() {
                 title={t('labClinicalConfig.open')}
                 aria-expanded={clinicalConfigOpen}
                 aria-controls="lab-clinical-config-panel"
-                onClick={() => setClinicalConfigOpen((open) => !open)}
+                onClick={() => clinicalConfigOpen
+                  ? guardTransition(() => setClinicalConfigOpen(false), { sourceIds: ['clinical-config'] })
+                  : setClinicalConfigOpen(true)}
               >
                 <Settings2 size={16} aria-hidden="true" />
                 <span className="lab-config-label">{t('labClinicalConfig.open')}</span>
@@ -1862,52 +1848,54 @@ export default function LabPanel() {
           </div>
         </header>
         {message.text && (
-          <CardContent className="lab-card-secondary">
-            <Alert
-              type={message.type === 'error' ? 'error' : 'info'}
-              role={message.type === 'error' ? 'alert' : 'status'}
-              description={message.text}
-              action={(
-                <div className="lab-flex-center-8">
-                  {message.retryAction && (
-                    <Button
-                      size="small"
-                      variant="primary"
-                      onClick={() => {
-                        const action = message.retryAction;
-                        if (typeof action === 'function') {
-                          // A guarded retry returns false while its unsaved-
-                          // changes dialog is pending. Keep the alert visible
-                          // so Cancel does not remove the only retry action.
-                          setTimeout(() => {
-                            const started = action();
-                            if (started !== false) dismissMessage();
-                          }, 0);
-                        }
-                      }}
-                    >
-                      <RotateCw size={14} aria-hidden="true" />
-                      {String(message.retryLabel || t('misc.lp_povtorit'))}
-                    </Button>
-                  )}
+          <Alert
+            type={message.type === 'error' ? 'error' : 'info'}
+            role={message.type === 'error' ? 'alert' : 'status'}
+            style={{ padding: 'var(--mac-spacing-2)', alignItems: 'center' }}
+          >
+            <div className="lab-feedback">
+              <span>{message.text}</span>
+              <div className="lab-flex-center-8">
+                {message.retryAction && (
                   <Button
                     size="small"
-                    variant="outline"
-                    onClick={dismissMessage}
-                    aria-label={t('misc.lp_zakryt_uvedomlenie')}
+                    variant="primary"
+                    onClick={() => {
+                      const action = message.retryAction;
+                      if (typeof action === 'function') {
+                        // A guarded retry returns false while its unsaved-
+                        // changes dialog is pending. Keep the alert visible
+                        // so Cancel does not remove the only retry action.
+                        setTimeout(() => {
+                          const started = action();
+                          if (started !== false) dismissMessage();
+                        }, 0);
+                      }
+                    }}
                   >
-                    <X size={14} aria-hidden="true" />
+                    <RotateCw size={14} aria-hidden="true" />
+                    {String(message.retryLabel || t('misc.lp_povtorit'))}
                   </Button>
-                </div>
-              )}
-            />
-          </CardContent>
+                )}
+                <Button
+                  size="small"
+                  variant="outline"
+                  onClick={dismissMessage}
+                  aria-label={t('misc.lp_zakryt_uvedomlenie')}
+                >
+                  <X size={14} aria-hidden="true" />
+                </Button>
+              </div>
+            </div>
+          </Alert>
         )}
       </Card>
 
       {clinicalConfigOpen && (
         <section id="lab-clinical-config-panel" aria-label={t('labClinicalConfig.title')}>
-          <LabClinicalConfigurationPanel onClose={() => setClinicalConfigOpen(false)} />
+          <LabClinicalConfigurationPanel onClose={() => setClinicalConfigOpen(false)}
+            registerDirtySource={registerDirtySource} guardTransition={guardTransition}
+            onPendingChange={handleClinicalConfigPending} />
         </section>
       )}
 

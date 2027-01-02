@@ -109,7 +109,7 @@ describe('RQ-05.b: wizard consumes the typed catalog (end-to-end linkage)', () =
       'const catalogTargetDate = useMemo('
     );
     expect(source).toContain(
-      '(editMode ? resolveEditRecordDate(initialData) : null) ?? getLocalDateString()'
+      '(editMode ? resolveEditRecordDate(initialData) : null) ?? clinicDay'
     );
     expect(source).toContain('}, [catalogTargetDate]);');
   });

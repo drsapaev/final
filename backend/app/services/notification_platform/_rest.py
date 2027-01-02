@@ -4,6 +4,8 @@ Split from notification_platform_service.py.
 """
 from __future__ import annotations
 
+from collections.abc import Callable
+
 from app.repositories.notification_platform_repository import (
     _visible_notification_field,
 )
@@ -20,6 +22,10 @@ def _is_legacy_cashier_payment(event: NotificationEvent) -> bool:
 
 class RestMixin(NotificationPlatformServiceMixinBase):
     """Rest methods."""
+
+    # Only the dedicated notification socket owns the whole DB session.
+    # HTTP callers and producers retain their existing transaction boundaries.
+    before_socket_send: Callable[[], None] | None = None
 
     @staticmethod
     def _event_is_expired(event: NotificationEvent | None) -> bool:
@@ -81,6 +87,8 @@ class RestMixin(NotificationPlatformServiceMixinBase):
                 "event_type": envelope["event_type"],
             },
         )
+        if state_update and self.before_socket_send is not None:
+            self.before_socket_send()
         await self.ws_manager.send_json(payload, user_id)
 
 
@@ -511,27 +519,28 @@ class RestMixin(NotificationPlatformServiceMixinBase):
             expires_at=expires_at,
         )
 
-        deliveries: list[NotificationDelivery] = []
-        inserted: set[str] = set()
+        # Resolve profiles before acquiring the shared inbox locks. Rebuild
+        # the original order (including repeats) for the realtime callbacks.
+        recipients = {}
         for user in users:
-            panel_role = self.resolve_panel_role_for_user(user)
-            delivery = self._create_or_get_delivery(
-                event=event,
-                created_ids=inserted,
-                recipient_type=recipient_type,
-                recipient_id=user.id,
-                role=panel_role,
-                department_key=self.normalize_department_key(
-                    getattr(user.profile, "department", None)
-                ),
-                channel=self.INBOX_CHANNEL,
-                payload_snapshot=snapshot,
-            )
-            deliveries.append(delivery)
-
+            if user.id not in recipients:
+                recipients[user.id] = (
+                    self.resolve_panel_role_for_user(user),
+                    self.normalize_department_key(getattr(user.profile, "department", None)),
+                )
+        inserted: set[str] = set()
+        by_recipient = self._create_or_get_deliveries(
+            created_ids=inserted,
+            event=event,
+            recipient_type=recipient_type,
+            recipients=recipients,
+            channel=self.INBOX_CHANNEL,
+            payload_snapshot=snapshot,
+        )
+        deliveries = [by_recipient[user.id] for user in users]
         self.repository.commit()
 
-        for user, delivery in zip(users, deliveries, strict=False):
+        for user, delivery in zip(users, deliveries, strict=True):
             if delivery.delivery_id not in inserted:
                 continue
             inserted.remove(delivery.delivery_id)

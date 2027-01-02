@@ -1,6 +1,7 @@
 """Explicit response contracts for the doctor-owned queue workflow."""
 
 from datetime import date, datetime
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
 
@@ -61,6 +62,8 @@ class DoctorQueueEntry(DoctorQueueResponseModel):
     can_no_show: bool
     can_send_to_diagnostics: bool
     can_complete: bool
+    completion_policy: Literal["optional", "saved", "signed"]
+    emr_requirement_met: bool
     can_notify_diagnostics_return: bool
     can_mark_incomplete: bool
     can_restore_next: bool

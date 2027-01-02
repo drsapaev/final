@@ -203,12 +203,13 @@ describe('registrar reception on the selected physical queue', () => {
     rows = [second];
     let finish!: (value: boolean) => void;
     mock.confirm.mockImplementation(() => new Promise<boolean>(resolve => { finish = resolve; }));
-    const page = render(view());
-    await waitFor(() => expect(open()).toBeEnabled());
+    // Flush the mocked initial reads before starting the pending confirmation.
+    const page = await act(async () => render(view()));
+    expect(open()).toBeEnabled();
     await userEvent.setup().click(open());
     rows = [first];
-    page.rerender(view('8'));
-    await waitFor(() => expect(open()).toBeEnabled());
+    await act(async () => page.rerender(view('8')));
+    expect(open()).toBeEnabled();
     await act(async () => finish(true));
     expect(mock.post).not.toHaveBeenCalled();
   });
@@ -217,8 +218,8 @@ describe('registrar reception on the selected physical queue', () => {
     rows = [{ ...second, opened_at: version }];
     let finish!: (value: boolean) => void;
     mock.confirm.mockImplementationOnce(() => new Promise<boolean>(resolve => { finish = resolve; }));
-    render(view());
-    await waitFor(() => expect(close()).toBeEnabled());
+    await act(async () => render(view()));
+    expect(close()).toBeEnabled();
     const user = userEvent.setup();
     await user.click(close());
     const reopened = '2026-12-24T07:00:00.123457+05:00';

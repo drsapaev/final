@@ -23,7 +23,7 @@ import type { RegistrarCatalogService } from '../../api/registrar';
 // DOCTOR_QUEUE_SPECIALTY_VARIANTS (AGENTS.md: не допускать дрейфа SSOT между
 // маппинг-слоями doctor/queue).
 import { SPECIALTY_ALIASES } from '../../utils/doctorPanelShared';
-import { ClipboardList, FlaskConical, Stethoscope, Syringe } from 'lucide-react';
+import { Activity, ClipboardList, FlaskConical, Scan, Stethoscope, Syringe, Waves } from 'lucide-react';
 
 // =====================================================================
 // CONSTANTS
@@ -71,7 +71,7 @@ export const getLocalISODate = () => {
  * запроса (без 409-рефетча).
  *
  * Возвращает 'YYYY-MM-DD' или null, если день записи неизвестен
- * (вызывающий код откатывается к getLocalISODate()).
+ * (вызывающий код использует день клиники).
  */
 export const resolveEditRecordDate = (
   initialData: Record<string, unknown> | null | undefined
@@ -94,6 +94,13 @@ export const resolveEditRecordDate = (
     return appointmentDate.trim();
   }
 
+  const visitDate = initialData.visit_date;
+  if (typeof visitDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(visitDate.trim())) {
+    return visitDate.trim();
+  }
+
+  // adaptTimeFields can use the registration timestamp for display only.
+  if (initialData.display_time_kind === 'created_at') return null;
   // Fallback: date part of queue_time (ISO datetime of the queue day).
   const queueTime = initialData.queue_time;
   if (typeof queueTime === 'string') {
@@ -1542,11 +1549,18 @@ export const getWizardServiceTabFilter = (
 };
 
 /** Explicit catalog routing tags can be more specific than a legacy specialty category. */
-export const queueTagToWizardCategory = (value: unknown): 'laboratory' | 'procedures' | null => {
+const sharedDepartments = [
+  { id: 'xray', labelKey: 'clinicWizard.xray', icon: Scan },
+  { id: 'ultrasound', labelKey: 'clinicWizard.ultrasound', icon: Waves },
+  { id: 'physiotherapy', labelKey: 'clinicWizard.physiotherapy', icon: Activity },
+] as const;
+type WizardCatalogTab = 'specialists' | 'laboratory' | 'procedures' | typeof sharedDepartments[number]['id'];
+
+export const queueTagToWizardCategory = (value: unknown): Exclude<WizardCatalogTab, 'specialists'> | null => {
   const tag = String(value ?? '').trim().toLowerCase();
   if (tag === 'lab' || tag === 'laboratory') return 'laboratory';
   if (tag === 'procedures' || tag === 'procedure') return 'procedures';
-  return null;
+  return sharedDepartments.find(entry => entry.id === tag)?.id ?? null;
 };
 
 export const serviceCodeToWizardCategory = (value: unknown): 'laboratory' | 'procedures' | 'specialists' | null => {
@@ -1559,12 +1573,8 @@ export const serviceCodeToWizardCategory = (value: unknown): 'laboratory' | 'pro
   return null;
 };
 
-export const activeTabToWizardCategory = (value: unknown): 'laboratory' | 'procedures' | 'specialists' => {
-  const normalized = String(value || '').trim().toLowerCase();
-  if (['lab', 'laboratory'].includes(normalized)) return 'laboratory';
-  if (['procedures', 'procedure'].includes(normalized)) return 'procedures';
-  return 'specialists';
-};
+export const activeTabToWizardCategory = (value: unknown): WizardCatalogTab =>
+  queueTagToWizardCategory(value) ?? 'specialists';
 
 interface ServiceItemLike {
   service_code?: unknown;
@@ -1577,13 +1587,23 @@ interface ServiceItemLike {
 export const resolveInitialServiceCategory = (
   items: ServiceItemLike[] = [],
   activeTabValue: unknown = ''
-): 'laboratory' | 'procedures' | 'specialists' => {
+): WizardCatalogTab => {
   const firstItem = (Array.isArray(items) ? items : []).find(Boolean) as ServiceItemLike | undefined;
   const itemCategory = queueTagToWizardCategory(firstItem?.queue_tag) ?? serviceCodeToWizardCategory(
     firstItem?.service_code || firstItem?.code || firstItem?._temp_name || firstItem?.service_name
   );
   return itemCategory || activeTabToWizardCategory(activeTabValue);
 };
+
+// Only offer extra tabs for queues present in this clinic's actual catalog.
+export function bookingCategories(services: ReadonlyArray<{ queue_tag?: unknown }>, active: string) {
+  const keys = new Set(services.map(s => queueTagToWizardCategory(s.queue_tag)));
+  return [
+    ...categories.slice(0, -1),
+    ...sharedDepartments.filter(d => keys.has(d.id) || active === d.id),
+    ...categories.slice(-1),
+  ];
+}
 
 // =====================================================================
 // CATEGORIES (for service tabs)

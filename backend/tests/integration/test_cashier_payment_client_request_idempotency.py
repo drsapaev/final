@@ -24,12 +24,15 @@ Contract under test (from the issue):
       payments, keyed or not).
 """
 
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
+from time import monotonic, sleep
 from uuid import uuid4
 
 import pytest
 from fastapi import HTTPException
-from sqlalchemy import event
+from sqlalchemy import event, text
 from sqlalchemy.orm import Session
 
 from app.models.patient import Patient
@@ -112,6 +115,91 @@ def _linked_invoice(db_session, *amounts):
     return invoice, visits
 
 
+@pytest.mark.parametrize("url", [SINGLE_URL, GROUPED_URL], ids=["single", "grouped"])
+@pytest.mark.parametrize("same_owner", [True, False], ids=["same-owner", "other-owner"])
+def test_full_payment_replays_when_other_worker_committed_during_lock_wait(
+    client,
+    db_session,
+    admin_auth_headers,
+    other_cashier_headers,
+    monkeypatch,
+    caplog,
+    url,
+    same_owner,
+):
+    """A pre-lock miss must not turn the winner's full receipt into a 400."""
+    from app.api.v1.endpoints.cashier import _payments
+
+    _, [visit] = _linked_invoice(db_session, 60000)
+    body = {"amount": 60000, "method": "cash", "client_request_id": str(uuid4())}
+    if url == GROUPED_URL:
+        body["visit_ids"] = [visit.id]
+    else:
+        body["visit_id"] = visit.id
+    first = client.post(url, headers=admin_auth_headers, json=body)
+    assert first.status_code == 200
+
+    lookup = payment_client_requests.find_payment_client_request
+    reservations = []
+    missed = False
+
+    def reserve(session, *, deadline):
+        assert missed
+        reservations.append(session)
+        return payment_client_requests.reserve_cashier_writer(session, deadline=deadline)
+
+    def miss_once(session, key):
+        nonlocal missed
+        if not missed:
+            assert not reservations
+            missed = True
+            return None
+        return lookup(session, key)
+
+    monkeypatch.setattr(_payments, "reserve_cashier_writer", reserve)
+    monkeypatch.setattr(
+        payment_client_requests, "find_payment_client_request", miss_once
+    )
+    headers = admin_auth_headers if same_owner else other_cashier_headers
+    retry = client.post(url, headers=headers, json=body)
+    assert missed and len(reservations) == 1
+    if same_owner:
+        assert retry.status_code == 200
+        assert retry.json() == first.json()
+    else:
+        assert retry.status_code == 409
+        assert retry.json()["detail"]["reason"] == "client_request_id_owner_mismatch"
+    assert len(_paid_rows(db_session, visit)) == 1
+    assert "payment.overpayment_accepted" not in caplog.text
+
+
+def test_single_payment_preflights_once_and_checks_patient_before_insert(
+    client, db_session, admin_auth_headers, monkeypatch
+):
+    _, [visit] = _linked_invoice(db_session, 60000)
+    body = {"visit_id": visit.id, "amount": 60000, "method": "cash"}
+    checked = []
+    preflight = PaymentInvariantService.preflight_payment_groups
+
+    def count_preflights(self, visit_ids):
+        checked.append(visit_ids)
+        return preflight(self, visit_ids)
+
+    monkeypatch.setattr(
+        PaymentInvariantService, "preflight_payment_groups", count_preflights
+    )
+    wrong = {**body, "patient_id": visit.patient_id + 1}
+    denied = client.post(SINGLE_URL, headers=admin_auth_headers, json=wrong)
+    assert denied.status_code == 409
+    assert not _paid_rows(db_session, visit)
+    checked.clear()
+    body["patient_id"] = visit.patient_id
+    result = client.post(SINGLE_URL, headers=admin_auth_headers, json=body)
+    assert result.status_code == 200
+    assert result.json()["patient_id"] == visit.patient_id
+    assert checked == [[visit.id]]
+
+
 @pytest.mark.parametrize("keyed", [True, False])
 def test_invoice_settles_only_after_last_cashier_payment(
     client, db_session, admin_auth_headers, keyed
@@ -151,6 +239,67 @@ def test_grouped_payment_uses_remaining_balance_across_invoice_visits(
     db_session.refresh(invoice)
     assert invoice.status == "paid" and invoice.paid_at is not None
     assert invoice.payment_method == "cash"
+
+
+def test_grouped_summary_rejects_context_refreshed_during_batch(db_session):
+    from sqlalchemy.orm.attributes import set_committed_value
+
+    _, visits = _linked_invoice(db_session, 60000, 40000)
+    stale = visits[-1]
+    # Simulate a caller holding an old context when the snapshot reader
+    # refreshes its identity map from SQLite.
+    set_committed_value(
+        stale, "confirmation_context_epoch", stale.confirmation_context_epoch + 1
+    )
+    with pytest.raises(HTTPException) as denied:
+        PaymentInvariantService(db_session).summarize_visits(visits)
+    assert denied.value.status_code == 409
+
+
+@pytest.mark.parametrize("missing_at", [None, 1, 2])
+def test_grouped_quote_batch_is_fresh_for_invoice_and_complete_before_commit(
+    client, db_session, admin_auth_headers, monkeypatch, missing_at
+):
+    from app.services import encounter_benefit_net
+
+    invoice, visits = _linked_invoice(db_session, 60000, 40000)
+    ids = [visit.id for visit in visits]
+    key = str(uuid4())
+    body = {
+        "visit_ids": ids[::-1],
+        "amount": 100000,
+        "method": "cash",
+        "client_request_id": key,
+    }
+    batch = encounter_benefit_net.registrar_financial_snapshots
+    calls = []
+
+    def record_batch(session, visit_ids):
+        calls.append(list(visit_ids))
+        snapshots = batch(session, visit_ids)
+        if len(calls) == missing_at:
+            del snapshots[ids[-1]]
+        return snapshots
+
+    monkeypatch.setattr(
+        encounter_benefit_net, "registrar_financial_snapshots", record_batch
+    )
+    result = client.post(GROUPED_URL, headers=admin_auth_headers, json=body)
+    db_session.refresh(invoice)
+    if missing_at:
+        assert result.status_code == 409
+        assert calls == [ids] * missing_at
+        assert invoice.status == "pending"
+        assert not any(_paid_rows(db_session, visit) for visit in visits)
+        assert not db_session.query(PaymentClientRequest).filter_by(
+            client_request_id=key
+        ).count()
+        return
+    assert result.status_code == 200, result.text
+    assert invoice.status == "paid"
+    replay = client.post(GROUPED_URL, headers=admin_auth_headers, json=body)
+    assert replay.status_code == 200 and replay.json() == result.json()
+    assert calls == [ids, ids]
 
 
 @pytest.mark.parametrize("url", [SINGLE_URL, GROUPED_URL], ids=["single", "grouped"])
@@ -265,6 +414,52 @@ def other_cashier_headers(db_session):
     db_session.add(cashier)
     db_session.commit()
     return {"Authorization": f"Bearer {mint_access_token(cashier)}"}
+
+
+@pytest.mark.parametrize("grouped", [False, True])
+def test_payment_writes_leave_event_loop_free_and_notify_once(
+    client, db_session, admin_auth_headers, monkeypatch, grouped
+):
+    from app.api.v1.endpoints.cashier import _payments
+
+    patient = _make_patient(db_session)
+    visits = [_make_visit(db_session, patient, 40000)]
+    if grouped:
+        visits.append(_make_visit(db_session, patient, 40000))
+    visit_ids = [visit.id for visit in visits]
+    url = GROUPED_URL if grouped else SINGLE_URL
+    body = {
+        **({"visit_ids": visit_ids} if grouped else {"visit_id": visit_ids[0]}),
+        "amount": 40000 * len(visits),
+        "method": "cash",
+        "client_request_id": str(uuid4()),
+    }
+    writes = []
+    notifications = []
+
+    def track_write(mapper, connection, target):
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            writes.append("worker")
+        else:
+            writes.append("event loop")
+
+    async def notified(**kwargs):
+        asyncio.get_running_loop()
+        notifications.append(kwargs["payment"].visit_id)
+
+    monkeypatch.setattr(_payments, "_emit_payment_notification", notified)
+    event.listen(Payment, "before_insert", track_write)
+    try:
+        first = client.post(url, headers=admin_auth_headers, json=body)
+        assert first.status_code == 200, first.text
+        replay = client.post(url, headers=admin_auth_headers, json=body)
+        assert replay.status_code == 200 and replay.json() == first.json()
+    finally:
+        event.remove(Payment, "before_insert", track_write)
+    assert writes == ["worker"] * len(visit_ids)
+    assert sorted(notifications) == sorted(visit_ids)
 
 
 def test_same_client_request_id_replays_single_payment_without_second_row(
@@ -627,6 +822,108 @@ def test_concurrent_duplicate_checks_receipt_owner(
     rows = _paid_rows(db_session, visit)
     assert len(rows) == 1, "the losing racer's payment must be rolled back"
     assert rows[0].client_request_id == key
+
+
+@pytest.mark.parametrize("endpoint", ["single", "grouped"])
+def test_postgres_matching_cashier_key_waits_before_reading_the_receipt(
+    guarded_pg, endpoint
+):
+    owner, runtime, ids = guarded_pg
+    with owner.begin() as connection:
+        _install_cashier_receipt_policy(
+            connection, owner.dialect.default_schema_name, runtime.url.username
+        )
+    key = str(uuid4())
+    payload = {"id": 1, "status": "paid"}
+    actor = ids["stage"]
+    with Session(runtime) as first, Session(runtime) as retry:
+        payment_client_requests.reserve_cashier_writer(first, deadline=0)
+        from app.api.v1.endpoints.cashier._payments import _admit_payment
+
+        def race():
+            with Session(runtime) as waiting:
+                result = _admit_payment(waiting, key, endpoint, "a" * 64, actor)
+                assert not waiting.in_transaction()
+                return result
+
+        with ThreadPoolExecutor(max_workers=1) as worker:
+            result = worker.submit(race)
+            _wait_for_blocked_writer(first)
+            payment_client_requests.commit_with_client_request(
+                first,
+                client_request_id=key,
+                created_by=actor,
+                endpoint=endpoint,
+                request_fingerprint="a" * 64,
+                response_payload=payload,
+            )
+            assert result.result(timeout=3) == payload
+
+        # Hits bypass the queue even if another payment now holds admission.
+        assert payment_client_requests.reserve_cashier_writer(first, deadline=0)
+        assert _admit_payment(retry, key, endpoint, "a" * 64, actor) == payload
+
+
+def _wait_for_blocked_writer(holder):
+    # Observe a real waiter on the holder's advisory lock. No fixed delay
+    # before releasing the winner and no connection shared between threads.
+    deadline = monotonic() + 2
+    while monotonic() < deadline:
+        if holder.scalar(
+            text(
+                "SELECT EXISTS (SELECT FROM pg_catalog.pg_locks AS l "
+                "WHERE l.locktype = 'advisory' AND NOT l.granted "
+                "AND pg_backend_pid() = ANY(pg_blocking_pids(l.pid)))"
+            )
+        ):
+            return
+        sleep(0.005)
+    pytest.fail("cashier writer did not join the PostgreSQL wait queue")
+
+
+def test_postgres_queued_writer_restores_the_financial_lock_timeout(guarded_pg):
+    _, runtime, _ = guarded_pg
+
+    def wait():
+        with Session(runtime) as writer:
+            writer.execute(text("SET LOCAL lock_timeout = '2s'"))
+            assert payment_client_requests.reserve_cashier_writer(
+                writer, deadline=monotonic() + 4
+            )
+            assert writer.scalar(text("SHOW lock_timeout")) == "2s"
+
+    with Session(runtime) as first, ThreadPoolExecutor(max_workers=1) as worker:
+        assert payment_client_requests.reserve_cashier_writer(first, deadline=0)
+        result = worker.submit(wait)
+        _wait_for_blocked_writer(first)
+        first.rollback()
+        result.result(timeout=3)
+
+
+@pytest.mark.parametrize("keyed", [False, True])
+def test_postgres_busy_writer_has_bounded_wait_and_clean_rollback(guarded_pg, keyed):
+    from app.api.v1.endpoints.cashier._payments import _admit_payment
+    from app.middleware.db_admission import cashier_admission_deadline
+
+    owner, runtime, ids = guarded_pg
+    with owner.begin() as connection:
+        _install_cashier_receipt_policy(
+            connection, owner.dialect.default_schema_name, runtime.url.username
+        )
+    key = str(uuid4()) if keyed else None
+    with Session(runtime) as first, Session(runtime) as retry:
+        assert payment_client_requests.reserve_cashier_writer(first, deadline=0)
+        token = cashier_admission_deadline.set(monotonic() + 0.1 if keyed else 0)
+        try:
+            with pytest.raises(HTTPException) as busy:
+                _admit_payment(retry, key, "single", "b" * 64, ids["confirm"])
+        finally:
+            cashier_admission_deadline.reset(token)
+        assert busy.value.status_code == 503
+        assert busy.value.headers == {"Retry-After": "1"}
+        assert not retry.in_transaction()
+        first.rollback()
+        assert payment_client_requests.reserve_cashier_writer(retry, deadline=0)
 
 
 @pytest.mark.parametrize("endpoint", ["single", "grouped"])
@@ -1206,3 +1503,77 @@ def test_postgres_cashier_mark_paid_closes_invoice_atomically(pg_cashier, monkey
         check_ledger(["4.00", "6.00"], "paid")
         check_totals(http, "10.00", "0.00")
         sender.assert_awaited_once()
+
+
+@pytest.mark.parametrize("endpoint", ["single", "grouped"])
+def test_cashier_receipt_check_is_read_only_and_bound_to_full_intent(
+    client, db_session, admin_auth_headers, registrar_auth_headers, other_cashier_headers, endpoint,
+):
+    url = "/api/v1/cashier/payment-receipts/check"
+    _, visits = _linked_invoice(db_session, *([60000, 30000] if endpoint == "grouped" else [60000]))
+    ids = [visit.id for visit in visits]
+    original = {
+        "client_request_id": str(uuid4()), "amount": "10000.00", "method": "cash",
+        "patient_id": visits[0].patient_id,
+    }
+    status = {**original, "visit_ids": ids[::-1], "endpoint": endpoint}
+
+    def check(headers=admin_auth_headers, **override):
+        return client.post(url, headers=headers, json={**status, **override})
+
+    assert check(registrar_auth_headers).status_code == 403
+    assert check().json() == {"confirmed": False}
+    assert db_session.query(PaymentClientRequest).count() == 0
+    assert all(not _paid_rows(db_session, visit) for visit in visits)
+    command = {**original, **({"visit_ids": ids} if endpoint == "grouped" else {"visit_id": ids[0]})}
+    path = GROUPED_URL if endpoint == "grouped" else SINGLE_URL
+    first = client.post(path, headers=admin_auth_headers, json=command)
+    assert first.status_code == 200, first.text
+    assert check(amount=10000).json() == {"confirmed": True}
+    assert check(other_cashier_headers).status_code == 409
+    assert check(patient_id=status["patient_id"] + 1).status_code == 409
+    assert check(visit_ids=[ids[0] + 100]).status_code == 409
+    assert check(amount=10001).status_code == 409
+    assert check(method="card").status_code == 409
+    assert check(method="click").status_code == 422
+    assert check(visit_ids=[]).status_code == 422
+    assert client.post(path, headers=admin_auth_headers, json=command).json() == first.json()
+    assert sum(row.amount for visit in visits for row in _paid_rows(db_session, visit)) == 10000
+    anchor = db_session.query(PaymentClientRequest).one()
+    anchor.request_fingerprint = None
+    db_session.commit()
+    assert check().status_code == 409
+
+
+def test_postgres_cashier_receipt_check_never_writes_during_an_uncommitted_payment(guarded_pg):
+    from app.api.v1.endpoints.cashier._payments import (
+        CashierReceiptCheck,
+        _payment_intent_fingerprint,
+        check_payment_receipt,
+    )
+
+    owner, runtime, ids = guarded_pg
+    with owner.begin() as conn:
+        _install_cashier_receipt_policy(conn, owner.dialect.default_schema_name, runtime.url.username)
+    check = CashierReceiptCheck(
+        client_request_id=uuid4(), patient_id=ids["patient"], visit_ids=[ids["visit"]],
+        amount=Decimal("1.25"), method="cash", endpoint="single",
+    )
+    fingerprint = _payment_intent_fingerprint(
+        endpoint="single", patient_id=check.patient_id, visit_ids=tuple(check.visit_ids),
+        amount=check.amount, method=check.method,
+    )
+    actor = User(id=ids["stage"])
+    with Session(runtime) as writer, Session(runtime) as reader:
+        assert payment_client_requests.reserve_cashier_writer(writer, deadline=0)
+        writer.add(PaymentClientRequest(
+            client_request_id=str(check.client_request_id), created_by=actor.id,
+            endpoint="single", request_fingerprint=fingerprint,
+            response_payload={"status": "paid", "patient_id": ids["patient"]},
+        ))
+        writer.flush()
+        assert not check_payment_receipt(check, reader, actor).confirmed
+        writer.commit()
+        assert check_payment_receipt(check, reader, actor).confirmed
+        assert reader.query(PaymentClientRequest).count() == 1
+        assert reader.query(Payment.id).count() == 0

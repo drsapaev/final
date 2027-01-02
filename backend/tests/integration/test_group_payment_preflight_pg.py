@@ -12,7 +12,7 @@ import pytest
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from fastapi import HTTPException
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, event, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session
 from sqlalchemy.schema import CreateSchema, DropSchema
@@ -35,8 +35,10 @@ from app.models.service import Service
 from app.models.visit import Visit, VisitService
 from app.services.encounter_financial_fence import (
     FinancialFenceError,
+    _discover_payment_closure,
     _financial_schema,
     _lock_full_financial_closure,
+    _verify_complete_backend_reads,
     acquire_reconciliation_mutex,
     lock_financial_group,
     preflight_payment_groups,
@@ -249,6 +251,27 @@ def test_active_reservation_serializes_with_payment_preflight_both_orders(pg_cas
         assert conn.execute(text("SHOW lock_timeout")).scalar_one() == "5s"
 
 
+def test_column_grants_keep_all_eight_relations_locked_through_policy_checks(pg_case):
+    runtime, _, _ = pg_case
+    with Session(runtime) as db:
+        db.connection()
+        schema = _financial_schema(db)
+        _verify_complete_backend_reads(db, schema)
+        locked = db.scalars(text("""
+            SELECT c.relname FROM pg_catalog.pg_locks l
+            JOIN pg_catalog.pg_class c ON c.oid = l.relation
+            JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+            WHERE l.pid = pg_catalog.pg_backend_pid()
+              AND n.nspname = current_schema()
+              AND l.granted AND l.mode = 'AccessShareLock'
+        """))
+        assert {
+            "visits", "encounters", "visit_services", "payment_invoices",
+            "payment_invoice_visits", "payments", "payment_visits",
+            "provider_active_visit_reservations",
+        } <= set(locked)
+
+
 def test_hidden_reservations_cannot_be_treated_as_absent(pg_case):
     runtime, ids, admin_engine = pg_case
     with admin_engine.begin() as conn:
@@ -262,18 +285,31 @@ def test_hidden_reservations_cannot_be_treated_as_absent(pg_case):
 
 def test_hourly_report_nonowner_force_rls_rejects_hidden_payments(pg_case):
     import asyncio
-    from datetime import datetime
+    from datetime import UTC, datetime
 
     from app.api.v1.endpoints.cashier._stats import get_hourly_stats_by_currency
+    from app.models.clinic import ClinicSettings
     from app.models.payment import Payment
 
     runtime, ids, admin_engine = pg_case
     with Session(admin_engine) as db:
+        db.add(ClinicSettings(category="queue", key="timezone", value="Asia/Tashkent"))
         db.add(Payment(visit_id=ids[0], amount=Decimal("10.25"), currency="USD", method="cash",
-                       status="paid", created_at=datetime(2099, 1, 1, 10, 30)))
+                       status="paid", created_at=datetime(2099, 1, 1, 5, 30, tzinfo=UTC)))
         db.commit()
     with admin_engine.begin() as conn:
         schema = conn.dialect.default_schema_name
+        # Hourly buckets use the clinic clock. Isolate the payment policy
+        # under test by making only the synthetic timezone visible.
+        role = conn.dialect.identifier_preparer.quote_identifier(runtime.url.username)
+        settings = f'"{schema}".clinic_settings'
+        conn.exec_driver_sql(f"ALTER TABLE {settings} ENABLE ROW LEVEL SECURITY")
+        conn.exec_driver_sql(f"ALTER TABLE {settings} FORCE ROW LEVEL SECURITY")
+        conn.exec_driver_sql(f"GRANT SELECT ON {settings} TO {role}")
+        conn.exec_driver_sql(
+            f"CREATE POLICY read_timezone ON {settings} FOR SELECT TO {role} "
+            "USING (category = 'queue' AND key = 'timezone')"
+        )
     with Session(runtime) as db:
         db.connection()  # The pre-auth schema pin initializes the dialect first.
         data = asyncio.run(get_hourly_stats_by_currency(db=db, current_user=None, target_date=date(2099, 1, 1)))
@@ -288,6 +324,91 @@ def test_hourly_report_nonowner_force_rls_rejects_hidden_payments(pg_case):
             asyncio.run(get_hourly_stats_by_currency(db=db, current_user=None, target_date=date(2099, 1, 1)))
         assert error.value.status_code == 503
         db.rollback()
+
+
+def test_financial_checks_use_two_live_reads_and_detect_trigger_change(pg_case):
+    runtime, _, admin = pg_case
+    with Session(runtime) as db:
+        conn = db.connection()
+        reads = []
+
+        @event.listens_for(conn, "before_cursor_execute")
+        def count_reads(*_):
+            reads.append(1)
+
+        _financial_schema(db)
+        assert len(reads) == 2
+        # This catalog change must be seen even inside the same transaction.
+        with admin.begin() as owner:
+            owner.execute(text(
+                "ALTER TABLE visits DISABLE TRIGGER trg_financial_visit_membership"
+            ))
+        with pytest.raises(FinancialFenceError):
+            _financial_schema(db)
+
+
+def test_recheck_batches_all_encounters_and_detects_changed_sibling(pg_case):
+    from dataclasses import replace
+
+    from app.services.encounter_financial_fence import _PAYMENT_PREFLIGHT_KEY
+
+    runtime, ids, _ = pg_case
+    with Session(runtime) as db:
+        preflight_payment_groups(db, ids[:2])
+        probes = []
+
+        @event.listens_for(db.connection(), "before_cursor_execute")
+        def record(conn, cursor, statement, parameters, context, executemany):
+            if ".financial_probe_group(" in statement:
+                probes.append(statement)
+
+        preflight_payment_groups(db, [ids[0]])
+        assert len(probes) == 1
+        marker = db.info[_PAYMENT_PREFLIGHT_KEY]
+        first, sibling = marker.groups
+        encounter_id, generation, members = sibling
+        db.info[_PAYMENT_PREFLIGHT_KEY] = replace(
+            marker, groups=(first, (encounter_id, generation + 1, members))
+        )
+        with pytest.raises(FinancialFenceError, match="Состав обращения"):
+            preflight_payment_groups(db, [ids[0]])
+        assert len(probes) == 2
+
+
+def test_discovery_reads_a_closed_encounter_in_one_statement(pg_case):
+    runtime, ids, admin = pg_case
+    with Session(admin) as db:
+        first = db.get(Visit, ids[0])
+        encounter_id = first.encounter_id
+        invoice = PaymentInvoice(
+            patient_id=first.patient_id, total_amount=Decimal("1.00"),
+            status="pending", currency="UZS",
+        )
+        db.add(invoice)
+        db.flush()
+        # Only the unrequested sibling is linked. The other visit has no invoice.
+        link = PaymentInvoiceVisit(
+            invoice_id=invoice.id, visit_id=ids[2], visit_amount=Decimal("1.00")
+        )
+        db.add(link)
+        db.flush()
+        expected = ([ids[0], ids[2]], [encounter_id], [invoice.id],
+                    [(link.id, invoice.id, ids[2])])
+        db.commit()
+
+    with Session(runtime) as db:
+        statements = []
+        conn = db.connection()
+        _verify_complete_backend_reads(db, _financial_schema(db))
+
+        @event.listens_for(conn, "before_cursor_execute")
+        def count_reads(*_):
+            statements.append(1)
+
+        assert _discover_payment_closure(db, {ids[0]}) == expected
+        assert len(statements) == 1
+        with pytest.raises(FinancialFenceError, match="Состав обращения"):
+            _discover_payment_closure(db, {ids[0], -1})
 
 
 def test_zero_link_transitive_closure_and_concurrent_insert(pg_case):

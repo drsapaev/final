@@ -1,6 +1,7 @@
 import { useRef, useEffect } from 'react';
 import { measureElement as measureVirtualRow, useVirtualizer } from '@tanstack/react-virtual';
 import QueueCard from './QueueCard';
+import { labQueueKey, sameLabQueueRow } from './labQueueIdentity';
 import { Button } from '../ui/macos';
 import { useTranslation } from '../../i18n/useTranslation';
 import { ArrowDown, RotateCw } from 'lucide-react';
@@ -100,7 +101,7 @@ export default function VirtualizedQueueList({
           if (!appointment) return null;
           return (
             <div
-              key={appointment.id}
+              key={labQueueKey(appointment) ?? virtualItem.key}
               data-index={virtualItem.index}
               ref={measureElement}
               role="listitem"
@@ -118,7 +119,7 @@ export default function VirtualizedQueueList({
             >
               <QueueCard
                 appointment={appointment}
-                isSelected={selectedAppointment?.id === appointment.id}
+                isSelected={sameLabQueueRow(selectedAppointment, appointment)}
                 onOpenAppointment={onOpenAppointment}
               />
             </div>

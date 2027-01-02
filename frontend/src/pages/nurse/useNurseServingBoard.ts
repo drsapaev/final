@@ -72,6 +72,7 @@ import type {
   NurseStationBoard,
   NurseWorkplace,
 } from '@/api/nurseServing';
+import { inactiveStation } from '@/api/nurseServing';
 import { useNurseServingApi } from '@/hooks/useNurseServingApi';
 
 /** Moderate station-board polling (§10): the tablet is a shared screen. */
@@ -82,6 +83,7 @@ const FOCUS_REFRESH_MIN_INTERVAL_MS = 5_000;
 const WORKPLACE_PREFERENCE_KEY = 'nurse.serving.workplace';
 
 export type NurseBoardError = {
+  inactive?: ReturnType<typeof inactiveStation>;
   status: number | null;
   message: string;
 } | null;
@@ -440,6 +442,7 @@ export function useNurseServingBoard() {
               boardLoading: false,
               boardError: {
                 status,
+                inactive: inactiveStation(err),
                 message: api.nurseServingErrorText(
                   err,
                   'errors.nurse.board_unavailable',
@@ -852,6 +855,7 @@ export function useNurseServingBoard() {
                 board: null,
                 boardError: {
                   status,
+                  inactive: inactiveStation(err),
                   message: api.nurseServingErrorText(
                     err,
                     'errors.nurse.board_unavailable',

@@ -28,6 +28,7 @@ import {
 import type { CashierSortField, CashierSortDir } from '../cashierPaymentRows';
 
 interface CashierHistoryTableProps {
+  filtered?: boolean;
   historyLoading: boolean;
   /** CSH-FE-001: last history-read failure (null = last load succeeded).
    * A failed read must never render as a server-confirmed empty history. */
@@ -71,9 +72,11 @@ interface OverflowMenuActionItem {
 
 function OverflowMenuPortal({
   getTrigger,
+  onSelect,
   actions,
 }: {
   getTrigger: () => HTMLElement | null;
+  onSelect: (action: () => void) => void;
   actions: OverflowMenuActionItem[];
 }) {
   const popoverRef = useRef<HTMLDivElement | null>(null);
@@ -129,7 +132,7 @@ function OverflowMenuPortal({
           key={action.ariaLabel}
           type="button"
           className={action.itemClassName}
-          onClick={action.onClick}
+          onClick={() => onSelect(action.onClick)}
           disabled={action.disabled}
           role="menuitem"
           aria-label={action.ariaLabel}>
@@ -142,7 +145,7 @@ function OverflowMenuPortal({
 }
 
 const CashierHistoryTable = ({
-  historyLoading,
+  historyLoading, filtered,
   historyError,
   onRetryLoad,
   filteredPayments,
@@ -167,6 +170,13 @@ const CashierHistoryTable = ({
   const [openMenuRowKey, setOpenMenuRowKey] = useState<string | number | null>(null);
   const openMenuDetailsRef = useRef<HTMLDetailsElement | null>(null);
 
+  const selectMenuAction = (action: () => void) => {
+    if (openMenuDetailsRef.current) openMenuDetailsRef.current.open = false;
+    openMenuDetailsRef.current = null;
+    setOpenMenuRowKey(null);
+    action();
+  };
+
   // CSH-FE-001: a failed read is not a confirmed empty. With rows kept from
   // the last successful load the banner is a stale-data warning above them;
   // with no rows at all it replaces the «genuine empty» state entirely.
@@ -188,7 +198,7 @@ const CashierHistoryTable = ({
             <tr className="cashier-table-row">
               <th className="cashier-text-sm cashier-text-primary">{tI18n('cashier.col_date_time')}</th>
               <th className="cashier-text-sm cashier-text-primary">{tI18n('cashier.col_patient')}</th>
-              <th className="cashier-text-sm cashier-text-primary">{tI18n('cashier.col_service')}</th>
+              <th className="cashier-text-sm cashier-text-primary">{tI18n('cashier.col_services')}</th>
               <th className="cashier-text-sm cashier-text-primary">{tI18n('cashier.col_method_short')}</th>
               <th className="cashier-text-sm cashier-text-primary">{tI18n('cashier.col_amount')}</th>
               <th className="cashier-text-sm cashier-text-primary">{tI18n('cashier.col_status')}</th>
@@ -240,7 +250,7 @@ const CashierHistoryTable = ({
                   <th className="cashier-text-sm cashier-text-primary cashier-th-sortable" onClick={() => onToggleSort('patient')}>
                     {tI18n('cashier.col_patient')} {sortField === 'patient' && (sortDir === 'asc' ? '↑' : '↓')}
                   </th>
-                  <th className="cashier-text-sm cashier-text-primary">{tI18n('cashier.col_service')}</th>
+                  <th className="cashier-text-sm cashier-text-primary">{tI18n('cashier.col_services')}</th>
                   <th className="cashier-text-sm cashier-text-primary">{tI18n('cashier.col_method_short')}</th>
                   <th className="cashier-text-sm cashier-text-primary cashier-th-sortable" onClick={() => onToggleSort('amount')}>
                     {tI18n('cashier.col_amount')} {sortField === 'amount' && (sortDir === 'asc' ? '↑' : '↓')}
@@ -255,6 +265,11 @@ const CashierHistoryTable = ({
             // CSH-FE-046/047: ключ строки — единый для tr, меню-состояния и портала.
             const rowKey = row.id || row.payment_id || index;
             const receiptIds = resolveReceiptPaymentIds(row);
+            const serviceNames = row.services_names
+              ?.filter((name): name is string => typeof name === 'string' && name.trim().length > 0)
+              .join(', ');
+            const method = row.method === 'cash' ? tI18n('cashier.method_cash')
+              : row.method === 'card' ? tI18n('cashier.method_card') : row.method;
             return (
             <tr key={`payment-${rowKey}`} className="cashier-table-row">
 
@@ -270,16 +285,19 @@ const CashierHistoryTable = ({
                     {String(row.patient ?? '')}
                   </td>
                   <td className="cashier-text-sm cashier-text-primary">
-                    {/* PR-43 / Medium-24: services info rendered from row.service
-                        (single service name). Multi-service breakdown requires
-                        backend changes to the history endpoint payload. */}
-                     {String(row.service ?? '—')}
+                    {serviceNames || (typeof row.service === 'string' && row.service)}
+                    <div className="cashier-date-sub">
+                      {receiptIds.map((id) => tI18n('cashier.payment_id_label', { id })).join(', ') || '—'}
+                    </div>
                   </td>
                   <td className="cashier-text-sm cashier-text-primary">
-                    {String(row.method ?? '')}
+                    {method || '—'}
                   </td>
                   <td className="cashier-text-sm cashier-text-primary">
-                    {format(row.total_amount || row.amount || 0)}
+                    {format(row.total_amount ?? row.amount ?? 0)}
+                    {Number(row.refunded_amount) > 0 && <div className="cashier-date-sub">
+                      {tI18n('cashier.refunded_total')} {format(Number(row.refunded_amount))}
+                    </div>}
                   </td>
                   <td className="cashier-cell-padded">
                     <Badge
@@ -296,26 +314,27 @@ const CashierHistoryTable = ({
                       колонок/границ). Теперь flex — на внутреннем div. */}
                   <td className="cashier-cell-padded">
                     <div className="cashier-cell-actions">
-                    {/* UX Audit #2.2: primary action + overflow menu.
-                        Раньше: 4 равноправные кнопки — слабая иерархия (Nielsen #4).
-                        Теперь: primary «Принять» видна всегда, остальные 3 —
-                        в overflow menu через нативный <details>. */}
-                    <Button
-                      size="small"
-                      variant="primary"
-                      onClick={() => confirmPayment(row.id)}
-                      disabled={!hasBackendPaymentAction(row, 'confirm') || processingAction?.id === row.id}
-                      aria-label={tI18n('cashier.confirm_payment_aria')}>
-                      {processingAction?.id === row.id && processingAction?.type === 'confirm' ?
-                        <Loader2 size={14} className="animate-spin" aria-hidden="true" /> :
-                        <CheckCircle size={14} />}
-                      {tI18n('cashier.confirm_payment_confirm')}
-                    </Button>
+                    {hasBackendPaymentAction(row, 'confirm') && (
+                      <Button
+                        size="small"
+                        variant="primary"
+                        onClick={() => confirmPayment(row.id)}
+                        disabled={loadFailed || processingAction?.id === row.id}
+                        aria-label={tI18n('cashier.confirm_payment_aria')}>
+                        {processingAction?.id === row.id && processingAction?.type === 'confirm' ?
+                          <Loader2 size={14} className="animate-spin" aria-hidden="true" /> :
+                          <CheckCircle size={14} />}
+                        {tI18n('cashier.confirm_payment_confirm')}
+                      </Button>
+                    )}
                     <details
                       className="cashier-overflow-menu"
                       onToggle={(event) => {
                         const detailsEl = event.currentTarget;
                         if (detailsEl.open) {
+                          if (openMenuDetailsRef.current && openMenuDetailsRef.current !== detailsEl) {
+                            openMenuDetailsRef.current.open = false;
+                          }
                           openMenuDetailsRef.current = detailsEl;
                           setOpenMenuRowKey(rowKey);
                         } else if (openMenuRowKey === rowKey) {
@@ -332,12 +351,13 @@ const CashierHistoryTable = ({
                           обрезался скролл-предком на нижних строках. */}
                       {openMenuRowKey === rowKey && (
                         <OverflowMenuPortal
+                          onSelect={selectMenuAction}
                           getTrigger={() => openMenuDetailsRef.current?.querySelector('summary') ?? null}
                           actions={[
                             {
                               itemClassName: 'cashier-overflow-item cashier-overflow-item--danger',
                               onClick: () => openCancelDialog(row),
-                              disabled: !hasBackendPaymentAction(row, 'cancel') || processingAction?.id === row.id,
+                              disabled: loadFailed || !hasBackendPaymentAction(row, 'cancel') || processingAction?.id === row.id,
                               ariaLabel: tI18n('cashier.btn_cancel'),
                               label: tI18n('cashier.btn_cancel'),
                               icon: <XCircle size={14} aria-hidden="true" />
@@ -345,7 +365,7 @@ const CashierHistoryTable = ({
                             {
                               itemClassName: 'cashier-overflow-item cashier-overflow-item--warning',
                               onClick: () => openRefundDialog(row),
-                              disabled: !hasBackendPaymentAction(row, 'refund') || processingAction?.id === row.id,
+                              disabled: loadFailed || !hasBackendPaymentAction(row, 'refund') || processingAction?.id === row.id,
                               ariaLabel: tI18n('cashier.refund_aria'),
                               label: tI18n('cashier.refund_confirm'),
                               icon: <Undo2 size={14} aria-hidden="true" />
@@ -353,7 +373,7 @@ const CashierHistoryTable = ({
                             ...(receiptIds.length > 0 ? receiptIds : [null]).map((receiptId) => ({
                               itemClassName: 'cashier-overflow-item',
                               onClick: () => { if (receiptId !== null) handlePrintReceipt(receiptId); },
-                              disabled: receiptId === null || !hasBackendPaymentAction(row, 'print_receipt') || processingAction?.type === 'print_receipt' || processingAction?.id === row.id,
+                              disabled: loadFailed || receiptId === null || !hasBackendPaymentAction(row, 'print_receipt') || processingAction?.type === 'print_receipt' || processingAction?.id === row.id,
                               ariaLabel: `${tI18n('cashier.print_receipt_aria')}${receiptIds.length > 1 ? ` #${receiptId}` : ''}`,
                               label: `${tI18n('cashier.print_receipt_btn')}${receiptIds.length > 1 ? ` #${receiptId}` : ''}`,
                               icon: <Receipt size={14} aria-hidden="true" />
@@ -372,7 +392,7 @@ const CashierHistoryTable = ({
                     <td colSpan={7} className="cashier-empty-cell">
                       {/* UX Audit #4.3: actionable empty state для истории. */}
                       <div className="cashier-empty-state cashier-empty-state--inline" role="status">
-                        <div className="cashier-empty-state-title">{tI18n('cashier.empty_history_title')}</div>
+                        <div className="cashier-empty-state-title">{tI18n(filtered ? 'queue.no_matches' : 'cashier.empty_history_title')}</div>
                         <div className="cashier-empty-state-text">
                           {tI18n('cashier.empty_history_text')}
                         </div>

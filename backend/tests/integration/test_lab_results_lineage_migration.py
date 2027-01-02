@@ -286,8 +286,11 @@ def test_managed_rows_uniqueness_and_fk(fresh_head_url):
         with Session() as session:
             from datetime import date
 
+            from fastapi import HTTPException
+
             from app.models.patient import Patient
             from app.models.visit import Visit
+            from app.services.encounter_financial_fence import FinancialFenceError
             from app.services.lab_reporting_service import LabReportingService
 
             suffix = uuid.uuid4().hex[:10]
@@ -313,22 +316,31 @@ def test_managed_rows_uniqueness_and_fk(fresh_head_url):
             service = LabReportingService(session)
             templates = service.list_templates()
             template = next(t for t in templates if t.code == "cbc_oak")
-            instance = service.create_instance(
-                {
-                    "patient_id": patient.id,
-                    "visit_id": visit.id,
-                    "template_id": template.id,
-                }
+            payload = {
+                "patient_id": patient.id,
+                "visit_id": visit.id,
+                "template_id": template.id,
+            }
+            # At head an ordinary order must be distinguishable from a
+            # referral hidden by RLS, even for this scratch database owner.
+            with pytest.raises(HTTPException) as denied:
+                service.create_instance(payload)
+            assert denied.value.status_code == 409
+            assert isinstance(denied.value.__cause__, FinancialFenceError)
+            assert session.scalar(text("SELECT count(*) FROM lab_report_instances")) == 0
+
+            # Declare complete reads for the fixture owner alone. Keep RLS
+            # enabled and leave all object grants unchanged.
+            session.execute(
+                text(
+                    "CREATE POLICY lineage_referral_read ON public.diagnostic_referrals "
+                    "FOR SELECT TO CURRENT_USER USING (true)"
+                )
             )
+            instance = service.create_instance(payload)
             # Второй самостоятельный бланк того же визита: тот же заказ,
             # другая цепочка (root) — ровно случай «кровь vs моча».
-            second = service.create_instance(
-                {
-                    "patient_id": patient.id,
-                    "visit_id": visit.id,
-                    "template_id": template.id,
-                }
-            )
+            second = service.create_instance(payload)
             session.commit()
             root_id = instance.id
             other_root_id = second.id

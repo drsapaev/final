@@ -6,6 +6,8 @@ import { useTranslation } from '../i18n/useTranslation';
 import {
     confirmVisitByPwa,
     getVisitInfoByToken,
+    readConfirmationResult,
+    type ReceiptSelector,
     type VisitInfoByTokenDto,
     type VisitQueueNumberDto,
 } from '../api/visitConfirmation';
@@ -23,6 +25,8 @@ import './ConfirmVisitPage.css';
  * PR 3390 review round (P1): маршрут отсутствовал — wildcard уводил ссылку
  * пациента на /not-found, при этом напоминание отмечалось доставленным.
  */
+
+type DisplayTicket = Pick<VisitQueueNumberDto, 'number'> & Partial<VisitQueueNumberDto>;
 
 type Phase = 'checking' | 'ready' | 'load-error' | 'invalid' | 'uncertain' | 'done';
 
@@ -42,6 +46,21 @@ const formatVisitDate = (iso: string): string => {
     return parts.length === 3 ? `${parts[2]}.${parts[1]}.${parts[0]}` : iso;
 };
 
+// Only a random, non-authorizing locator survives in this one history entry.
+// Never persist a token, visit identifier, name, result or ticket in the browser.
+const saveLocator = (locator: string) => {
+    try {
+        window.history.replaceState({ ...window.history.state, cvReceipt: locator }, '');
+    } catch {
+        // A browser blocking history writes can still confirm and reopen the link.
+    }
+};
+
+const newLocator = () => Array.from(
+    crypto.getRandomValues(new Uint8Array(16)),
+    (value) => value.toString(16).padStart(2, '0'),
+).join('');
+
 const ConfirmVisitPage = () => {
     const { t } = useTranslation();
     const location = useLocation();
@@ -49,6 +68,12 @@ const ConfirmVisitPage = () => {
         new URLSearchParams(location.hash.slice(1)).get('token') ??
         new URLSearchParams(location.search).get('token') ?? ''
     ).trim();
+
+    const cleanLocator = !token && !new URLSearchParams(location.hash.slice(1)).has('token')
+        && !new URLSearchParams(location.search).has('token')
+        && /^[0-9a-f]{32}$/.test(window.history.state?.cvReceipt)
+        ? String(window.history.state.cvReceipt) : '';
+    const pageKey = token ? `invitation:${location.key}:${token}` : `receipt:${cleanLocator}`;
 
     useLayoutEffect(() => {
         // Remove both new fragment and legacy query tokens before the first
@@ -60,94 +85,112 @@ const ConfirmVisitPage = () => {
         fragment.delete('token');
         url.hash = fragment.toString();
         window.history.replaceState(
-            window.history.state,
+            { ...window.history.state, cvReceipt: undefined },
             '',
             `${url.pathname}${url.search}${url.hash}`,
         );
-    }, [location.search, location.hash]);
+    }, [location]);
 
     const [phase, setPhase] = useState<Phase>('checking');
     const [info, setInfo] = useState<VisitInfoByTokenDto | null>(null);
     const [confirming, setConfirming] = useState(false);
     const [actionError, setActionError] = useState('');
+    const [canCheckResult, setCanCheckResult] = useState(false);
     const [loadError, setLoadError] = useState('');
-    const [invalidReason, setInvalidReason] = useState('');
-    const [queueNumbers, setQueueNumbers] = useState<VisitQueueNumberDto[]>([]);
+    const [queueNumbers, setQueueNumbers] = useState<DisplayTicket[]>([]);
     const [doneMessage, setDoneMessage] = useState('');
-    const [stateToken, setStateToken] = useState(token);
-    const aliveRef = useRef(true);
-    const activeTokenRef = useRef(token);
+    const [stateKey, setStateKey] = useState(pageKey);
+    const locatorRef = useRef('');
     const loadSequenceRef = useRef(0);
     const uncertainAttemptTokenRef = useRef<string | null>(null);
 
-    useEffect(() => {
-        aliveRef.current = true;
-        return () => {
-            aliveRef.current = false;
-        };
+    useLayoutEffect(() => {
+        locatorRef.current = cleanLocator;
+        const sequence = loadSequenceRef;
+        return () => { ++sequence.current; };
+    }, [pageKey, cleanLocator]);
+
+    const recover = useCallback(async (
+        selector: ReceiptSelector, sequence: number, unavailable: 'invalid' | 'uncertain',
+    ) => {
+        try {
+            const result = await readConfirmationResult(selector);
+            if (sequence !== loadSequenceRef.current) return;
+            locatorRef.current = result.receipt_id;
+            saveLocator(result.receipt_id);
+            setQueueNumbers(result.queue_numbers.map((number) => ({ number })));
+            setDoneMessage('');
+            setPhase('done');
+        } catch {
+            if (sequence === loadSequenceRef.current) setPhase(unavailable);
+        }
     }, []);
 
     /** Загрузка карточки; только 400/404 делают ссылку недействительной. */
     const loadInfo = useCallback(async (requestedToken: string) => {
         const sequence = ++loadSequenceRef.current;
         uncertainAttemptTokenRef.current = null;
-        setStateToken(requestedToken);
+        setStateKey(pageKey);
         setPhase('checking');
         setInfo(null);
         setActionError('');
+        setCanCheckResult(false);
         setLoadError('');
-        setInvalidReason('');
         setDoneMessage('');
         setQueueNumbers([]);
         setConfirming(false);
         try {
             const data = await getVisitInfoByToken(requestedToken);
-            if (!aliveRef.current || loadSequenceRef.current !== sequence ||
-                activeTokenRef.current !== requestedToken) return;
+            if (loadSequenceRef.current !== sequence) return;
             setInfo(data);
             setPhase('ready');
         } catch (err) {
-            if (!aliveRef.current || loadSequenceRef.current !== sequence ||
-                activeTokenRef.current !== requestedToken) return;
+            if (loadSequenceRef.current !== sequence) return;
             const status = isAxiosLikeError(err) ? err.response?.status : undefined;
             if (status === 400 || status === 404) {
-                setInvalidReason(errorDetail(err));
-                setPhase('invalid');
+                await recover({ token: requestedToken }, sequence, 'invalid');
             } else {
                 setLoadError(errorDetail(err));
                 setPhase('load-error');
             }
         }
-    }, []);
+    }, [pageKey, recover]);
 
     useEffect(() => {
-        activeTokenRef.current = token;
         uncertainAttemptTokenRef.current = null;
-        if (!token) {
-            ++loadSequenceRef.current;
-            setStateToken(token);
-            setInfo(null);
-            setInvalidReason('');
-            setActionError('');
-            setLoadError('');
-            setConfirming(false);
-            setPhase('invalid');
-        } else {
+        if (token) {
             void loadInfo(token);
+            return;
         }
-        return () => {
-            // Ignore a response from the previous token or StrictMode effect.
-            ++loadSequenceRef.current;
-        };
-    }, [token, loadInfo]);
+        const sequence = ++loadSequenceRef.current;
+        setStateKey(pageKey);
+        setInfo(null);
+        setActionError('');
+        setCanCheckResult(false);
+        setLoadError('');
+        setConfirming(false);
+        setPhase(cleanLocator ? 'checking' : 'invalid');
+        if (cleanLocator) void recover({ receipt_id: cleanLocator }, sequence, 'uncertain');
+    }, [token, cleanLocator, pageKey, loadInfo, recover]);
+
+    const checkResult = () => {
+        if (!locatorRef.current || confirming) return;
+        setPhase('checking');
+        setInfo(null);
+        void recover({ receipt_id: locatorRef.current }, ++loadSequenceRef.current, 'uncertain');
+    };
 
     const confirm = useCallback(async () => {
         if (!token || confirming) return;
         setConfirming(true);
         setActionError('');
+        const sequence = ++loadSequenceRef.current;
         try {
-            const data = await confirmVisitByPwa(token);
-            if (!aliveRef.current || activeTokenRef.current !== token) return;
+            const locator = locatorRef.current || newLocator();
+            locatorRef.current = locator;
+            saveLocator(locator);
+            const data = await confirmVisitByPwa(token, locator);
+            if (sequence !== loadSequenceRef.current) return;
             uncertainAttemptTokenRef.current = null;
             setDoneMessage(data.message || t('final.cv_confirmed'));
             // ConfirmationResponse.queue_numbers is {[key: string]: unknown}[]
@@ -158,22 +201,19 @@ const ConfirmVisitPage = () => {
             );
             setPhase('done');
         } catch (err) {
-            if (!aliveRef.current || activeTokenRef.current !== token) return;
+            if (sequence !== loadSequenceRef.current) return;
             const status = isAxiosLikeError(err) ? err.response?.status : undefined;
             if (status === 404 || status === 400) {
-                // A rejected retry cannot disambiguate a previous request
-                // whose response was lost. Do not claim success or invalidity.
-                if (uncertainAttemptTokenRef.current === token) {
-                    setInfo(null);
-                    setPhase('uncertain');
-                } else {
-                    setInvalidReason(errorDetail(err) || t('final.cv_invalid_link'));
-                    setPhase('invalid');
-                }
+                // Only a matching server receipt can turn a rejected retry
+                // into success. Do not display a raw clinical status.
+                setInfo(null);
+                await recover({ token }, sequence,
+                    uncertainAttemptTokenRef.current === token ? 'uncertain' : 'invalid');
                 return;
             }
             if (!status || status === 408 || status >= 500) {
                 uncertainAttemptTokenRef.current = token;
+                setCanCheckResult(true);
             }
             setActionError(
                 uncertainAttemptTokenRef.current === token
@@ -181,11 +221,11 @@ const ConfirmVisitPage = () => {
                     : errorDetail(err) || t('final.cv_error'),
             );
         } finally {
-            if (aliveRef.current && activeTokenRef.current === token) setConfirming(false);
+            if (sequence === loadSequenceRef.current) setConfirming(false);
         }
-    }, [token, confirming, t]);
+    }, [token, confirming, t, recover]);
 
-    const visiblePhase = stateToken === token ? phase : token ? 'checking' : 'invalid';
+    const visiblePhase = stateKey === pageKey ? phase : 'checking';
 
     const totalLabel = info
         ? `${new Intl.NumberFormat('ru-RU').format(info.total_amount)} ${info.currency}`
@@ -231,7 +271,7 @@ const ConfirmVisitPage = () => {
                             aria-hidden="true"
                         />
                         <p className="cv-status-text">
-                            {(stateToken === token && invalidReason) || t('final.cv_invalid_link')}
+                            {token ? t('final.cv_unavailable') : t('final.cv_invalid_link')}
                         </p>
                         <p className="cv-status-hint">{t('final.cv_invalid_hint')}</p>
                     </div>
@@ -241,6 +281,7 @@ const ConfirmVisitPage = () => {
                     <div className="cv-status" role="alert">
                         <p className="cv-status-text">{t('final.cv_result_unknown')}</p>
                         <p className="cv-status-hint">{t('final.cv_result_unknown_hint')}</p>
+                        <Button onClick={checkResult} disabled={confirming}>{t('final.cv_check_result')}</Button>
                     </div>
                 )}
 
@@ -297,6 +338,11 @@ const ConfirmVisitPage = () => {
                         )}
 
                         <div className="cv-actions">
+                            {actionError && canCheckResult && (
+                                <Button onClick={checkResult} disabled={confirming}>
+                                    {t('final.cv_check_result')}
+                                </Button>
+                            )}
                             <Button onClick={confirm} disabled={confirming}>
                                 {confirming ? t('final.cv_confirming') : t('final.cv_confirm')}
                             </Button>
@@ -315,14 +361,14 @@ const ConfirmVisitPage = () => {
                             <>
                                 <p className="cv-status-hint">{t('final.cv_queue_numbers')}</p>
                                 <div className="cv-queue-list">
-                                    {queueNumbers.map((entry) => (
+                                    {queueNumbers.map((entry, index) => (
                                         <div
-                                            key={`${entry.queue_id}-${entry.queue_tag}`}
+                                            key={`${entry.queue_id ?? index}-${entry.number}`}
                                             className="cv-queue-item"
                                         >
                                             <span className="cv-queue-tag">
                                                 <Ticket aria-hidden="true" />
-                                                {entry.queue_tag}
+                                                {entry.queue_tag ?? ''}
                                             </span>
                                             <span className="cv-queue-number">
                                                 №{entry.number}

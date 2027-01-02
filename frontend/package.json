@@ -127,7 +127,7 @@
       "@vitest/mocker": "4.1.12"
     },
     "uuid": "11.1.1",
-    "ws": "8.23.2",
+    "ws": "8.23.4",
     "minimatch@10.2.5": {
       "brace-expansion": "^5.0.9"
     },
@@ -136,7 +136,7 @@
     "brace-expansion@2": "^2.1.4",
     "qs": "^6.16.0",
     "@joshwooding/vite-plugin-react-docgen-typescript": {
-      "glob": "15.0.10"
+      "glob": "15.0.14"
     },
     "@typescript-eslint/typescript-estree": {
       "minimatch": "11.0.31"

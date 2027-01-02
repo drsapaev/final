@@ -112,6 +112,11 @@ export default function NurseTabletPage() {
     selectedWorkplace?.resource_code ||
     t('nurse.title');
   const cabinet = selectedWorkplace?.effective_cabinet ?? null;
+  const inactive = board.boardError?.inactive;
+  const inactiveQueue = !!selectedWorkplace && !!inactive && (
+    inactive.id === selectedWorkplace.queue_resource_id ||
+    (!!inactive.tag && inactive.tag === selectedWorkplace.resource_queue_tag)
+  );
 
   const dialogBusy =
     dialog != null &&
@@ -285,17 +290,22 @@ export default function NurseTabletPage() {
       {board.selectedWorkplaceId != null && (
         <>
           {board.boardError != null && stationBoard == null && (
-            <div className="nurse-card nurse-card--error" role="alert">
-              <p className="nurse-error__text">
-                {t('errors.nurse.board_unavailable')}
+            <div
+              className={inactiveQueue ? 'nurse-card' : 'nurse-card nurse-card--error'}
+              role={inactiveQueue ? 'status' : 'alert'}
+            >
+              <p className={inactiveQueue ? undefined : 'nurse-error__text'}>
+                {inactiveQueue ? t('nurse.queue_inactive_today') : t('errors.nurse.board_unavailable')}
               </p>
-              <button
-                type="button"
-                className="nurse-btn nurse-btn--primary"
-                onClick={() => void board.refresh()}
-              >
-                {t('nurse.notice_retry_action')}
-              </button>
+              {!inactiveQueue && (
+                <button
+                  type="button"
+                  className="nurse-btn nurse-btn--primary"
+                  onClick={() => void board.refresh()}
+                >
+                  {t('nurse.notice_retry_action')}
+                </button>
+              )}
             </div>
           )}
           {board.boardError != null && stationBoard != null && (
@@ -314,7 +324,7 @@ export default function NurseTabletPage() {
               </button>
             </div>
           )}
-          {(stationBoard != null || board.boardLoading) && (
+          {stationBoard != null && (
             <NurseStationBoard
               stationLabel={stationLabel}
               cabinet={cabinet}

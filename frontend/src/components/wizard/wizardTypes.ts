@@ -73,9 +73,14 @@ export interface RepeatCandidate {
 }
 
 export interface WizardProps {
+  /** Registrar passes null until the server confirms the clinic day. */
+  clinicDay?: string | null;
+  retryClinicDay?: () => void;
   isOpen?: boolean;
   onClose?: () => void;
   onComplete?: (result: unknown) => void;
+  /** The registrar uses the saved approval state to choose one completion notice. */
+  completionNoticeOwner?: 'wizard' | 'caller';
   isProcessing?: boolean;
   setIsProcessing?: (v: boolean) => void;
   activeTab?: string | null;

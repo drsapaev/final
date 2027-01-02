@@ -11,6 +11,7 @@
  */
 import { render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
+import { ThemeProvider } from '../../../../contexts/ThemeContext';
 import { formatUZS } from '../../../../utils/formatCurrency';
 // testing-library нормализует неразрывные пробелы Intl (U+00A0) в обычные
 // пробелы при текстовом поиске — готовим матчер с обычными пробелами.
@@ -57,6 +58,31 @@ describe('CashierPendingTable — CSH-FE-007 remaining debt column', () => {
     render(<CashierPendingTable {...baseProps} appointments={[partiallyPaidRow]} />);
     expect(screen.getByText(fmt(30000))).toBeInTheDocument();
     expect(screen.queryByText(fmt(100000))).toBeNull();
+  });
+
+  it('explains the shared balance only for a server-confirmed partial group', () => {
+    const group = {
+      ...partiallyPaidRow, status: 'partial', can_create_direct_payment: false,
+      can_create_grouped_payment: true, visit_ids: [13, 14],
+    };
+    const view = render(<CashierPendingTable {...baseProps} appointments={[group]} />);
+    expect(screen.getByText('cashier.partially_paid_badge')).toBeInTheDocument();
+    expect(screen.getByText('cashier.grouped_balance_hint')).toBeInTheDocument();
+    expect(screen.getByText(fmt(30000))).toBeInTheDocument();
+    view.rerender(<CashierPendingTable {...baseProps} appointments={[{ ...group, status: 'pending' }]} />);
+    expect(screen.queryByText('cashier.grouped_balance_hint')).toBeNull();
+    expect(screen.getByText('cashier.pending_payment_badge')).toBeInTheDocument();
+  });
+
+  it('retains all services and marks only the verified refunded line', () => {
+    render(<ThemeProvider><CashierPendingTable {...baseProps} appointments={[{
+      ...partiallyPaidRow,
+      services: [{ name: 'ОАК', visit_service_id: 1 }, { name: 'Биохимия', visit_service_id: 2, refund_due: '30000.00' }],
+    }]} /></ThemeProvider>);
+    expect(screen.getByText('ОАК')).toBeInTheDocument();
+    expect(screen.getByText('Биохимия')).toBeInTheDocument();
+    expect(screen.getByText('cashier.service_debt · Биохимия · №2 · ' + fmt(30000))).toBeInTheDocument();
+    expect(screen.getAllByText(/cashier.service_debt/)).toHaveLength(1);
   });
 
   it('falls back to total_amount when remaining_amount is absent', () => {

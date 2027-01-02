@@ -4,12 +4,13 @@ from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock
 
 import pytest
-from sqlalchemy import update
+from sqlalchemy import event, update
 
 from app.api.v1.endpoints.doctor_integration import _queue_ops
 from app.crud.clinic import clinic_today
 from app.models.clinic import Doctor
 from app.models.online_queue import DailyQueue, OnlineQueueEntry
+from app.models.patient import Patient
 from app.services import display_websocket
 from app.services.qr_queue_service import QRQueueService
 
@@ -358,6 +359,7 @@ def test_stalled_board_does_not_delay_healthy_board_or_repeat_call(
             messages.append(json.loads(payload))
 
     bridge = AsyncMock()
+    bridge.redis_url = None  # This test uses the in-memory call store.
     bridge.subscribe.return_value = True
     bridge.publish.return_value = False  # no other worker confirmed
     manager = display_websocket.DisplayWebSocketManager(pubsub=bridge)
@@ -395,3 +397,40 @@ def test_stalled_board_does_not_delay_healthy_board_or_repeat_call(
     db_session.refresh(entry)
     assert entry.called_at == called_at
     assert len(messages) == 1
+
+
+def test_doctor_queue_patient_summaries_use_one_read_and_keep_walkins(
+    client, db_session, test_doctor_user
+):
+    doctor, headers = _doctor(client, db_session, test_doctor_user)
+    queue = _queue(db_session, doctor, "dermatology")
+    names = {}
+    for number in range(1, 9):
+        patient = Patient(first_name="SYNTHETIC", last_name=f"SYNTHETIC-{number}")
+        db_session.add(patient)
+        db_session.flush()
+        _entry(db_session, queue, number).patient_id = patient.id
+        names[patient.id] = patient.last_name
+    _entry(db_session, queue, 9)
+    db_session.flush()
+    db_session.expunge_all()
+
+    reads = []
+    connection = db_session.connection()
+
+    def observe(_connection, _cursor, statement, *_):
+        sql = " ".join(statement.lower().split())
+        if " from patients " in sql or " join patients " in sql:
+            reads.append(sql)
+
+    event.listen(connection, "before_cursor_execute", observe)
+    try:
+        response = client.get("/api/v1/doctor/dermatology/queue/today", headers=headers)
+    finally:
+        event.remove(connection, "before_cursor_execute", observe)
+    assert response.status_code == 200
+    rows = response.json()["entries"]
+    assert len(rows) == 9 and rows[-1]["patient"] is None
+    assert {r["patient_id"]: r["patient"]["last_name"] for r in rows[:-1]} == names
+    assert len(reads) == 1
+    assert "allergies" not in reads[0] and "doc_number" not in reads[0]

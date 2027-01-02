@@ -96,7 +96,7 @@ from itertools import groupby
 from typing import Any
 
 from fastapi import HTTPException, status
-from sqlalchemy import or_, select
+from sqlalchemy import ColumnElement, Select, or_, select
 from sqlalchemy.engine import Row
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import Session
@@ -129,7 +129,7 @@ from app.services.encounter_financial_fence import (
 )
 from app.services.payment_refund_guard import (
     CASHIER_IMMEDIATE_PAID_METHODS,
-    require_clear_visit_debit_history,
+    _require_clear_debit_history,
 )
 
 logger = logging.getLogger(__name__)
@@ -138,6 +138,10 @@ PAYMENT_RECONCILIATION_REQUIRED = "reconciliation_required"
 
 class PaymentInvariantError(Exception):
     """Base exception for PaymentInvariantService domain errors."""
+
+
+class PaymentCurrencyMismatch(HTTPException):
+    """A proven visit currency differs from the requested currency."""
 
 
 class PaymentInvariantService:
@@ -152,10 +156,10 @@ class PaymentInvariantService:
     def __init__(self, db: Session) -> None:
         self.db = db
 
-    def preflight_payment_groups(self, visit_ids: list[int]) -> None:
+    def preflight_payment_groups(self, visit_ids: list[int]) -> tuple[int, ...]:
         """Check every affected group before payment writes or visit locks."""
         try:
-            preflight_payment_groups(self.db, visit_ids)
+            return preflight_payment_groups(self.db, visit_ids)
         except FinancialFenceError as exc:
             # A grouped caller may have already flushed earlier legs. Never
             # leave a partially guarded financial transaction commit-able.
@@ -177,9 +181,17 @@ class PaymentInvariantService:
 
     def preflight_new_payment(self, visit_ids: list[int]) -> None:
         """Check settlement evidence before any new collection."""
-        self.preflight_payment_groups(visit_ids)
+        # Use the entire just-verified closure, not just the requested leg.
+        # Re-entering preflight here would immediately repeat the same group
+        # and mutex checks while every other cashier is waiting on that row.
+        locked_ids = self.preflight_payment_groups(visit_ids)
         try:
-            require_clear_visit_debit_history(self.db, visit_ids[0])
+            schema = (
+                _financial_schema(self.db)
+                if self.db.get_bind().dialect.name == "postgresql"
+                else None
+            )
+            _require_clear_debit_history(self.db, locked_ids, schema)
         except FinancialFenceError as exc:
             self.db.rollback()
             raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -371,6 +383,14 @@ class PaymentInvariantService:
     def compute_visit_quote(self, visit: Visit):
         return self._visit_quote(visit)
 
+    @staticmethod
+    def _quote_context(visit: Visit):
+        return (
+            getattr(visit, "patient_id", None),
+            getattr(visit, "encounter_id", None),
+            getattr(visit, "confirmation_context_epoch", None),
+        )
+
     def _visit_quote(self, visit: Visit, *, snapshots=None):
         """Read one complete benefit-aware snapshot with exact line totals.
 
@@ -394,11 +414,7 @@ class PaymentInvariantService:
             )
         # SQLite refreshes objects in the identity map while building its
         # snapshot. Preserve the caller's context before that refresh.
-        original_identity = (
-            getattr(visit, "patient_id", None),
-            getattr(visit, "encounter_id", None),
-            getattr(visit, "confirmation_context_epoch", None),
-        )
+        original_identity = self._quote_context(visit)
         try:
             if snapshots is None:
                 quote = visit_financial_quote(self.db, visit_id)
@@ -449,6 +465,33 @@ class PaymentInvariantService:
         """Return the exact total from the benefit-aware Visit quote."""
         return self.compute_visit_quote(visit).total
 
+    def _batch_quote_snapshots(self, visits: list[Visit]) -> dict[int, dict]:
+        from app.services.encounter_benefit_net import (
+            BenefitQuoteError,
+            registrar_financial_snapshots,
+        )
+
+        # SQLite can refresh the entire encounter while reading the first
+        # snapshot. Verify every original context before using refreshed rows.
+        contexts = [self._quote_context(visit) for visit in visits]
+        try:
+            snapshots = registrar_financial_snapshots(self.db, [v.id for v in visits])
+        except BenefitQuoteError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Стоимость визита требует проверки",
+            ) from exc
+        if contexts != [self._quote_context(visit) for visit in visits]:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT, detail="Контекст визита изменился"
+            )
+        return snapshots
+
+    def compute_visit_totals(self, visits: list[Visit]) -> dict[int, Decimal]:
+        """Quote a worklist with the same validation as one authorized visit."""
+        snapshots = self._batch_quote_snapshots(visits)
+        return {v.id: self._visit_quote(v, snapshots=snapshots).total for v in visits}
+
     def _require_payment_currency(self, visit: Visit, currency: str):
         """Bind a payment to the proven quote and all linked ledger currencies.
 
@@ -457,75 +500,80 @@ class PaymentInvariantService:
         is inferred from today's catalog or silently converted.
         """
         quote = self.compute_visit_quote(visit)
-        if (
-            type(currency) is not str
-            or quote.currency is None
-            or currency != quote.currency
-        ):
+        if type(currency) is not str or quote.currency is None:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail="Валюта визита требует сверки",
             )
-        mismatch_payment = (
-            self.db.query(Payment.id)
-            .outerjoin(PaymentVisit, PaymentVisit.payment_id == Payment.id)
-            .filter(
-                or_(Payment.visit_id == visit.id, PaymentVisit.visit_id == visit.id)
+        if currency != quote.currency:
+            raise PaymentCurrencyMismatch(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Валюта визита требует сверки",
             )
-            .filter(or_(Payment.currency.is_(None), Payment.currency != currency))
-            .first()
-        )
         mismatch_invoice = (
-            self.db.query(PaymentInvoice.id)
+            select(PaymentInvoice.id)
             .join(
                 PaymentInvoiceVisit, PaymentInvoiceVisit.invoice_id == PaymentInvoice.id
             )
-            .filter(PaymentInvoiceVisit.visit_id == visit.id)
-            .filter(
+            .where(
+                PaymentInvoiceVisit.visit_id == visit.id,
                 or_(
                     PaymentInvoice.currency.is_(None),
                     PaymentInvoice.currency != currency,
-                )
+                ),
             )
-            .first()
         )
-        if mismatch_payment or mismatch_invoice:
+        if self._has_payment_or_related_row(
+            (visit.id,),
+            or_(Payment.currency.is_(None), Payment.currency != currency),
+            mismatch_invoice,
+        ):
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail="Валюта платежной истории требует сверки",
             )
         return quote
 
+    def _has_payment_or_related_row(
+        self,
+        visit_ids: Sequence[int],
+        predicate: ColumnElement[bool],
+        related: Select[tuple[int]],
+    ) -> bool:
+        # Separate indexable paths for direct and allocated payments. A receipt
+        # can match both. We only need the first hit in this locked snapshot.
+        matching = select(Payment.id).where(predicate)
+        direct = matching.where(Payment.visit_id.in_(visit_ids))
+        linked = matching.join(
+            PaymentVisit, PaymentVisit.payment_id == Payment.id
+        ).where(PaymentVisit.visit_id.in_(visit_ids))
+        statement = related.union_all(direct, linked).limit(1)
+        return self.db.execute(statement).first() is not None
+
     def _has_unresolved_payment_intent(self, visit_id: int) -> bool:
-        # The caller owns the Visit lock and has verified full RLS visibility.
+        return self._has_unresolved_payment_intents((visit_id,))
+
+    def _has_unresolved_payment_intents(self, visit_ids: Sequence[int]) -> bool:
+        # The caller owns the Visit locks and has verified full RLS visibility.
         # The reservation's non-deferrable Visit FK prevents a concurrent
-        # insertion from passing that lock until this transaction finishes.
-        if (
-            self.db.query(ProviderActiveVisitReservation.visit_id)
-            .filter_by(visit_id=visit_id)
-            .first()
-            is not None
-        ):
-            return True
-        return (
-            self.db.query(Payment.id)
-            .outerjoin(PaymentVisit, PaymentVisit.payment_id == Payment.id)
-            .filter(
-                or_(Payment.visit_id == visit_id, PaymentVisit.visit_id == visit_id),
-                or_(
-                    Payment.status.in_(["pending", "processing"]),
-                    (Payment.status == "failed")
-                    & Payment.provider_payment_id.is_not(None),
-                ),
-            )
-            .first()
-        ) is not None
+        # insertion from passing those locks until this transaction finishes.
+        reservations = select(ProviderActiveVisitReservation.visit_id).where(
+            ProviderActiveVisitReservation.visit_id.in_(visit_ids)
+        )
+        return self._has_payment_or_related_row(
+            visit_ids,
+            or_(
+                Payment.status.in_(["pending", "processing"]),
+                (Payment.status == "failed") & Payment.provider_payment_id.is_not(None),
+            ),
+            reservations,
+        )
 
     def assert_no_unresolved_payment_intent(self, visit_id: int) -> None:
         """Reject manual settlement while any locked closure Visit has an intent."""
         try:
             visit_ids = require_preflighted_payment_visits(self.db, visit_id)
-            if any(self._has_unresolved_payment_intent(item) for item in visit_ids):
+            if self._has_unresolved_payment_intents(visit_ids):
                 raise FinancialFenceError(
                     "Существующая попытка оплаты требует проверки"
                 )
@@ -713,7 +761,11 @@ class PaymentInvariantService:
         return direct_payments, unresolved
 
     def recorded_payment_states(
-        self, visits: list[Visit], *, balances: dict | None = None
+        self,
+        visits: list[Visit],
+        *,
+        balances: dict | None = None,
+        batch_receipts: bool = False,
     ) -> dict[int, tuple[str, str | None]]:
         """Project receipt states and optionally fill a fresh map of verified balances."""
         if balances is not None:
@@ -740,13 +792,19 @@ class PaymentInvariantService:
 
         states = dict.fromkeys(unresolved, reconciliation)
         snapshots = None
-        if balances is not None:
+        if balances is not None or batch_receipts:
+            # A receipt-only page needs the same protected quote for paid
+            # rows, but should neither fetch nor return unneeded balances.
+            quote_ids = [
+                visit.id
+                for visit in visits
+                if balances is not None
+                or (visit.id in payments_by_visit and visit.id not in unresolved)
+            ]
             try:
-                snapshots = registrar_financial_snapshots(
-                    self.db, [visit.id for visit in visits]
-                )
+                snapshots = registrar_financial_snapshots(self.db, quote_ids)
             except BenefitQuoteError:
-                return dict.fromkeys((visit.id for visit in visits), reconciliation)
+                return dict.fromkeys(set(quote_ids).union(unresolved), reconciliation)
         for visit in visits:
             visit_payments = payments_by_visit.get(visit.id)
             if visit.id in unresolved or (not visit_payments and balances is None):
@@ -785,7 +843,12 @@ class PaymentInvariantService:
         """
         ordered_visits = sorted(visits, key=lambda visit: visit.id)
         payments, _ = self._read_payment_ledger([visit.id for visit in ordered_visits])
-        return self._summarize_visits(ordered_visits, payments)
+        # Verify the quote capability once per group, never once per transaction.
+        # A later invoice reconciliation must read fresh evidence after staging.
+        snapshots = (
+            self._batch_quote_snapshots(ordered_visits) if len(ordered_visits) > 1 else None
+        )
+        return self._summarize_visits(ordered_visits, payments, snapshots=snapshots)
 
     def _summarize_visits(
         self, visits: list[Visit], payments: Sequence[Row], *, snapshots=None
@@ -1071,6 +1134,7 @@ class PaymentInvariantService:
         commit: bool = True,
         cash_tender: dict[str, str] | None = None,
         client_request_id: str | None = None,
+        expected_patient_id: int | None = None,
     ) -> Payment:
         """Create a payment for a visit with race-condition protection.
 
@@ -1109,6 +1173,8 @@ class PaymentInvariantService:
                 в выгрузку/чек. Не влияет на ``amount``: «внесено» — НЕ
                 отдельная выручка, чистая сумма платежа остаётся ``amount``.
             client_request_id: Durable payment request key, when available.
+            expected_patient_id: Optional cashier selection to compare against
+                the locked visit before staging any payment.
 
         Returns:
             The created Payment object (after refresh if committed, or
@@ -1138,6 +1204,11 @@ class PaymentInvariantService:
         # that calls create_payment_for_visit on the same visit will
         # block here until this transaction commits.
         visit = self._load_visit_for_update(visit_id)
+        if expected_patient_id is not None and visit.patient_id != expected_patient_id:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Cashier payment patient_id does not match visit ownership",
+            )
         if settling_invoice_id is None:
             self.assert_all_free_decided((visit,))
         self.assert_no_processing_invoice_reservation(
@@ -1156,18 +1227,30 @@ class PaymentInvariantService:
 
         # Overpayment check: allow as advance/deposit, but log it.
         overpayment = amount - remaining_debt
-        if overpayment > Decimal("0"):
-            if not allow_overpayment:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail={
-                        "reason": "overpayment_not_allowed",
-                        "message": (
-                            f"Сумма платежа ({amount}) превышает остаток долга "
-                            f"({remaining_debt}). Авансы не разрешены."
-                        ),
-                    },
-                )
+        if overpayment > 0 and not allow_overpayment:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail={
+                    "reason": "overpayment_not_allowed",
+                    "message": (
+                        f"Сумма платежа ({amount}) превышает остаток долга "
+                        f"({remaining_debt}). Авансы не разрешены."
+                    ),
+                },
+            )
+
+        # Reject if visit is already fully paid and this is not an
+        # advance/deposit.
+        if remaining_debt <= Decimal("0") and amount > Decimal("0"):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=(
+                    "Все услуги уже оплачены. Приём дополнительного платежа "
+                    "невозможен без авансового договора."
+                ),
+            )
+
+        if overpayment > 0:
             # BUG 8 fix (CodeQL): redact patient_id from logs to prevent
             # clear-text logging of sensitive patient identifiers.
             logger.warning(
@@ -1181,17 +1264,6 @@ class PaymentInvariantService:
                 str(amount),
                 str(overpayment),
                 getattr(current_user, "id", None),
-            )
-
-        # Reject if visit is already fully paid and this is not an
-        # advance/deposit.
-        if remaining_debt <= Decimal("0") and amount > Decimal("0"):
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=(
-                    "Все услуги уже оплачены. Приём дополнительного платежа "
-                    "невозможен без авансового договора."
-                ),
             )
 
         # Create the payment.

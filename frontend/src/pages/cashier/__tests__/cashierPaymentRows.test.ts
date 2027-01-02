@@ -1,22 +1,7 @@
-/**
- * PR-UI-14-2 unit contract: cashierPaymentRows — the payment history
- * view-model (grouping + presentation-only sort) moved verbatim from
- * CashierPanel.
- *
- * Pins the externally observable semantics:
- *  - same patient + same date/time → one display row; total_amount summed;
- *    grouped_payments collects member ids; services/services_names deduped
- *  - grouping is within-page only (input passthrough order preserved)
- *  - falsy input returns []
- *  - sort by amount (numeric, total_amount ?? amount ?? 0)
- *  - sort by patient (case-insensitive)
- *  - sort by date (date+time string), desc default direction
- *  - sortCashierPayments does not mutate the input array
- */
 import { describe, expect, it } from 'vitest';
 
 import {
-  groupPaymentsByPatientAndTime,
+  buildCashierPaymentRows,
   sortCashierPayments,
 } from '../cashierPaymentRows';
 import type { CashierPaymentRow } from '../cashierPaymentContracts';
@@ -26,28 +11,25 @@ const payment = (overrides: Record<string, unknown>): Record<string, unknown> =>
   ...overrides,
 });
 
-describe('groupPaymentsByPatientAndTime (PR-UI-14-2)', () => {
+describe('buildCashierPaymentRows (PR-UI-14-2)', () => {
   it('returns [] for falsy input', () => {
-    expect(groupPaymentsByPatientAndTime(null)).toEqual([]);
-    expect(groupPaymentsByPatientAndTime(undefined)).toEqual([]);
+    expect(buildCashierPaymentRows(null)).toEqual([]);
+    expect(buildCashierPaymentRows(undefined)).toEqual([]);
   });
 
-  it('merges same patient + same date/time into one row with summed amount and member ids', () => {
-    const rows = groupPaymentsByPatientAndTime([
-      payment({ id: 1, patient_id: 7, patient_name: 'Иванов Иван', amount: 100, services: ['A'], services_names: ['Консультация'] }),
-      payment({ id: 2, patient_id: 7, patient_name: 'Иванов Иван', amount: 50, services: ['B'], services_names: ['УЗИ'] }),
+  it('keeps separate ids, receipts, balances and permissions within one patient minute', () => {
+    const rows = buildCashierPaymentRows([
+      payment({ id: 1, patient_id: 7, method: 'cash', amount: 18000, can_refund: true, services_names: ['A'] }),
+      payment({ id: 2, patient_id: 7, method: 'card', amount: 24000, can_refund: false, services_names: ['B'] }),
     ]);
-
-    expect(rows).toHaveLength(1);
-    expect(rows[0].total_amount).toBe(150);
-    expect(rows[0].grouped_payments).toEqual([1, 2]);
-    expect(rows[0].services).toEqual(['A', 'B']);
-    expect(rows[0].services_names).toEqual(['Консультация', 'УЗИ']);
-    expect(rows[0].patient).toBe('Иванов Иван');
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toMatchObject({ id: 1, method: 'cash', total_amount: 18000, can_refund: true, services_names: ['A'] });
+    expect(rows[1]).toMatchObject({ id: 2, method: 'card', total_amount: 24000, can_refund: false, services_names: ['B'] });
+    expect(rows.reduce((sum, row) => sum + Number(row.total_amount), 0)).toBe(42000);
   });
 
   it('keeps different patients / different times as separate rows', () => {
-    const rows = groupPaymentsByPatientAndTime([
+    const rows = buildCashierPaymentRows([
       payment({ id: 1, patient_id: 7, patient_name: 'A', amount: 10 }),
       payment({ id: 2, patient_id: 8, patient_name: 'B', amount: 20 }),
       payment({ id: 3, patient_id: 7, patient_name: 'A', amount: 30, created_at: '2026-08-30T12:30:00' }),
@@ -55,34 +37,23 @@ describe('groupPaymentsByPatientAndTime (PR-UI-14-2)', () => {
     expect(rows).toHaveLength(3);
   });
 
-  it('dedupes services/services_names and falls back to first name for service', () => {
-    const rows = groupPaymentsByPatientAndTime([
-      payment({ id: 1, patient_id: 9, amount: 5, services: ['A', 'A'], services_names: ['X', 'X'] }),
-      payment({ id: 2, patient_id: 9, amount: 5, services: ['A'], services_names: ['X'] }),
-    ]);
-    expect(rows).toHaveLength(1);
-    expect(rows[0].services).toEqual(['A']);
-    expect(rows[0].services_names).toEqual(['X']);
-    expect(rows[0].service).toBe('X');
-  });
-
   it('service falls back through service → services_names[0] → services[0] → null', () => {
-    const withDirect = groupPaymentsByPatientAndTime([
+    const withDirect = buildCashierPaymentRows([
       payment({ id: 1, patient_id: 1, amount: 1, service: 'direct', services_names: ['N'], services: ['S'] }),
     ]);
     expect(withDirect[0].service).toBe('direct');
 
-    const viaName = groupPaymentsByPatientAndTime([
+    const viaName = buildCashierPaymentRows([
       payment({ id: 1, patient_id: 2, amount: 1, services_names: ['N2'], services: ['S2'] }),
     ]);
     expect(viaName[0].service).toBe('N2');
 
-    const viaService = groupPaymentsByPatientAndTime([
+    const viaService = buildCashierPaymentRows([
       payment({ id: 1, patient_id: 3, amount: 1, services: ['S3'] }),
     ]);
     expect(viaService[0].service).toBe('S3');
 
-    const none = groupPaymentsByPatientAndTime([
+    const none = buildCashierPaymentRows([
       payment({ id: 1, patient_id: 4, amount: 1 }),
     ]);
     expect(none[0].service).toBeNull();

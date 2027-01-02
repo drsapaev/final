@@ -7,6 +7,23 @@
  * Сохранена вся функциональность из PR #1910.
  */
 
+/* Keep the refusal and payment controls reachable on short screens. */
+.cpm-dialog {
+    max-height: 96dvh;
+    display: flex;
+    flex-direction: column;
+    overflow-y: auto;
+}
+
+.cpm-form-content {
+    overflow-y: auto;
+}
+
+.cpm-refusal {
+    margin: 0 var(--mac-spacing-4, 16px) var(--mac-spacing-2, 8px);
+    overflow-wrap: anywhere;
+}
+
 /* Header row: title + close button */
 .cpm-dialog-header {
     width: 100%;

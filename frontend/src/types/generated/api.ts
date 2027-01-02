@@ -12,6 +12,491 @@
  */
 
 export type paths = {
+    "/api/v1/health": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Простой healthcheck + проверка БД */
+        get: operations["get_health_api_v1_health_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Короткий статус сервера */
+        get: operations["get_status_api_v1_status_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cashier/stats": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Cashier Stats
+         * @description Keep legacy UZS totals only when the full snapshot proves them.
+         */
+        get: operations["get_cashier_stats_api_v1_cashier_stats_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cashier/stats/by-currency": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Cashier Stats By Currency
+         * @description Return separate buckets; null amounts require explicit reconciliation.
+         */
+        get: operations["get_cashier_stats_by_currency_api_v1_cashier_stats_by_currency_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cashier/stats/hourly": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Hourly Stats
+         * @description Получить почасовую статистику платежей за день.
+         */
+        get: operations["get_hourly_stats_api_v1_cashier_stats_hourly_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cashier/stats/hourly/by-currency": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Hourly Stats By Currency
+         * @description Return only observed hours; unknown currency is explicitly null.
+         */
+        get: operations["get_hourly_stats_by_currency_api_v1_cashier_stats_hourly_by_currency_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cashier/payment-receipts/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Check Payment Receipt
+         * @description Read a matching committed receipt without initiating or retrying payment.
+         *
+         *     A miss can still be in flight. The caller may only retry the unchanged
+         *     original operation with its original key. Never return receipt details.
+         */
+        post: operations["check_payment_receipt_api_v1_cashier_payment_receipts_check_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cashier/pending-payments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Pending Payments
+         * @description Получить список ожидающих оплаты записей/визитов.
+         *
+         *     ВАЖНО: Группировка по пациенту!
+         *     - Один пациент = одна строка (карточка) со ВСЕМИ его неоплаченными услугами
+         *     - Полностью оплаченные пациенты НЕ показываются (они в истории платежей)
+         *     - Если у пациента есть неоплаченные услуги - все объединяются в один блок
+         */
+        get: operations["get_pending_payments_api_v1_cashier_pending_payments_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cashier/payments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Payments
+         * @description Получить историю платежей с пагинацией и поиском.
+         */
+        get: operations["get_payments_api_v1_cashier_payments_get"];
+        put?: never;
+        /**
+         * Create Payment
+         * @description Создать новый платеж.
+         *
+         *     Idempotency (issue 3859): a request carrying ``client_request_id`` is
+         *     deduplicated server-side — a repeat with the same key replays the
+         *     stored response of the original payment (200) instead of creating a
+         *     second payment row. Keys are optional, so key-less callers keep the
+         *     legacy behavior.
+         */
+        post: operations["create_payment_api_v1_cashier_payments_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cashier/payments/grouped": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create Grouped Payment
+         * @description Create cashier payments for a grouped pending-payment row.
+         *
+         *     Allocation is backend-owned: visits must belong to one patient, amount is
+         *     allocated oldest visit first by remaining backend-calculated debt, and
+         *     overpay is rejected instead of being assigned to an arbitrary visit.
+         *
+         *     Idempotency (issue 3859): a request carrying ``client_request_id`` is
+         *     deduplicated server-side — a repeat with the same key replays the
+         *     stored response of the original allocation (200) instead of
+         *     allocating a second time. Keys are optional, so key-less callers keep
+         *     the legacy behavior.
+         */
+        post: operations["create_grouped_payment_api_v1_cashier_payments_grouped_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cashier/payments/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Export Payments
+         * @description Export the entire matching history with bounded memory, before /payments/{payment_id}.
+         */
+        get: operations["export_payments_api_v1_cashier_payments_export_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cashier/payments/{payment_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Payment By Id
+         * @description Получить платеж по ID.
+         */
+        get: operations["get_payment_by_id_api_v1_cashier_payments__payment_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cashier/payments/{payment_id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Cancel Payment
+         * @description Отменить платеж.
+         */
+        post: operations["cancel_payment_api_v1_cashier_payments__payment_id__cancel_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cashier/payments/{payment_id}/confirm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Confirm Payment
+         * @description Вручную подтвердить платеж.
+         */
+        post: operations["confirm_payment_api_v1_cashier_payments__payment_id__confirm_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cashier/payments/{payment_id}/refund-options": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Refund Options
+         * @description Preview the payment and service limits. The write verifies them again.
+         */
+        get: operations["get_refund_options_api_v1_cashier_payments__payment_id__refund_options_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cashier/payments/{payment_id}/refund": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Refund Payment
+         * @description Частичный или полный возврат кассового платежа с постоянным ключом операции.
+         */
+        post: operations["refund_payment_api_v1_cashier_payments__payment_id__refund_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cashier/visits/{visit_id}/mark-paid": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Mark Visit As Paid
+         * @description Отметить визит как оплаченный.
+         *     Создаёт платёж на остаток задолженности по визиту.
+         */
+        post: operations["mark_visit_as_paid_api_v1_cashier_visits__visit_id__mark_paid_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/cashier/payments/{payment_id}/receipt": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Payment Receipt
+         * @description Генерация PDF-чека для платежа.
+         */
+        get: operations["get_payment_receipt_api_v1_cashier_payments__payment_id__receipt_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/activation/issue": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Выдать новый ключ (Admin) */
+        post: operations["activation_issue_api_v1_activation_issue_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/activation/activate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Активировать ключ на этом сервере */
+        post: operations["activation_activate_api_v1_activation_activate_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/activation/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Статус активации сервера */
+        get: operations["activation_status_api_v1_activation_status_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/activation/list": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Список выданных ключей (Admin) */
+        get: operations["activation_list_api_v1_activation_list_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/activation/revoke": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Отозвать ключ (Admin) */
+        post: operations["activation_revoke_api_v1_activation_revoke_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/activation/extend": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Продлить ключ (Admin) */
+        post: operations["activation_extend_api_v1_activation_extend_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/auth/login": {
         parameters: {
             query?: never;
@@ -2033,6 +2518,26 @@ export type paths = {
          * @description Подтверждение визита через PWA по токену.
          */
         post: operations["confirm_visit_by_pwa_api_v1_patient_visits_confirm_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/patient/visits/confirmation-result": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Read Confirmation Result
+         * @description Read the same browser's live ticket numbers. Never confirm or allocate.
+         */
+        post: operations["read_confirmation_result_api_v1_patient_visits_confirmation_result_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4587,6 +5092,26 @@ export type paths = {
          */
         post: operations["create_permission_override_api_v1_admin_permissions_users_permission_override_post"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/permissions/users/{user_id}/permission-override/{override_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Revoke Wizard Lab Grant
+         * @description Отозвать только индивидуальный допуск, выданный в мастере лаборатории.
+         */
+        delete: operations["revoke_wizard_lab_grant_api_v1_admin_permissions_users__user_id__permission_override__override_id__delete"];
         options?: never;
         head?: never;
         patch?: never;
@@ -10001,6 +10526,40 @@ export type paths = {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/display/devices/token/pair": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Start Tv Pairing */
+        post: operations["start_tv_pairing_api_v1_display_devices_token_pair_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/display/devices/token/pair/poll": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Poll Tv Pairing */
+        post: operations["poll_tv_pairing_api_v1_display_devices_token_pair_poll_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/display/devices/token": {
         parameters: {
             query?: never;
@@ -10631,6 +11190,365 @@ export type paths = {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/diagnostics/assignments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Assignments */
+        get: operations["get_assignments_api_v1_diagnostics_assignments_get"];
+        /** Assign */
+        put: operations["assign_api_v1_diagnostics_assignments_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/diagnostics/services": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Services */
+        get: operations["services_api_v1_diagnostics_services_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/diagnostics/referrals": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Refer */
+        post: operations["refer_api_v1_diagnostics_referrals_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/diagnostics/referrals/{referral_id}/repeat": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Repeat Diagnostic Referral */
+        post: operations["repeat_diagnostic_referral_api_v1_diagnostics_referrals__referral_id__repeat_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/diagnostics/pending": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Pending */
+        get: operations["pending_api_v1_diagnostics_pending_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/diagnostics/inbox": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Inbox */
+        get: operations["inbox_api_v1_diagnostics_inbox_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/diagnostics/visits/{visit_id}/results": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Visit Results */
+        get: operations["visit_results_api_v1_diagnostics_visits__visit_id__results_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/diagnostics/referrals/{referral_id}/acknowledge": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Acknowledge */
+        post: operations["acknowledge_api_v1_diagnostics_referrals__referral_id__acknowledge_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/diagnostics/rooms": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Rooms */
+        get: operations["rooms_api_v1_diagnostics_rooms_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/diagnostics/rooms/{room_id}/queue": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Queue */
+        get: operations["queue_api_v1_diagnostics_rooms__room_id__queue_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/diagnostics/rooms/{room_id}/call": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Call */
+        post: operations["call_api_v1_diagnostics_rooms__room_id__call_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/diagnostics/rooms/{room_id}/no-show/{entry_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Absent */
+        post: operations["absent_api_v1_diagnostics_rooms__room_id__no_show__entry_id__post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/diagnostics/rooms/{room_id}/start/{entry_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Start */
+        post: operations["start_api_v1_diagnostics_rooms__room_id__start__entry_id__post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/diagnostics/rooms/{room_id}/executions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Execute */
+        post: operations["execute_api_v1_diagnostics_rooms__room_id__executions_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/diagnostics/executions/{execution_id}/complete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Complete */
+        post: operations["complete_api_v1_diagnostics_executions__execution_id__complete_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/diagnostics/executions/{execution_id}/incomplete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Interrupt Execution */
+        post: operations["interrupt_execution_api_v1_diagnostics_executions__execution_id__incomplete_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/diagnostics/rooms/{room_id}/entries/{entry_id}/incomplete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Interrupt Entry */
+        post: operations["interrupt_entry_api_v1_diagnostics_rooms__room_id__entries__entry_id__incomplete_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/diagnostics/rooms/{room_id}/studies": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Studies */
+        get: operations["studies_api_v1_diagnostics_rooms__room_id__studies_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/diagnostics/rooms/{room_id}/studies/{execution_id}/sign": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Sign */
+        post: operations["sign_api_v1_diagnostics_rooms__room_id__studies__execution_id__sign_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/clinic-wizard": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Wizard */
+        get: operations["get_wizard_api_v1_admin_clinic_wizard_get"];
+        /** Save Progress */
+        put: operations["save_progress_api_v1_admin_clinic_wizard_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/clinic-wizard/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Check Routes */
+        post: operations["check_routes_api_v1_admin_clinic_wizard_check_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/public-booking-calendar/{year}": {
         parameters: {
             query?: never;
@@ -10677,6 +11595,26 @@ export type paths = {
         get: operations["admin_get_public_booking_settings"];
         /** Replace clinic-wide public booking configuration */
         put: operations["admin_update_public_booking_settings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/clinic/day": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Clinic Day
+         * @description Clinic clock without exposing administrative settings.
+         */
+        get: operations["get_clinic_day_api_v1_clinic_day_get"];
+        put?: never;
         post?: never;
         delete?: never;
         options?: never;
@@ -11607,6 +12545,57 @@ export type paths = {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/display/cabinets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Display Cabinets */
+        get: operations["display_cabinets_api_v1_admin_display_cabinets_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/display/boards/{board_id}/devices/pair": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Approve Tv Pairing */
+        post: operations["approve_tv_pairing_api_v1_admin_display_boards__board_id__devices_pair_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/display/boards/{board_id}/devices/{device_id}/cabinets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Change Tv Cabinets */
+        put: operations["change_tv_cabinets_api_v1_admin_display_boards__board_id__devices__device_id__cabinets_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/display/boards/{board_id}/devices": {
         parameters: {
             query?: never;
@@ -11746,7 +12735,7 @@ export type paths = {
         put?: never;
         /**
          * Test Display Board
-         * @description Тестировать табло
+         * @description Проверить выбранное зарегистрированное устройство.
          */
         post: operations["test_display_board_api_v1_admin_display_boards__board_id__test_post"];
         delete?: never;
@@ -19359,6 +20348,26 @@ export type paths = {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/clinic/lab-physicians": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Lab Physicians
+         * @description Available assignees for the clinical configuration editor only.
+         */
+        get: operations["get_lab_physicians_api_v1_clinic_lab_physicians_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/clinic/lab-clinical-configurations": {
         parameters: {
             query?: never;
@@ -20861,40 +21870,6 @@ export type paths = {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/health": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Простой healthcheck + проверка БД */
-        get: operations["get_health_api_v1_health_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/status": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Короткий статус сервера */
-        get: operations["get_status_api_v1_status_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/v1/observability/sla": {
         parameters: {
             query?: never;
@@ -20934,108 +21909,6 @@ export type paths = {
         get: operations["get_observability_alerts_api_v1_observability_alerts_get"];
         put?: never;
         post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/activation/issue": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Выдать новый ключ (Admin) */
-        post: operations["activation_issue_api_v1_activation_issue_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/activation/activate": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Активировать ключ на этом сервере */
-        post: operations["activation_activate_api_v1_activation_activate_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/activation/status": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Статус активации сервера */
-        get: operations["activation_status_api_v1_activation_status_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/activation/list": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Список выданных ключей (Admin) */
-        get: operations["activation_list_api_v1_activation_list_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/activation/revoke": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Отозвать ключ (Admin) */
-        post: operations["activation_revoke_api_v1_activation_revoke_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/activation/extend": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Продлить ключ (Admin) */
-        post: operations["activation_extend_api_v1_activation_extend_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -23307,316 +24180,6 @@ export type paths = {
          * @description Получить аналитику по программе лояльности
          */
         get: operations["get_loyalty_analytics_api_v1_discount_benefits_analytics_loyalty_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/cashier/stats": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get Cashier Stats
-         * @description Keep legacy UZS totals only when the full snapshot proves them.
-         */
-        get: operations["get_cashier_stats_api_v1_cashier_stats_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/cashier/stats/by-currency": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get Cashier Stats By Currency
-         * @description Return separate buckets; null amounts require explicit reconciliation.
-         */
-        get: operations["get_cashier_stats_by_currency_api_v1_cashier_stats_by_currency_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/cashier/stats/hourly": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get Hourly Stats
-         * @description Получить почасовую статистику платежей за день.
-         */
-        get: operations["get_hourly_stats_api_v1_cashier_stats_hourly_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/cashier/stats/hourly/by-currency": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get Hourly Stats By Currency
-         * @description Return only observed hours; unknown currency is explicitly null.
-         */
-        get: operations["get_hourly_stats_by_currency_api_v1_cashier_stats_hourly_by_currency_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/cashier/pending-payments": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get Pending Payments
-         * @description Получить список ожидающих оплаты записей/визитов.
-         *
-         *     ВАЖНО: Группировка по пациенту!
-         *     - Один пациент = одна строка (карточка) со ВСЕМИ его неоплаченными услугами
-         *     - Полностью оплаченные пациенты НЕ показываются (они в истории платежей)
-         *     - Если у пациента есть неоплаченные услуги - все объединяются в один блок
-         */
-        get: operations["get_pending_payments_api_v1_cashier_pending_payments_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/cashier/payments": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get Payments
-         * @description Получить историю платежей с пагинацией и поиском.
-         */
-        get: operations["get_payments_api_v1_cashier_payments_get"];
-        put?: never;
-        /**
-         * Create Payment
-         * @description Создать новый платеж.
-         *
-         *     Idempotency (issue 3859): a request carrying ``client_request_id`` is
-         *     deduplicated server-side — a repeat with the same key replays the
-         *     stored response of the original payment (200) instead of creating a
-         *     second payment row. Keys are optional, so key-less callers keep the
-         *     legacy behavior.
-         */
-        post: operations["create_payment_api_v1_cashier_payments_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/cashier/payments/grouped": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Create Grouped Payment
-         * @description Create cashier payments for a grouped pending-payment row.
-         *
-         *     Allocation is backend-owned: visits must belong to one patient, amount is
-         *     allocated oldest visit first by remaining backend-calculated debt, and
-         *     overpay is rejected instead of being assigned to an arbitrary visit.
-         *
-         *     Idempotency (issue 3859): a request carrying ``client_request_id`` is
-         *     deduplicated server-side — a repeat with the same key replays the
-         *     stored response of the original allocation (200) instead of
-         *     allocating a second time. Keys are optional, so key-less callers keep
-         *     the legacy behavior.
-         */
-        post: operations["create_grouped_payment_api_v1_cashier_payments_grouped_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/cashier/payments/export": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Export Payments
-         * @description Экспорт всех платежей за период в CSV.
-         *
-         *     NOTE: This route MUST be registered BEFORE /payments/{payment_id} to avoid
-         *     the parametric route shadowing this static route. See test_openapi_contract.py
-         *     test_published_fastapi_routes_do_not_shadow_static_paths_across_routers.
-         */
-        get: operations["export_payments_api_v1_cashier_payments_export_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/cashier/payments/{payment_id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get Payment By Id
-         * @description Получить платеж по ID.
-         */
-        get: operations["get_payment_by_id_api_v1_cashier_payments__payment_id__get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/cashier/payments/{payment_id}/cancel": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Cancel Payment
-         * @description Отменить платеж.
-         */
-        post: operations["cancel_payment_api_v1_cashier_payments__payment_id__cancel_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/cashier/payments/{payment_id}/confirm": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Confirm Payment
-         * @description Вручную подтвердить платеж.
-         */
-        post: operations["confirm_payment_api_v1_cashier_payments__payment_id__confirm_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/cashier/payments/{payment_id}/refund": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Refund Payment
-         * @description Частичный или полный возврат кассового платежа с постоянным ключом операции.
-         */
-        post: operations["refund_payment_api_v1_cashier_payments__payment_id__refund_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/cashier/visits/{visit_id}/mark-paid": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Mark Visit As Paid
-         * @description Отметить визит как оплаченный.
-         *     Создаёт платёж на остаток задолженности по визиту.
-         */
-        post: operations["mark_visit_as_paid_api_v1_cashier_visits__visit_id__mark_paid_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/cashier/payments/{payment_id}/receipt": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get Payment Receipt
-         * @description Генерация PDF-чека для платежа.
-         */
-        get: operations["get_payment_receipt_api_v1_cashier_payments__payment_id__receipt_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -26934,6 +27497,15 @@ export type components = {
             /** Payment Processed At */
             payment_processed_at?: string | null;
         };
+        /** ApproveMonitor */
+        ApproveMonitor: {
+            /** Device Name */
+            device_name: string;
+            /** Cabinets */
+            cabinets: string[] | null;
+            /** Verification Code */
+            verification_code: string;
+        };
         /** ApproveRegistrarBenefitRequest */
         ApproveRegistrarBenefitRequest: {
             /** Invoice Id */
@@ -26945,6 +27517,15 @@ export type components = {
         AssignRoleRequest: {
             /** Role Id */
             role_id: number;
+        };
+        /** Assignment */
+        Assignment: {
+            /** Queue Resource Id */
+            queue_resource_id: number;
+            /** Doctor Id */
+            doctor_id: number;
+            /** Active */
+            active: boolean;
         };
         /** AssignmentStatsResponse */
         AssignmentStatsResponse: {
@@ -26958,6 +27539,13 @@ export type components = {
             queue_entries: number;
             /** Pending Processing */
             pending_processing: number;
+        };
+        /** Assignments */
+        Assignments: {
+            /** Doctors */
+            doctors: components["schemas"]["Person"][];
+            /** Rooms */
+            rooms: components["schemas"]["Room"][];
         };
         /** AuditOut */
         AuditOut: {
@@ -28417,6 +29005,10 @@ export type components = {
         };
         /** CartRequest */
         CartRequest: {
+            /** Diagnostic Referral Id */
+            diagnostic_referral_id?: number | null;
+            /** Additional Diagnostic Referral Ids */
+            additional_diagnostic_referral_ids?: number[];
             /** Patient Id */
             patient_id: number;
             /** Visits */
@@ -28473,6 +29065,41 @@ export type components = {
             created_visits?: {
                 [key: string]: unknown;
             }[] | null;
+        };
+        /**
+         * CashierReceiptCheck
+         * @description The exact original payment intent, with no receipt or patient details.
+         */
+        CashierReceiptCheck: {
+            /**
+             * Client Request Id
+             * Format: uuid
+             */
+            client_request_id: string;
+            /**
+             * Endpoint
+             * @enum {string}
+             */
+            endpoint: "single" | "grouped";
+            /** Patient Id */
+            patient_id: number;
+            /** Visit Ids */
+            visit_ids: number[];
+            /** Amount */
+            amount: number | string;
+            /**
+             * Method
+             * @enum {string}
+             */
+            method: "cash" | "card";
+        };
+        /**
+         * CashierReceiptStatus
+         * @description False means no matching committed receipt is visible yet.
+         */
+        CashierReceiptStatus: {
+            /** Confirmed */
+            confirmed: boolean;
         };
         /**
          * CashierStatsResponse
@@ -28635,6 +29262,18 @@ export type components = {
             /** Updated At */
             updated_at: string;
         };
+        /** Check */
+        Check: {
+            /** Code */
+            code: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "ok" | "warning" | "blocked";
+            /** Count */
+            count: number;
+        };
         /**
          * CleanupResponse
          * @description Результат очистки истекших токенов
@@ -28695,6 +29334,27 @@ export type components = {
              * @default https://api.click.uz/v2
              */
             base_url: string;
+        };
+        /** ClinicDay */
+        ClinicDay: {
+            /**
+             * Day
+             * Format: date
+             */
+            day: string;
+            /** Timezone */
+            timezone: string;
+            /** Refresh After Seconds */
+            refresh_after_seconds: number;
+        };
+        /** ClinicInfo */
+        ClinicInfo: {
+            /** Name */
+            name: string;
+            /** Timezone */
+            timezone: string;
+            /** Currency */
+            currency: string;
         };
         /**
          * ClinicQRTokenGenerateRequest
@@ -29013,6 +29673,23 @@ export type components = {
             print_tickets?: {
                 [key: string]: unknown;
             }[] | null;
+        };
+        /**
+         * ConfirmationResultRequest
+         * @description Use the random page locator OR the original invitation, never both.
+         */
+        ConfirmationResultRequest: {
+            /** Receipt Id */
+            receipt_id?: string | null;
+            /** Token */
+            token?: string | null;
+        };
+        /** ConfirmationResultResponse */
+        ConfirmationResultResponse: {
+            /** Receipt Id */
+            receipt_id: string;
+            /** Queue Numbers */
+            queue_numbers: number[];
         };
         /**
          * ConversationListResponse
@@ -29574,6 +30251,10 @@ export type components = {
             service_currency: string | null;
             /** Service Category Code */
             service_category_code?: string | null;
+            /** Service Kind */
+            service_kind?: ("doctor" | "resource") | null;
+            /** Queue Tag */
+            queue_tag?: string | null;
         };
         /**
          * DepartmentListResponse
@@ -30233,6 +30914,8 @@ export type components = {
             created_at?: string | null;
             /** Rotated At */
             rotated_at?: string | null;
+            /** Cabinets */
+            cabinets?: string[] | null;
         };
         /** DisplayBoardDeviceTokenRequest */
         DisplayBoardDeviceTokenRequest: {
@@ -30294,24 +30977,62 @@ export type components = {
             /** Active */
             active?: boolean | null;
         };
+        /** DisplayProfileStats */
+        DisplayProfileStats: {
+            /** Calls */
+            calls: number | null;
+            /** Announcements */
+            announcements: number;
+            /** Uptime */
+            uptime: number | null;
+        };
+        /** DisplayStatsResponse */
+        DisplayStatsResponse: {
+            /** Total Boards */
+            total_boards: number;
+            /** Active Boards */
+            active_boards: number;
+            /** Total Calls Today */
+            total_calls_today: number | null;
+            /** Total Announcements */
+            total_announcements: number;
+            /** Total Banners */
+            total_banners: number;
+            /** Uptime Percentage */
+            uptime_percentage: number | null;
+            /** By Board */
+            by_board: {
+                [key: string]: components["schemas"]["DisplayProfileStats"];
+            };
+        };
         /**
          * DisplayTestRequest
          * @description Request body for POST /display/boards/{board_id}/test.
          */
         DisplayTestRequest: {
+            /** Device Id */
+            device_id: number;
             /**
              * Test Type
-             * @description Test type: call, announcement, etc.
              * @default call
+             * @enum {string}
              */
-            test_type: string;
+            test_type: "call" | "announcement";
+        };
+        /** DisplayTestResponse */
+        DisplayTestResponse: {
             /**
-             * Board Ids
-             * @description Specific board IDs to test
+             * Test Id
+             * Format: uuid
              */
-            board_ids?: number[] | null;
-        } & {
-            [key: string]: unknown;
+            test_id: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "displayed" | "busy" | "unconfirmed" | "dispatch_failed";
+            /** Audio Status */
+            audio_status?: ("started" | "blocked" | "disabled" | "unavailable") | null;
         };
         /**
          * DoctorContext
@@ -30576,6 +31297,13 @@ export type components = {
             can_send_to_diagnostics: boolean;
             /** Can Complete */
             can_complete: boolean;
+            /**
+             * Completion Policy
+             * @enum {string}
+             */
+            completion_policy: "optional" | "saved" | "signed";
+            /** Emr Requirement Met */
+            emr_requirement_met: boolean;
             /** Can Notify Diagnostics Return */
             can_notify_diagnostics_return: boolean;
             /** Can Mark Incomplete */
@@ -33933,6 +34661,13 @@ export type components = {
             /** Threshold Display */
             threshold_display?: string | null;
         };
+        /** LabGrantResponse */
+        LabGrantResponse: {
+            /** Permission Id */
+            permission_id: number;
+            /** Override Id */
+            override_id: number;
+        };
         /** LabImportBatch */
         LabImportBatch: {
             /**
@@ -34166,6 +34901,15 @@ export type components = {
             order_id?: number | null;
             /** Reason */
             reason: string;
+        };
+        /** LabPhysicianOption */
+        LabPhysicianOption: {
+            /** Id */
+            id: number;
+            /** Username */
+            username: string;
+            /** Full Name */
+            full_name: string | null;
         };
         /** LabQCEvidenceOut */
         LabQCEvidenceOut: {
@@ -36441,6 +37185,14 @@ export type components = {
             chat_id: number;
         };
         /**
+         * MonitorRooms
+         * @description Explicit null opts into the whole hall. An empty selection is invalid.
+         */
+        MonitorRooms: {
+            /** Cabinets */
+            cabinets: string[] | null;
+        };
+        /**
          * MonitoringThresholds
          * @description Пороговые значения для мониторинга
          */
@@ -36515,6 +37267,19 @@ export type components = {
             qr_url: string;
             /** Qr Code Base64 */
             qr_code_base64: string;
+        };
+        /** NameCandidate */
+        NameCandidate: {
+            /** Doctor Id */
+            doctor_id: number;
+            /** User Id */
+            user_id: number;
+            /** Username */
+            username: string;
+            /** Name */
+            name: string;
+            /** Specialty */
+            specialty: string;
         };
         /**
          * NonDoctorUserCreateRequest
@@ -36953,6 +37718,19 @@ export type components = {
             by_severity: {
                 [key: string]: number;
             };
+        };
+        /** NurseInactiveQueueDetail */
+        NurseInactiveQueueDetail: {
+            /** Detail */
+            detail: string;
+            /**
+             * Code
+             * @default station_queue_inactive
+             * @constant
+             */
+            code: "station_queue_inactive";
+            /** Queue Resource Id */
+            queue_resource_id: number;
         };
         /**
          * NurseServingCallNextResponse
@@ -37600,10 +38378,19 @@ export type components = {
              */
             topRiskLevel: "low" | "medium" | "high";
         };
+        /** Order */
+        Order: {
+            /** Source Visit Id */
+            source_visit_id: number;
+            /** Service Id */
+            service_id: number;
+        };
         /** PWAConfirmRequest */
         PWAConfirmRequest: {
             /** Token */
             token: string;
+            /** Receipt Id */
+            receipt_id?: string | null;
             /** Patient Phone */
             patient_phone?: string | null;
             /** User Agent */
@@ -37634,6 +38421,20 @@ export type components = {
             size: number;
             /** Pages */
             pages: number;
+        };
+        /** PairingCode */
+        PairingCode: {
+            /** Verification Code */
+            verification_code: string;
+            /** Expires In */
+            expires_in: number;
+        };
+        /** PairingStatus */
+        PairingStatus: {
+            /** Status */
+            status: string;
+            /** Board Name */
+            board_name?: string | null;
         };
         /**
          * PasswordChangeRequest
@@ -38442,6 +39243,11 @@ export type components = {
          * @description Элемент истории платежей
          */
         PaymentHistoryItem: {
+            /**
+             * Refund Requires Selection
+             * @default false
+             */
+            refund_requires_selection: boolean;
             /** Id */
             id: number;
             /** Patient Id */
@@ -38450,8 +39256,23 @@ export type components = {
             patient_name: string;
             /** Visit Id */
             visit_id?: number | null;
+            /**
+             * Services Names
+             * @description Наименования услуг визита в порядке добавления, без распределения суммы платежа.
+             */
+            services_names?: string[];
             /** Amount */
             amount: string;
+            /**
+             * Refunded Amount
+             * @default 0
+             */
+            refunded_amount: string;
+            /**
+             * Refundable Amount
+             * @default 0
+             */
+            refundable_amount: string;
             /** Currency */
             currency?: string | null;
             /** Method */
@@ -38844,6 +39665,38 @@ export type components = {
                 [key: string]: unknown;
             } | null;
         };
+        /** Pending */
+        Pending: {
+            /** Source Visit Id */
+            source_visit_id: number;
+            /** Service Id */
+            service_id: number;
+            /** Id */
+            id: number;
+            /** Repeat Of Id */
+            repeat_of_id?: number | null;
+            /** Patient Id */
+            patient_id: number;
+            /** Patient Name */
+            patient_name: string;
+            /** Service Name */
+            service_name: string;
+            /** Queue Tag */
+            queue_tag: string;
+            /** Price */
+            price: string;
+            /** Currency */
+            currency: string;
+            /**
+             * Visit Date
+             * Format: date
+             */
+            visit_date: string;
+            /** Queue Resource Id */
+            queue_resource_id: number;
+            /** Unavailable Reason */
+            unavailable_reason?: ("service" | "room" | "release" | "active_ticket") | null;
+        };
         /** PermissionOverrideRequest */
         PermissionOverrideRequest: {
             /** User Id */
@@ -38871,6 +39724,13 @@ export type components = {
             category: string | null;
             /** Is Active */
             is_active: boolean;
+        };
+        /** Person */
+        Person: {
+            /** Id */
+            id: number;
+            /** Name */
+            name: string;
         };
         /** PhoneResetErrorResponse */
         PhoneResetErrorResponse: {
@@ -42210,6 +43070,44 @@ export type components = {
              */
             source: string;
         };
+        /** Readiness */
+        Readiness: {
+            /** Key */
+            key: string;
+            /** Title */
+            title: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "doctor" | "resource" | "unresolved";
+            /** Active */
+            active: boolean;
+            /** Doctors */
+            doctors: number;
+            /** Resources */
+            resources: number;
+            /** Nurses */
+            nurses: number;
+            /** Services */
+            services: number;
+            /** Bookable */
+            bookable: number;
+            /** Registration Ready */
+            registration_ready: boolean;
+            /** Service Ready */
+            service_ready: boolean;
+            /** Result Ready */
+            result_ready: boolean | null;
+            /** Qr Ready */
+            qr_ready: boolean;
+            /** Issues */
+            issues: string[];
+            /** Service Issues */
+            service_issues?: {
+                [key: string]: string[];
+            };
+        };
         /**
          * ReadinessResponse
          * @description Результат проверки готовности
@@ -42279,6 +43177,16 @@ export type components = {
             /** Invoice Id */
             invoice_id?: number | null;
         };
+        /** Referral */
+        Referral: {
+            /** Id */
+            id: number;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "pending" | "confirmed";
+        };
         /**
          * RefreshTokenRequest
          * @description Схема для запроса обновления токена
@@ -42304,11 +43212,40 @@ export type components = {
             /** Expires In */
             expires_in: number;
         };
+        /** RefundLine */
+        RefundLine: {
+            /** Visit Service Id */
+            visit_service_id: number;
+            /** Name */
+            name: string;
+            /** Line Total */
+            line_total: string;
+            /** Refundable Amount */
+            refundable_amount: string;
+        };
+        /** RefundOptions */
+        RefundOptions: {
+            /** Payment Id */
+            payment_id: number;
+            /** Remaining Amount */
+            remaining_amount: string;
+            /** Requires Selection */
+            requires_selection: boolean;
+            /** Lines */
+            lines: components["schemas"]["RefundLine"][];
+        };
         /**
          * RefundRequest
          * @description Запрос на возврат средств
          */
         RefundRequest: {
+            /** Visit Service Id */
+            visit_service_id?: number | null;
+            /**
+             * Whole Remaining
+             * @default false
+             */
+            whole_remaining: boolean;
             /**
              * Amount
              * @description Сумма возврата
@@ -42387,6 +43324,13 @@ export type components = {
          * @description Ответ на запрос возврата
          */
         RefundResponse: {
+            /** Visit Service Id */
+            visit_service_id?: number | null;
+            /**
+             * Whole Remaining
+             * @default false
+             */
+            whole_remaining: boolean;
             /** Id */
             id: number;
             /** Original Amount */
@@ -42820,6 +43764,38 @@ export type components = {
             /** Items */
             items: components["schemas"]["RepeatEligibilityPreviewItem"][];
         };
+        /** RepeatOrder */
+        RepeatOrder: {
+            /** Source Visit Id */
+            source_visit_id: number;
+            /** Patient Id */
+            patient_id: number;
+            /** Expected Version */
+            expected_version: number;
+            /** Repeat Reason */
+            repeat_reason: string;
+            /**
+             * Request Id
+             * Format: uuid4
+             */
+            request_id: string;
+            /** Confirm */
+            confirm: boolean;
+        };
+        /** RepeatReferral */
+        RepeatReferral: {
+            /** Id */
+            id: number;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "pending" | "confirmed";
+            /** Repeat Of Id */
+            repeat_of_id: number;
+            /** Repeat Version */
+            repeat_version: number;
+        };
         /**
          * ReportResponse
          * @description Ответ с отчетом
@@ -42929,6 +43905,57 @@ export type components = {
              */
             reason?: string | null;
         };
+        /** Result */
+        Result: {
+            /** Next Cursor */
+            next_cursor?: string | null;
+            /** Visit Id */
+            visit_id: number;
+            /** Patient Id */
+            patient_id: number;
+            /** Patient Name */
+            patient_name: string;
+            /** Service Name */
+            service_name: string;
+            /** Version */
+            version: number;
+            /** Conclusion */
+            conclusion: string | null;
+            /** Id */
+            id: number;
+            /** Source Visit Id */
+            source_visit_id: number;
+            /** Repeat Of Id */
+            repeat_of_id?: number | null;
+            /** Repeat Version */
+            repeat_version?: number | null;
+            /** Repeat Reason */
+            repeat_reason?: string | null;
+            /** Next Referral Id */
+            next_referral_id?: number | null;
+            /**
+             * Can Repeat
+             * @default false
+             */
+            can_repeat: boolean;
+            /**
+             * Signed At
+             * Format: date-time
+             */
+            signed_at: string;
+            /** Acknowledged */
+            acknowledged: boolean;
+            /** Execution Id */
+            execution_id: number | null;
+            /** Signed By */
+            signed_by: number | null;
+            /** Signed By User Id */
+            signed_by_user_id?: number | null;
+            /** Lab Order Id */
+            lab_order_id?: number | null;
+            /** Lab Report Id */
+            lab_report_id?: number | null;
+        };
         /** ReviewedPrescriptionText */
         ReviewedPrescriptionText: {
             /** Expected Token */
@@ -43006,6 +44033,15 @@ export type components = {
             level?: number | null;
             /** Is Active */
             is_active?: boolean | null;
+        };
+        /** Room */
+        Room: {
+            /** Id */
+            id: number;
+            /** Name */
+            name: string;
+            /** Doctor Ids */
+            doctor_ids: number[];
         };
         /**
          * SMSProviderInfo
@@ -43279,6 +44315,11 @@ export type components = {
             suspicious_activity_blocks: number;
             /** Expired Tokens Cleaned */
             expired_tokens_cleaned: number;
+        };
+        /** Selection */
+        Selection: {
+            /** Selected */
+            selected: string[];
         };
         /**
          * SendAppointmentReminderIntegrationRequest
@@ -44258,6 +45299,13 @@ export type components = {
             /** Initialized */
             initialized: boolean;
         };
+        /** Sign */
+        Sign: {
+            /** Expected Version */
+            expected_version: number;
+            /** Conclusion */
+            conclusion: string;
+        };
         /** SimulatorCheckOut */
         SimulatorCheckOut: {
             /** Version Id */
@@ -44276,6 +45324,12 @@ export type components = {
         };
         /** SpecialtyCatalogCreateIn */
         SpecialtyCatalogCreateIn: {
+            /**
+             * Completion Policy
+             * @default saved
+             * @enum {string}
+             */
+            completion_policy: "optional" | "saved" | "signed";
             /** Code */
             code: string;
             /** Title Ru */
@@ -44294,6 +45348,45 @@ export type components = {
              * @default 0
              */
             sort_order: number;
+        };
+        /** SpecialtyCatalogItem */
+        SpecialtyCatalogItem: {
+            /** Code */
+            code: string;
+            /** Title Ru */
+            title_ru: string;
+            /** Title Uz */
+            title_uz?: string | null;
+            /** Title En */
+            title_en?: string | null;
+            /** Active */
+            active: boolean;
+            /** Sort Order */
+            sort_order: number;
+            /**
+             * Completion Policy
+             * @enum {string}
+             */
+            completion_policy: "optional" | "saved" | "signed";
+            /** Policy Version */
+            policy_version: number;
+        };
+        /** SpecialtyCatalogUpdateIn */
+        SpecialtyCatalogUpdateIn: {
+            /** Completion Policy */
+            completion_policy?: ("optional" | "saved" | "signed") | null;
+            /** Policy Version */
+            policy_version?: number | null;
+            /** Title Ru */
+            title_ru?: string | null;
+            /** Title Uz */
+            title_uz?: string | null;
+            /** Title En */
+            title_en?: string | null;
+            /** Active */
+            active?: boolean | null;
+            /** Sort Order */
+            sort_order?: number | null;
         };
         /**
          * SpecialtyVocabularyItem
@@ -44376,6 +45469,38 @@ export type components = {
              * @description Human-readable error message
              */
             message: string;
+        };
+        /** Study */
+        Study: {
+            /** Next Cursor */
+            next_cursor?: string | null;
+            /** Visit Id */
+            visit_id: number;
+            /** Patient Id */
+            patient_id: number;
+            /** Patient Name */
+            patient_name: string;
+            /** Service Name */
+            service_name: string;
+            /** Version */
+            version: number;
+            /** Conclusion */
+            conclusion: string | null;
+            /** Execution Id */
+            execution_id: number;
+        };
+        /** StudyService */
+        StudyService: {
+            /** Id */
+            id: number;
+            /** Name */
+            name: string;
+            /** Queue Tag */
+            queue_tag: string;
+            /** Price */
+            price: string;
+            /** Currency */
+            currency: string;
         };
         /**
          * SuggestICD10IntegrationRequest
@@ -45997,6 +47122,8 @@ export type components = {
         };
         /** UserPermissionsResponse */
         UserPermissionsResponse: {
+            /** Lab Grants */
+            lab_grants?: components["schemas"]["LabGrantResponse"][];
             /** User Id */
             user_id: number;
             /** Username */
@@ -46444,6 +47571,11 @@ export type components = {
          * @description Схема обновления пользователя
          */
         UserUpdateRequest: {
+            /**
+             * Repair Doctor Name
+             * @description Only fill a blank account name for this private Doctor from the reviewed profile.
+             */
+            repair_doctor_name?: number | null;
             /** Username */
             username?: string | null;
             /** Email */
@@ -46483,6 +47615,11 @@ export type components = {
              * @enum {string}
              */
             method: "sms" | "email";
+        };
+        /** Version */
+        Version: {
+            /** Version */
+            version: number;
         };
         /** VisitCreate */
         VisitCreate: {
@@ -47422,6 +48559,36 @@ export type components = {
         WeeklyScheduleUpdate: {
             /** Schedules */
             schedules: components["schemas"]["ScheduleBase"][];
+            /**
+             * Only If Empty
+             * @default false
+             */
+            only_if_empty: boolean;
+        };
+        /** WizardPreview */
+        WizardPreview: {
+            /** Ready */
+            ready: boolean;
+            /** Profiles */
+            profiles: components["schemas"]["Readiness"][];
+            /** Service Count */
+            service_count: number;
+            /** Bookable Count */
+            bookable_count: number;
+        };
+        /** WizardSave */
+        WizardSave: {
+            /** Selected */
+            selected: string[];
+            /**
+             * Mode
+             * @enum {string}
+             */
+            mode: "new" | "existing" | "add";
+            /** Step */
+            step: number;
+            /** Expected Version */
+            expected_version: number;
         };
         /** WizardSettingsRequest */
         WizardSettingsRequest: {
@@ -47431,6 +48598,29 @@ export type components = {
              * @default false
              */
             use_new_wizard: boolean;
+        };
+        /** WizardState */
+        WizardState: {
+            /** Selected */
+            selected: string[];
+            /**
+             * Mode
+             * @enum {string}
+             */
+            mode: "new" | "existing" | "add";
+            /** Step */
+            step: number;
+            /** Version */
+            version: number;
+            /** Names */
+            names: components["schemas"]["NameCandidate"][];
+            /** Profiles */
+            profiles: components["schemas"]["Readiness"][];
+            clinic: components["schemas"]["ClinicInfo"];
+            /** Tabs Mode */
+            tabs_mode: string;
+            /** Checks */
+            checks: components["schemas"]["Check"][];
         };
         /** WorkspaceExecution */
         WorkspaceExecution: {
@@ -48552,6 +49742,864 @@ export type components = {
 };
 export type $defs = Record<string, never>;
 export interface operations {
+    get_health_api_v1_health_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Database unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HealthUnavailable"];
+                };
+            };
+        };
+    };
+    get_status_api_v1_status_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+        };
+    };
+    get_cashier_stats_api_v1_cashier_stats_get: {
+        parameters: {
+            query?: {
+                /** @description Дата начала */
+                date_from?: string | null;
+                /** @description Дата окончания */
+                date_to?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CashierStatsResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_cashier_stats_by_currency_api_v1_cashier_stats_by_currency_get: {
+        parameters: {
+            query?: {
+                /** @description Дата начала */
+                date_from?: string | null;
+                /** @description Дата окончания */
+                date_to?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DailyCurrencyStatItem"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_hourly_stats_api_v1_cashier_stats_hourly_get: {
+        parameters: {
+            query?: {
+                /** @description Дата для статистики (по умолчанию сегодня) */
+                target_date?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HourlyStatItem"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_hourly_stats_by_currency_api_v1_cashier_stats_hourly_by_currency_get: {
+        parameters: {
+            query?: {
+                /** @description Дата статистики */
+                target_date?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HourlyCurrencyStatItem"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    check_payment_receipt_api_v1_cashier_payment_receipts_check_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CashierReceiptCheck"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CashierReceiptStatus"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_pending_payments_api_v1_cashier_pending_payments_get: {
+        parameters: {
+            query?: {
+                /** @description Дата начала */
+                date_from?: string | null;
+                /** @description Дата окончания */
+                date_to?: string | null;
+                /** @description Поиск по ФИО пациента */
+                search?: string | null;
+                /** @description Номер страницы */
+                page?: number;
+                /** @description Размер страницы */
+                size?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_payments_api_v1_cashier_payments_get: {
+        parameters: {
+            query?: {
+                /** @description Дата начала */
+                date_from?: string | null;
+                /** @description Дата окончания */
+                date_to?: string | null;
+                /** @description Поиск по пациенту */
+                search?: string | null;
+                /** @description Фильтр по статусу (paid/pending/cancelled) */
+                status?: string | null;
+                /** @description Фильтр по методу оплаты (cash/card) */
+                method?: string | null;
+                /** @description Номер страницы */
+                page?: number;
+                /** @description Размер страницы */
+                size?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PaginatedResponse_PaymentHistoryItem_"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_payment_api_v1_cashier_payments_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreatePaymentRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["app__api__v1__endpoints__cashier___helpers__PaymentResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_grouped_payment_api_v1_cashier_payments_grouped_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateGroupedPaymentRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GroupedPaymentResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    export_payments_api_v1_cashier_payments_export_get: {
+        parameters: {
+            query?: {
+                /** @description Дата начала */
+                date_from?: string | null;
+                /** @description Дата окончания */
+                date_to?: string | null;
+                /** @description Пациент */
+                search?: string | null;
+                status?: string | null;
+                method?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/csv": string;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_payment_by_id_api_v1_cashier_payments__payment_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                payment_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["app__api__v1__endpoints__cashier___helpers__PaymentResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    cancel_payment_api_v1_cashier_payments__payment_id__cancel_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                payment_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CancelPaymentRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    confirm_payment_api_v1_cashier_payments__payment_id__confirm_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                payment_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_refund_options_api_v1_cashier_payments__payment_id__refund_options_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                payment_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RefundOptions"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    refund_payment_api_v1_cashier_payments__payment_id__refund_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                payment_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RefundRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RefundResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    mark_visit_as_paid_api_v1_cashier_visits__visit_id__mark_paid_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                visit_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_payment_receipt_api_v1_cashier_payments__payment_id__receipt_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                payment_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    activation_issue_api_v1_activation_issue_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ActivationIssueIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActivationIssueOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    activation_activate_api_v1_activation_activate_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ActivationActivateIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActivationActivateOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Activation attempt budget exceeded */
+            429: {
+                headers: {
+                    /** @description Seconds until retry */
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: string;
+                    };
+                };
+            };
+            /** @description Activation temporarily unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        detail: string;
+                    };
+                };
+            };
+        };
+    };
+    activation_status_api_v1_activation_status_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActivationStatusOut"];
+                };
+            };
+        };
+    };
+    activation_list_api_v1_activation_list_get: {
+        parameters: {
+            query?: {
+                /** @description issued|trial|active|expired|revoked */
+                status?: string | null;
+                /** @description подстрока ключа */
+                key_like?: string | null;
+                machine_hash?: string | null;
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActivationListOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    activation_revoke_api_v1_activation_revoke_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ActivationRevokeIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    activation_extend_api_v1_activation_extend_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ActivationExtendIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     login_api_v1_auth_login_post: {
         parameters: {
             query?: never;
@@ -52818,6 +54866,39 @@ export interface operations {
             };
         };
     };
+    read_confirmation_result_api_v1_patient_visits_confirmation_result_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConfirmationResultRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConfirmationResultResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_visit_info_by_token_api_v1_visits_info__token__get: {
         parameters: {
             query?: never;
@@ -55086,7 +57167,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["NurseServingErrorDetail"];
+                    "application/json": components["schemas"]["NurseInactiveQueueDetail"] | components["schemas"]["NurseServingErrorDetail"];
                 };
             };
             /** @description Validation Error */
@@ -58073,6 +60154,42 @@ export interface operations {
                 content: {
                     "application/json": {
                         [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    revoke_wizard_lab_grant_api_v1_admin_permissions_users__user_id__permission_override__override_id__delete: {
+        parameters: {
+            query: {
+                permission_id: number;
+            };
+            header?: never;
+            path: {
+                user_id: number;
+                override_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: boolean;
                     };
                 };
             };
@@ -67698,6 +69815,46 @@ export interface operations {
             };
         };
     };
+    start_tv_pairing_api_v1_display_devices_token_pair_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PairingCode"];
+                };
+            };
+        };
+    };
+    poll_tv_pairing_api_v1_display_devices_token_pair_poll_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PairingStatus"];
+                };
+            };
+        };
+    };
     exchange_display_device_token_api_v1_display_devices_token_post: {
         parameters: {
             query?: never;
@@ -68895,6 +71052,707 @@ export interface operations {
             };
         };
     };
+    get_assignments_api_v1_diagnostics_assignments_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Assignments"];
+                };
+            };
+        };
+    };
+    assign_api_v1_diagnostics_assignments_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Assignment"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Assignments"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    services_api_v1_diagnostics_services_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StudyService"][];
+                };
+            };
+        };
+    };
+    refer_api_v1_diagnostics_referrals_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Order"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Referral"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    repeat_diagnostic_referral_api_v1_diagnostics_referrals__referral_id__repeat_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                referral_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RepeatOrder"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RepeatReferral"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    pending_api_v1_diagnostics_pending_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Pending"][];
+                };
+            };
+        };
+    };
+    inbox_api_v1_diagnostics_inbox_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+                cursor?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Result"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    visit_results_api_v1_diagnostics_visits__visit_id__results_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+                cursor?: string | null;
+            };
+            header?: never;
+            path: {
+                visit_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Result"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    acknowledge_api_v1_diagnostics_referrals__referral_id__acknowledge_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                referral_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Version"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Version"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    rooms_api_v1_diagnostics_rooms_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Person"][];
+                };
+            };
+        };
+    };
+    queue_api_v1_diagnostics_rooms__room_id__queue_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                room_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NurseServingStationResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    call_api_v1_diagnostics_rooms__room_id__call_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                room_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NurseServingCallNextResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    absent_api_v1_diagnostics_rooms__room_id__no_show__entry_id__post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                room_id: number;
+                entry_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NurseServingEntryActionResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    start_api_v1_diagnostics_rooms__room_id__start__entry_id__post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                room_id: number;
+                entry_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NurseServingStartResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    execute_api_v1_diagnostics_rooms__room_id__executions_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                room_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NurseServingExecutionCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NurseServingExecutionResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    complete_api_v1_diagnostics_executions__execution_id__complete_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                execution_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NurseServingExecutionResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    interrupt_execution_api_v1_diagnostics_executions__execution_id__incomplete_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                execution_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NurseServingExecutionIncompleteRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NurseServingExecutionResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    interrupt_entry_api_v1_diagnostics_rooms__room_id__entries__entry_id__incomplete_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                room_id: number;
+                entry_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NurseServingEntryIncompleteRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NurseServingEntryActionResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    studies_api_v1_diagnostics_rooms__room_id__studies_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+                cursor?: string | null;
+            };
+            header?: never;
+            path: {
+                room_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Study"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    sign_api_v1_diagnostics_rooms__room_id__studies__execution_id__sign_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                room_id: number;
+                execution_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Sign"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Version"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_wizard_api_v1_admin_clinic_wizard_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WizardState"];
+                };
+            };
+        };
+    };
+    save_progress_api_v1_admin_clinic_wizard_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WizardSave"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WizardState"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    check_routes_api_v1_admin_clinic_wizard_check_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Selection"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WizardPreview"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     admin_get_public_booking_calendar_year: {
         parameters: {
             query?: never;
@@ -69119,6 +71977,26 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    get_clinic_day_api_v1_clinic_day_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClinicDay"];
+                };
             };
         };
     };
@@ -71152,6 +74030,97 @@ export interface operations {
             };
         };
     };
+    display_cabinets_api_v1_admin_display_cabinets_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": string[];
+                };
+            };
+        };
+    };
+    approve_tv_pairing_api_v1_admin_display_boards__board_id__devices_pair_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                board_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ApproveMonitor"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PairingStatus"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    change_tv_cabinets_api_v1_admin_display_boards__board_id__devices__device_id__cabinets_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                board_id: number;
+                device_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MonitorRooms"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MonitorRooms"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     list_display_board_devices_api_v1_admin_display_boards__board_id__devices_get: {
         parameters: {
             query?: never;
@@ -71440,9 +74409,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["DisplayTestResponse"];
                 };
             };
             /** @description Validation Error */
@@ -71473,9 +74440,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["DisplayStatsResponse"];
                 };
             };
             /** @description Validation Error */
@@ -71667,7 +74632,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["SpecialtyVocabularyItem"][];
+                    "application/json": components["schemas"]["SpecialtyCatalogItem"][];
                 };
             };
         };
@@ -71691,7 +74656,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["SpecialtyVocabularyItem"];
+                    "application/json": components["schemas"]["SpecialtyCatalogItem"];
                 };
             };
             /** @description Validation Error */
@@ -71716,9 +74681,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": {
-                    [key: string]: unknown;
-                };
+                "application/json": components["schemas"]["SpecialtyCatalogUpdateIn"];
             };
         };
         responses: {
@@ -71728,7 +74691,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["SpecialtyVocabularyItem"];
+                    "application/json": components["schemas"]["SpecialtyCatalogItem"];
                 };
             };
             /** @description Validation Error */
@@ -85923,6 +88886,7 @@ export interface operations {
         parameters: {
             query?: {
                 visit_id?: number | null;
+                visit_ids?: number[] | null;
                 before_id?: number | null;
                 open_only?: boolean;
                 limit?: number;
@@ -86235,6 +89199,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_lab_physicians_api_v1_clinic_lab_physicians_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LabPhysicianOption"][];
                 };
             };
         };
@@ -88987,59 +91971,6 @@ export interface operations {
             };
         };
     };
-    get_health_api_v1_health_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-            /** @description Database unavailable */
-            503: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HealthUnavailable"];
-                };
-            };
-        };
-    };
-    get_status_api_v1_status_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-        };
-    };
     get_sla_snapshot_api_v1_observability_sla_get: {
         parameters: {
             query?: never;
@@ -89072,223 +92003,6 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    activation_issue_api_v1_activation_issue_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ActivationIssueIn"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ActivationIssueOut"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    activation_activate_api_v1_activation_activate_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ActivationActivateIn"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ActivationActivateOut"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-            /** @description Activation attempt budget exceeded */
-            429: {
-                headers: {
-                    /** @description Seconds until retry */
-                    "Retry-After"?: string;
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        detail: string;
-                    };
-                };
-            };
-            /** @description Activation temporarily unavailable */
-            503: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        detail: string;
-                    };
-                };
-            };
-        };
-    };
-    activation_status_api_v1_activation_status_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ActivationStatusOut"];
-                };
-            };
-        };
-    };
-    activation_list_api_v1_activation_list_get: {
-        parameters: {
-            query?: {
-                /** @description issued|trial|active|expired|revoked */
-                status?: string | null;
-                /** @description подстрока ключа */
-                key_like?: string | null;
-                machine_hash?: string | null;
-                limit?: number;
-                offset?: number;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ActivationListOut"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    activation_revoke_api_v1_activation_revoke_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ActivationRevokeIn"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    activation_extend_api_v1_activation_extend_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ActivationExtendIn"];
-            };
-        };
         responses: {
             /** @description Successful Response */
             200: {
@@ -93817,528 +96531,6 @@ export interface operations {
             };
             header?: never;
             path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_cashier_stats_api_v1_cashier_stats_get: {
-        parameters: {
-            query?: {
-                /** @description Дата начала */
-                date_from?: string | null;
-                /** @description Дата окончания */
-                date_to?: string | null;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["CashierStatsResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_cashier_stats_by_currency_api_v1_cashier_stats_by_currency_get: {
-        parameters: {
-            query?: {
-                /** @description Дата начала */
-                date_from?: string | null;
-                /** @description Дата окончания */
-                date_to?: string | null;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["DailyCurrencyStatItem"][];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_hourly_stats_api_v1_cashier_stats_hourly_get: {
-        parameters: {
-            query?: {
-                /** @description Дата для статистики (по умолчанию сегодня) */
-                target_date?: string | null;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HourlyStatItem"][];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_hourly_stats_by_currency_api_v1_cashier_stats_hourly_by_currency_get: {
-        parameters: {
-            query?: {
-                /** @description Дата статистики */
-                target_date?: string | null;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HourlyCurrencyStatItem"][];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_pending_payments_api_v1_cashier_pending_payments_get: {
-        parameters: {
-            query?: {
-                /** @description Дата начала */
-                date_from?: string | null;
-                /** @description Дата окончания */
-                date_to?: string | null;
-                /** @description Поиск по ФИО пациента */
-                search?: string | null;
-                /** @description Номер страницы */
-                page?: number;
-                /** @description Размер страницы */
-                size?: number;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_payments_api_v1_cashier_payments_get: {
-        parameters: {
-            query?: {
-                /** @description Дата начала */
-                date_from?: string | null;
-                /** @description Дата окончания */
-                date_to?: string | null;
-                /** @description Поиск по пациенту */
-                search?: string | null;
-                /** @description Фильтр по статусу (paid/pending/cancelled) */
-                status?: string | null;
-                /** @description Фильтр по методу оплаты (cash/card) */
-                method?: string | null;
-                /** @description Номер страницы */
-                page?: number;
-                /** @description Размер страницы */
-                size?: number;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["PaginatedResponse_PaymentHistoryItem_"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    create_payment_api_v1_cashier_payments_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["CreatePaymentRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["app__api__v1__endpoints__cashier___helpers__PaymentResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    create_grouped_payment_api_v1_cashier_payments_grouped_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["CreateGroupedPaymentRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["GroupedPaymentResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    export_payments_api_v1_cashier_payments_export_get: {
-        parameters: {
-            query?: {
-                /** @description Дата начала */
-                date_from?: string | null;
-                /** @description Дата окончания */
-                date_to?: string | null;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_payment_by_id_api_v1_cashier_payments__payment_id__get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                payment_id: number;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["app__api__v1__endpoints__cashier___helpers__PaymentResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    cancel_payment_api_v1_cashier_payments__payment_id__cancel_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                payment_id: number;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["CancelPaymentRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    confirm_payment_api_v1_cashier_payments__payment_id__confirm_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                payment_id: number;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    refund_payment_api_v1_cashier_payments__payment_id__refund_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                payment_id: number;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["RefundRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["RefundResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    mark_visit_as_paid_api_v1_cashier_visits__visit_id__mark_paid_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                visit_id: number;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_payment_receipt_api_v1_cashier_payments__payment_id__receipt_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                payment_id: number;
-            };
             cookie?: never;
         };
         requestBody?: never;

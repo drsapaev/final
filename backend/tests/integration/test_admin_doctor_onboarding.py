@@ -22,12 +22,10 @@ import json
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy.orm import Session
+from pydantic import TypeAdapter, ValidationError
 
 from app.models.clinic import Doctor
 from app.models.user import User
-from pydantic import TypeAdapter, ValidationError
-
 from app.schemas.user_management import UserCreateRequest
 from app.services.user_mgmt._operations import get_user_management_service
 
@@ -47,7 +45,7 @@ _DOCTOR_PAYLOAD = {
 
 def _post_doctor(client: TestClient, **overrides) -> tuple[int, dict]:
     payload = {**_DOCTOR_PAYLOAD, **overrides}
-    for key, value in overrides.get("_remove", {}).items():  # type: ignore[union-attr]
+    for key, _value in overrides.get("_remove", {}).items():  # type: ignore[union-attr]
         payload.pop(key, None)
     payload.pop("_remove", None)
     response = client.post("/api/v1/users/users", json=payload)
@@ -128,6 +126,42 @@ class TestOnboardingValidationMatrix:
 
 
 class TestOnboardingSuccess:
+    def test_admin_display_name_stays_in_sync_without_website_publication(
+        self, client, auth_headers, db_session
+    ):
+        response = client.post(
+            "/api/v1/users/users",
+            headers=auth_headers,
+            json={
+                **_DOCTOR_PAYLOAD,
+                "username": "synthetic_display",
+                "email": "synthetic-display@example.invalid",
+                "full_name": "SYNTHETIC-Display",
+                "doctor_profile": {"specialty": "cardiology"},
+            },
+        )
+        assert response.status_code == 200
+        user = db_session.query(User).filter_by(username="synthetic_display").one()
+        user_id = user.id
+
+        def assert_private_name(expected: str | None) -> None:
+            db_session.expire_all()
+            assert user.full_name == user.profile.full_name == expected
+            doctor = db_session.query(Doctor).filter_by(user_id=user_id).one()
+            assert doctor.show_on_website is False
+
+        assert_private_name("SYNTHETIC-Display")
+        for changes, expected in (
+            ({"first_name": "SYNTHETIC-First"}, "SYNTHETIC-Display"),
+            ({"full_name": "SYNTHETIC-Renamed"}, "SYNTHETIC-Renamed"),
+            ({"full_name": None}, None),
+        ):
+            response = client.put(
+                f"/api/v1/users/users/{user_id}", headers=auth_headers, json=changes
+            )
+            assert response.status_code == 200
+            assert_private_name(expected)
+
     @pytest.mark.parametrize("specialty", ["cardiology", "dermatology", "dentistry"])
     def test_canonical_onboarding_creates_complete_doctor(
         self, client, auth_headers, db_session, specialty
@@ -538,3 +572,23 @@ def test_doctor_profile_price_string_branch_contract():
         assert re.match(_PRICE_STRING_PATTERN, bad) is None, bad
     for good in ("150000", "99999999.99", "0.01", "+150000"):
         assert re.match(_PRICE_STRING_PATTERN, good), good
+
+
+def test_first_shift_never_replaces_existing_schedule(client, auth_headers, db_session):
+    payload = {**_DOCTOR_PAYLOAD, "doctor_profile": {"specialty": "cardiology"}}
+    assert client.post("/api/v1/users/users", headers=auth_headers, json=payload).status_code == 200
+    doctor = db_session.query(Doctor).join(User).filter(User.username == payload["username"]).one()
+    url = f"/api/v1/admin/doctors/{doctor.id}/schedule"
+    first = {"weekday": 1, "start_time": "08:00", "end_time": "15:00"}
+
+    def write(shifts):
+        return client.put(url, headers=auth_headers, json={
+            "schedules": shifts, "only_if_empty": True,
+        })
+
+    for invalid in ([], [first, first], [{**first, "start_time": "16:00"}]):
+        assert write(invalid).status_code == 422
+    created = write([first])
+    assert created.status_code == 200
+    assert write([{**first, "weekday": 5}]).status_code == 409
+    assert client.get(url, headers=auth_headers).json() == created.json()

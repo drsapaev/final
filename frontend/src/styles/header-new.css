@@ -206,3 +206,19 @@ html {
     padding-inline: 6px !important;
   }
 }
+
+/* The nurse workspace has no global patient search. Keep the command
+   shortcut in the first row when there is room beside the profile menu. */
+@media (min-width: 360px) and (max-width: 650px) {
+  .app-header[data-role="nurse"]:has(.hdr-search-shrink:empty) {
+    grid-template-columns: auto minmax(52px, 1fr) auto;
+  }
+
+  .app-header[data-role="nurse"]:has(.hdr-search-shrink:empty) .hdr-center {
+    grid-area: 1 / 2;
+  }
+
+  .app-header[data-role="nurse"]:has(.hdr-search-shrink:empty) .hdr-right {
+    grid-area: 1 / 3;
+  }
+}

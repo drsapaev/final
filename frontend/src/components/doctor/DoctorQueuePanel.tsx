@@ -1,7 +1,8 @@
 import { useState, useEffect, useRef } from 'react';
-import type { CSSProperties } from 'react';
 import logger from '../../utils/logger';
-import { api } from '../../api/client';
+import { api, getAuthSessionGeneration } from '../../api/client';
+import DoctorQueueVisit from './DoctorQueueVisit';
+import { matchesQueueVisit, queuePatient, queueVisit, startedVisit, type QueueVisitTarget } from './queueVisitIdentity';
 import {
 
   Phone,
@@ -31,6 +32,7 @@ import {
   formatRegistrarTime,
   getRegistrarTimestampDisplay,
 } from '../../utils/dateUtils';
+import { specialtyLabelKey } from '../../utils/emrSpecialty';
 import { useTranslation } from '../../i18n/useTranslation';
 
 const QUEUE_ACTION_ALIASES = {
@@ -50,6 +52,8 @@ interface QueueEntryDto {
   can_call?: boolean;
   can_start_visit?: boolean;
   can_complete?: boolean;
+  completion_policy?: 'optional' | 'saved' | 'signed';
+  emr_requirement_met?: boolean;
   source?: string;
   phone?: string;
   created_at?: string;
@@ -95,7 +99,8 @@ interface DoctorInfo {
 
 interface DoctorQueuePanelProps {
   specialty?: string;
-  onPatientSelect?: (patient: Record<string, unknown>) => void;
+  onPatientSelect?: (patient: NonNullable<ReturnType<typeof queuePatient>>) => void;
+  onVisitChanged?: () => void;
   className?: string;
 }
 
@@ -112,8 +117,8 @@ function extractApiErrorDetail(error: unknown): string {
 }
 
 const hasBackendQueueAction = (entry: QueueEntryDto | null | undefined, action: string, flagName?: string) => {
-  if (flagName && entry?.[flagName] === true) {
-    return true;
+  if (flagName && typeof entry?.[flagName] === 'boolean') {
+    return entry[flagName];
   }
 
   const actions = Array.isArray(entry?.available_actions) ? entry.available_actions : [];
@@ -163,6 +168,7 @@ function queueCommandAck(data: unknown): QueueCommandAck {
 const DoctorQueuePanel = ({
   specialty = 'cardiology',
   onPatientSelect,
+  onVisitChanged,
   className = ''
 }: DoctorQueuePanelProps) => {
   const { t: rawT } = useTranslation();
@@ -174,6 +180,24 @@ const DoctorQueuePanel = ({
   const [queueData, setQueueData] = useState<QueueDataDto | null>(null);
   const [doctorInfo, setDoctorInfo] = useState<DoctorInfo | null>(null);
   const [selectedPatient, setSelectedPatient] = useState<QueueEntryDto | null>(null);
+  const [visit, setVisit] = useState<{
+    target: QueueVisitTarget; specialty: string; session: number; patientName?: string;
+  } | null>(null);
+  const [completing, setCompleting] = useState(false);
+  const navigation = useRef(0);
+  const latestRead = useRef(0);
+  const pendingRead = useRef<number | null>(null);
+  const selectPatient = (row: QueueEntryDto) => {
+    navigation.current += 1;
+    const patient = queuePatient(row);
+    if (!patient || queueStale) {
+      setSelectedPatient(null);
+      setMessage({ type: 'error', text: t(queueStale ? 'misc.dqp_dannye_mogli_ustaret' : 'doctor.queue_identity_error') });
+      return;
+    }
+    setSelectedPatient(row);
+    onPatientSelect?.(patient);
+  };
   const [message, setMessage] = useState<{ type: string; text: string }>({ type: '', text: '' });
   // DOCQ-FE-003 (audit 3886): a distinct load-error state — a failed fetch
   // must render as an error/retry screen, never as the misleading
@@ -294,6 +318,9 @@ const DoctorQueuePanel = ({
       specialtyRef.current = specialty;
       queueEpochRef.current += 1;
       if (previousSpecialty !== null && previousSpecialty !== specialty) {
+        setVisit(null);
+        setSelectedPatient(null);
+        setCompleting(false);
         queueDataRef.current = null;
         setQueueData(null);
         setMessage({ type: '', text: '' });
@@ -303,12 +330,16 @@ const DoctorQueuePanel = ({
       loadDoctorData();
       loadQueueDataRef.current();
 
-      // Обновляем каждые 30 секунд
+      // An interval must not supersede the identity check that opens or
+      // completes a visit. Explicit refreshes still supersede older reads.
       const interval = setInterval(() => {
-        loadQueueDataRef.current();
+        if (pendingRead.current === null) loadQueueDataRef.current();
       }, 30000);
 
-      return () => clearInterval(interval);
+      return () => {
+        navigation.current += 1;
+        clearInterval(interval);
+      };
     }
   }, [specialty]);
 
@@ -336,7 +367,7 @@ const DoctorQueuePanel = ({
     }
   };
 
-  const loadQueueData = async () => {
+  const loadQueueData = async (): Promise<QueueDataDto | undefined> => {
     // Проверяем демо-режим (dev-моки localhost:5173)
     const isDemoMode =
     window.location.hostname === 'localhost' &&
@@ -351,6 +382,8 @@ const DoctorQueuePanel = ({
     // response for a superseded specialty self-cancels (success, error and
     // finally branches alike).
     const epoch = queueEpochRef.current;
+    const read = ++latestRead.current;
+    pendingRead.current = read;
     const requestSpecialty = specialty;
 
     try {
@@ -361,7 +394,7 @@ const DoctorQueuePanel = ({
       });
       const { data } = await api.get(`/doctor/${specialty}/queue/today`);
 
-      if (epoch !== queueEpochRef.current || requestSpecialty !== specialtyRef.current) {
+      if (read !== latestRead.current || epoch !== queueEpochRef.current || requestSpecialty !== specialtyRef.current) {
         // DOCQ-FE-001: superseded by a specialty switch — drop the stale
         // response instead of painting another specialty's patients.
         return;
@@ -371,10 +404,11 @@ const DoctorQueuePanel = ({
       setQueueData(data);
       setLoadError(null);
       setQueueStale(false);
+      return data;
     } catch (error) {
       // DOCQ-FE-001: a late network failure of a superseded specialty must
       // not paint an error over the current one.
-      if (epoch !== queueEpochRef.current || requestSpecialty !== specialtyRef.current) {
+      if (read !== latestRead.current || epoch !== queueEpochRef.current || requestSpecialty !== specialtyRef.current) {
         return;
       }
       // DOCQ-FE-003: parse the error body safely (it may be non-JSON) and
@@ -396,7 +430,8 @@ const DoctorQueuePanel = ({
         setMessage({ type: 'error', text: detail || t('misc.dqp_oshibka_zagruzki_ocheredi') });
       }
     } finally {
-      if (epoch === queueEpochRef.current) {
+      if (pendingRead.current === read) pendingRead.current = null;
+      if (read === latestRead.current && epoch === queueEpochRef.current) {
         setLoading(false);
       }
     }
@@ -439,7 +474,17 @@ const DoctorQueuePanel = ({
     }
   };
 
-  const handleStartVisit = async (entryId: number | string) => {
+  const openVisit = (target: QueueVisitTarget, row: QueueEntryDto) => {
+    navigation.current += 1;
+    setMessage({ type: '', text: '' });
+    setVisit({ target, specialty, patientName: row.patient_name, session: getAuthSessionGeneration() });
+  };
+
+  const handleStartVisit = async (row: QueueEntryDto) => {
+    const entryId = row.id;
+    const attempt = ++navigation.current;
+    const session = getAuthSessionGeneration();
+    const current = () => attempt === navigation.current && session === getAuthSessionGeneration();
     // В демо-режиме имитируем старт приема
     if (isDemoMode) {
       setMessage({ type: 'success', text: t('misc.dqp_priem_nachat_demo') });
@@ -456,6 +501,7 @@ const DoctorQueuePanel = ({
         entryId,
       });
       const { data } = await api.post(`/doctor/queue/${entryId}/start-visit`) as { data: unknown };
+      if (!current()) return;
       // DOCQ-FE-004: only an explicit `success: true` ack confirms the start.
       const ack = queueCommandAck(data);
       if (ack.success !== true) {
@@ -467,15 +513,28 @@ const DoctorQueuePanel = ({
         await loadQueueData();
         return;
       }
-      setMessage({ type: 'success', text: ack.message });
-      await loadQueueData();
+      onVisitChanged?.();
+      const target = startedVisit(row, data);
+      const refreshed = await loadQueueData();
+      if (!current()) return;
+      const active = target && refreshed?.entries?.find(item => matchesQueueVisit(item, target));
+      if (!target || !active || queueVisit(active)?.completed) {
+        setMessage({ type: 'error', text: t('doctor.queue_identity_error') });
+        return;
+      }
+      openVisit(target, active);
     } catch (error: unknown) {
+      if (!current()) return;
       logger.error('Ошибка начала приема:', error);
       setMessage({ type: 'error', text: extractApiErrorDetail(error) || (error instanceof Error ? error.message : String(error)) });
     }
   };
 
-  const handleCompleteVisit = async (entryId: number | string) => {
+  const handleCompleteVisit = async (target: QueueVisitTarget) => {
+    const { entryId } = target;
+    const attempt = navigation.current;
+    const session = getAuthSessionGeneration();
+    const current = () => attempt === navigation.current && session === getAuthSessionGeneration();
     // В демо-режиме имитируем завершение приема
     if (isDemoMode) {
       setMessage({ type: 'success', text: t('misc.dqp_priem_zavershen_demo') });
@@ -487,14 +546,23 @@ const DoctorQueuePanel = ({
       return;
     }
 
+    setCompleting(true);
     try {
+      // The document may have been open through a transfer or a queue refresh.
+      const refreshed = await loadQueueData();
+      if (!current()) return;
+      const live = refreshed?.entries?.find(row => matchesQueueVisit(row, target));
+      if (!live || live.can_complete !== true || queueVisit(live)?.completed) {
+        setMessage({ type: 'error', text: t(!live ? 'doctor.queue_identity_error' : 'cardio.cardio_panel_complete_visit_emr_failed') });
+        return;
+      }
       // DOCQ-FE-002: canonical client transport (refresh/retry/CSRF).
       logger.info('[FIX:DOCTOR_QUEUE_PANEL] Completing visit via the canonical api client', {
         entryId,
       });
-      const { data } = await api.post(`/doctor/queue/${entryId}/complete`, {
-        // Здесь будут данные визита
-      }) as { data: unknown };
+      const { data } = await api.post(`/doctor/queue/${entryId}/complete`,
+        { patient_id: target.patientId }) as { data: unknown };
+      if (!current()) return;
       // DOCQ-FE-004: a clinical visit completion is reported ONLY on an
       // explicit `success: true` ack — any resolved 2xx without the ack is
       // an ambiguous or rejected write, never «Успешно».
@@ -508,13 +576,44 @@ const DoctorQueuePanel = ({
         await loadQueueData();
         return;
       }
+      setVisit(null);
+      onVisitChanged?.();
       setMessage({ type: 'success', text: ack.message });
       await loadQueueData();
     } catch (error: unknown) {
+      if (!current()) return;
       logger.error('Ошибка завершения приема:', error);
       setMessage({ type: 'error', text: extractApiErrorDetail(error) || (error instanceof Error ? error.message : String(error)) });
+    } finally {
+      setCompleting(false);
     }
   };
+
+  if (visit && visit.specialty === specialty && visit.session === getAuthSessionGeneration()) {
+    const target = visit.target;
+    const current = queueData?.entries?.find(row => matchesQueueVisit(row, target));
+    const canComplete = !queueStale && current?.can_complete === true && !queueVisit(current)?.completed;
+    return (
+      <>
+        {message.type === 'error' && <Alert type="error" title={t('misc.dqp_oshibka')} description={message.text} />}
+        {(queueStale || !current) && <Alert type="error" title={t('misc.dqp_dannye_mogli_ustaret')} />}
+        {!target.completed && !queueStale && current?.emr_requirement_met === false && (
+          <p role="status">{current.completion_policy === 'signed'
+            ? t('doctor.queue_sign_required') : t('doctor.queue_save_required')}</p>
+        )}
+        <DoctorQueueVisit target={target} specialty={specialty} patientName={visit.patientName} busy={completing}
+          canRefer={!queueStale && current !== undefined && queueVisit(current)?.completed === false}
+          onPersisted={async () => { await loadQueueData(); }}
+          onCompletionBlocked={() => setMessage({ type: 'error', text: t('cardio.cardio_panel_complete_visit_emr_failed') })}
+          onComplete={canComplete ? () => handleCompleteVisit(target) : undefined}
+          onBack={() => {
+            navigation.current += 1;
+            setVisit(null);
+            void loadQueueData();
+          }} />
+      </>
+    );
+  }
 
   if (loading && !queueData) {
     return (
@@ -557,6 +656,7 @@ const DoctorQueuePanel = ({
   }
 
   const queueDoctor = queueData.doctor ?? {};
+  const specialtyKey = queueDoctor.specialty && specialtyLabelKey(queueDoctor.specialty);
   const queueStats = queueData.stats ?? {};
   const queueEntries = queueData.entries ?? [];
 
@@ -582,13 +682,8 @@ const DoctorQueuePanel = ({
       }
 
       {/* Информация о враче и очереди */}
-      <Card style={{ padding: 'var(--mac-spacing-4)' }}>
-        <div style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          marginBottom: 'var(--mac-spacing-4)'
-        }}>
+      <Card className="doctor-queue-summary" padding="small">
+        <div className="doctor-flex-between">
           <div style={{ display: 'flex', alignItems: 'center' }}>
             <User size={24} style={{ marginRight: 'var(--mac-spacing-3)', color: 'var(--mac-accent)' }} />
             <div>
@@ -605,10 +700,11 @@ const DoctorQueuePanel = ({
                 alignItems: 'center',
                 fontSize: 'var(--mac-font-size-sm)',
                 color: 'var(--mac-text-secondary)',
-                gap: 'var(--mac-spacing-4)',
+                gap: 'var(--mac-spacing-2)',
+                flexWrap: 'wrap',
                 marginTop: 'var(--mac-spacing-1)'
               }}>
-                <span>{queueDoctor.specialty}</span>
+                <span>{specialtyKey ? t(specialtyKey) : queueDoctor.specialty}</span>
                 {queueDoctor.cabinet &&
                 <>
                     <MapPin size={14} />
@@ -619,105 +715,29 @@ const DoctorQueuePanel = ({
             </div>
           </div>
 
-          <div style={{ textAlign: 'right' }}>
-            <div style={{
-              fontSize: 'var(--mac-font-size-sm)',
-              color: 'var(--mac-text-secondary)',
-              marginBottom: 'var(--mac-spacing-1)'
-            }}>
-              Статус очереди:
-            </div>
-            <Badge variant={queueData.opened_at ? 'success' : 'warning'}>
-              {queueData.opened_at ? t('misc.dqp_otkryta') : t('misc.dqp_ne_otkryta')}
-            </Badge>
-          </div>
+          {/* A desk ticket can be called before the formal opening event.
+              Its absence says nothing about staff availability. */}
+          {queueData.opened_at && (
+            <Badge variant="success">{t('misc.mqm_reception_open')}</Badge>
+          )}
         </div>
 
-        {/* Статистика очереди */}
-        <div style={{
-          display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 1fr))',
-          gap: 'var(--mac-spacing-4)'
-        }}>
-          <div style={{ textAlign: 'center' }}>
-            <div style={{
-              fontSize: 'var(--mac-font-size-2xl)',
-              fontWeight: 'var(--mac-font-weight-bold)',
-              color: 'var(--mac-accent)',
-              marginBottom: 'var(--mac-spacing-1)'
-            }}>
-              {queueStats.total}
-            </div>
-            <div style={{
-              fontSize: 'var(--mac-font-size-sm)',
-              color: 'var(--mac-text-secondary)'
-            }}>
-              Всего
-            </div>
-          </div>
-          <div style={{ textAlign: 'center' }}>
-            <div style={{
-              fontSize: 'var(--mac-font-size-2xl)',
-              fontWeight: 'var(--mac-font-weight-bold)',
-              color: 'var(--mac-warning)',
-              marginBottom: 'var(--mac-spacing-1)'
-            }}>
-              {queueStats.waiting}
-            </div>
-            <div style={{
-              fontSize: 'var(--mac-font-size-sm)',
-              color: 'var(--mac-text-secondary)'
-            }}>
-              Ожидают
-            </div>
-          </div>
-          <div style={{ textAlign: 'center' }}>
-            <div style={{
-              fontSize: 'var(--mac-font-size-2xl)',
-              fontWeight: 'var(--mac-font-weight-bold)',
-              color: 'var(--mac-success)',
-              marginBottom: 'var(--mac-spacing-1)'
-            }}>
-              {queueStats.served}
-            </div>
-            <div style={{
-              fontSize: 'var(--mac-font-size-sm)',
-              color: 'var(--mac-text-secondary)'
-            }}>
-              Приняты
-            </div>
-          </div>
-          <div style={{ textAlign: 'center' }}>
-            <div style={{
-              fontSize: 'var(--mac-font-size-2xl)',
-              fontWeight: 'var(--mac-font-weight-bold)',
-              color: 'var(--mac-accent)',
-              marginBottom: 'var(--mac-spacing-1)'
-            }}>
-              {queueStats.online_entries}
-            </div>
-            <div style={{
-              fontSize: 'var(--mac-font-size-sm)',
-              color: 'var(--mac-text-secondary)'
-            }}>
-              Онлайн
-            </div>
-          </div>
-        </div>
+        <dl className="doctor-queue-counts">
+          <div><dt>{t('cardio.cardio_panel_summary_total')}</dt><dd>{queueStats.total}</dd></div>
+          <div><dt>{t('cardio.cardio_panel_summary_waiting')}</dt><dd>{queueStats.waiting}</dd></div>
+          <div><dt>{t('cardio.cardio_panel_summary_completed')}</dt><dd>{queueStats.served}</dd></div>
+          <div><dt>{t('misc.dqp_onlayn')}</dt><dd>{queueStats.online_entries}</dd></div>
+        </dl>
       </Card>
 
       {/* Список пациентов в очереди */}
-      <Card style={{ overflow: 'hidden' }}>
+      <Card padding="none">
         <div style={{
           padding: 'var(--mac-spacing-4)',
           backgroundColor: 'var(--mac-bg-secondary)',
           borderBottom: '1px solid var(--mac-border)'
         }}>
-          <div style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between'
-          }}>
+          <div className="doctor-flex-between">
             <h3 style={{
               margin: 0,
               color: 'var(--mac-text-primary)',
@@ -748,7 +768,8 @@ const DoctorQueuePanel = ({
             const StatusIcon = status.icon;
             const canCall = hasBackendQueueAction(entry, 'call', 'can_call');
             const canStartVisit = hasBackendQueueAction(entry, 'start_visit', 'can_start_visit');
-            const canComplete = hasBackendQueueAction(entry, 'complete', 'can_complete');
+            const canComplete = entry.can_complete === true && hasBackendQueueAction(entry, 'complete', 'can_complete');
+            const target = queueVisit(entry);
             const timeDisplay = getRegistrarTimestampDisplay(entry);
 
             return (
@@ -764,31 +785,25 @@ const DoctorQueuePanel = ({
                   backgroundColor: selectedPatient?.id === entry.id ? 'var(--mac-bg-accent)' : 'transparent',
                   borderBottom: '1px solid var(--mac-border)'
                 }}
-                onClick={() => {
-                  setSelectedPatient(entry);
-                  if (onPatientSelect) onPatientSelect(entry);
-                }}
+                onClick={() => selectPatient(entry)}
                 onKeyDown={(event: React.KeyboardEvent<HTMLElement>) => {
+                  if (event.target !== event.currentTarget) return;
                   if (event.key === 'Enter' || event.key === ' ') {
                     event.preventDefault();
-                    setSelectedPatient(entry);
-                    if (onPatientSelect) onPatientSelect(entry);
+                    selectPatient(entry);
                   }
                 }}>
                 
-                  <div style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between'
-                }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--mac-spacing-4)' }}>
+                  <div className="doctor-flex-between doctor-ticket">
+                    <div className="doctor-ticket-identity">
                       {/* Номер в очереди */}
                       <div style={{
                       display: 'flex',
                       alignItems: 'center',
                       justifyContent: 'center',
-                      width: '48px',
-                      height: '48px',
+                      flexShrink: 0,
+                      minWidth: '44px',
+                      height: '44px',
                       backgroundColor: 'var(--mac-bg-accent)',
                       borderRadius: '50%',
                       border: '2px solid var(--mac-accent)'
@@ -824,11 +839,7 @@ const DoctorQueuePanel = ({
                             {entry.phone}
                           </div>
                       }
-                        <div style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: 'var(--mac-spacing-2)'
-                      }}>
+                        <div className="doctor-flex-wrap">
                           <Badge variant="outline">
                             {source.icon} {source.label}
                           </Badge>
@@ -843,11 +854,7 @@ const DoctorQueuePanel = ({
                       </div>
                     </div>
 
-                    <div style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: 'var(--mac-spacing-3)'
-                  }}>
+                    <div className="doctor-flex-wrap doctor-ticket-actions">
                       {/* Статус */}
                       <div style={{ textAlign: 'center' }}>
                         <Badge variant={status.color}>
@@ -879,12 +886,12 @@ const DoctorQueuePanel = ({
                           </Button>
                       }
 
-                        {canStartVisit &&
+                        {canStartVisit && !queueStale && queuePatient(entry) &&
                       <Button
                         variant="outline"
                         onClick={(e: React.MouseEvent<HTMLElement>) => {
                           e.stopPropagation();
-                          handleStartVisit(entry.id);
+                          void handleStartVisit(entry);
                         }}>
                         
                             <Activity size={14} style={{ marginRight: 'var(--mac-spacing-1)' }} />
@@ -892,13 +899,20 @@ const DoctorQueuePanel = ({
                           </Button>
                       }
 
-                        {canComplete &&
+                        {target && !queueStale && (
+                          <Button variant="outline" onClick={(e: React.MouseEvent<HTMLElement>) => {
+                            e.stopPropagation();
+                            openVisit(target, entry);
+                          }}>{t('doctor.review_emr')}</Button>
+                        )}
+                        {canComplete && !queueStale && target && !target.completed &&
                       <Button
+                        disabled={completing}
                         variant="secondary"
                         color="success"
                         onClick={(e: React.MouseEvent<HTMLElement>) => {
                           e.stopPropagation();
-                          handleCompleteVisit(entry.id);
+                          void handleCompleteVisit(target);
                         }}>
                         
                             <CheckCircle size={14} style={{ marginRight: 'var(--mac-spacing-1)' }} />
@@ -915,40 +929,18 @@ const DoctorQueuePanel = ({
         </div>
       </Card>
 
-      {/* Информация о настройках очереди */}
-      {doctorInfo &&
-      <Card style={{
-        padding: 'var(--mac-spacing-4)',
-        backgroundColor: 'var(--mac-bg-accent)',
-        border: '1px solid var(--mac-accent)'
-      }}>
-          <h4 style={{
-          margin: '0 0 8px 0',
-          fontWeight: 'var(--mac-font-weight-semibold)',
-          color: 'var(--mac-accent)',
-          fontSize: 'var(--mac-font-size-md)',
-          display: 'flex',
-          alignItems: 'center',
-          gap: 'var(--mac-spacing-2)'
-        }}>
-            ⚙️ Настройки очереди:
-          </h4>
-          <div style={{
-          fontSize: 'var(--mac-font-size-sm)',
-          color: 'var(--mac-text-secondary)',
-          display: 'flex',
-          flexDirection: 'column',
-          gap: 'var(--mac-spacing-1)'
-        }}>
-            <div>Стартовый номер онлайн: #{doctorInfo?.queue_settings?.start_number || '—'}</div>
-            <div>Лимит в день: {doctorInfo?.queue_settings?.max_per_day ?? '—'}</div>
-            <div>Часовой пояс: {doctorInfo?.queue_settings?.timezone || '—'}</div>
-            {doctorInfo?.doctor?.cabinet &&
-          <div>Кабинет: {doctorInfo.doctor.cabinet}</div>
-          }
+      {doctorInfo && (
+        <details className="doctor-queue-settings">
+          <summary>{t('clinicWizard.queue')}</summary>
+          <div className="doctor-flex-wrap">
+            <span>{t('admin2.qrm_field_start_number')} #{doctorInfo.queue_settings?.start_number || '—'}</span>
+            <span>{t('admin2.qs_label_max_per_day')} {doctorInfo.queue_settings?.max_per_day ?? '—'}</span>
+            <span>{t('admin2.qs_timezone')} · {doctorInfo.queue_settings?.timezone || '—'}</span>
+            {doctorInfo.doctor?.cabinet && doctorInfo.doctor.cabinet !== queueDoctor.cabinet &&
+              <span>{t('admin2.qs_label_cabinet')} {doctorInfo.doctor.cabinet}</span>}
           </div>
-        </Card>
-      }
+        </details>
+      )}
     </div>);
 
 };

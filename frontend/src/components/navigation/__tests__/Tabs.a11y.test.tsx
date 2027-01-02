@@ -4,7 +4,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ResolvedRegistrarTab, RegistrarTabsResponse } from '../../../api/registrarTabs';
 import { toDoctorId } from '../../../types/domain/branded';
 
-vi.mock('../../../api/registrarTabs', () => ({ getRegistrarTabs: vi.fn() }));
+vi.mock('../../../api/registrarTabs', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../../api/registrarTabs')>(), getRegistrarTabs: vi.fn(),
+}));
 vi.mock('../../../i18n/useTranslation', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('../../../utils/logger', () => ({ default: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), log: vi.fn() } }));
 import Tabs, { doctorTabButtonIdFor, tabButtonIdFor } from '../Tabs';
@@ -36,6 +38,46 @@ beforeEach(() => {
 afterEach(() => cleanup());
 
 describe('unified configured registrar strip', () => {
+  it('jumps between 25 configured profiles and doctors without relying on names or array offsets', async () => {
+    const profiles = Array.from({ length: 23 }, (_, index) =>
+      profile(index + 1, `dept-${index + 1}`, `SYNTHETIC Profile ${index + 1}`));
+    vi.mocked(getRegistrarTabs).mockResolvedValue(response([
+      ...profiles, doctor(7, 'SYNTHETIC Neuro'), doctor(8, 'SYNTHETIC Neuro'),
+      { ...doctor(9, 'SYNTHETIC Hidden'), visible: false },
+    ]));
+    const onDoctorChange = vi.fn();
+    const onTabChange = vi.fn();
+    render(<Tabs quickSelect activeDoctorId={8} doctorStats={{ 8: { todayCount: 3, hasPendingPayments: true } }}
+      onDoctorChange={onDoctorChange} onTabChange={onTabChange} />);
+    const picker = await screen.findByRole('combobox', { name: 'registrarPanel.rt_add_target' });
+    expect(picker).toHaveValue('doctor:8');
+    expect(within(picker).getAllByRole('option')).toHaveLength(26);
+    expect(within(picker).getByRole('option', { selected: true })).toHaveTextContent(
+      'SYNTHETIC Neuro · #8 · registrarPanel.pending_payments, registrarPanel.today: 3');
+    expect(screen.queryByText('SYNTHETIC Hidden')).not.toBeInTheDocument();
+    expect(screen.getAllByRole('tab')).toHaveLength(25);
+    fireEvent.change(picker, { target: { value: 'doctor:7' } });
+    expect(onDoctorChange).toHaveBeenCalledWith(7);
+    fireEvent.change(picker, { target: { value: 'profile:7' } });
+    expect(onTabChange).toHaveBeenCalledWith('dept-7');
+    fireEvent.click(screen.getByRole('button', { name: 'queue.all_departments' }));
+    expect(onDoctorChange).toHaveBeenLastCalledWith(null);
+  });
+
+  it('keeps the specific doctor selected in the picker when its parent tab is active', async () => {
+    const doctors = Array.from({ length: 7 }, (_, i) => doctor(i + 1, 'SYNTHETIC Doctor', 1));
+    vi.mocked(getRegistrarTabs).mockResolvedValue(response([...standard, ...doctors], 'two_level'));
+    const onDoctorChange = vi.fn();
+    render(<Tabs quickSelect activeDoctorId={3} onDoctorChange={onDoctorChange} />);
+    const picker = await screen.findByRole('combobox', { name: 'registrarPanel.rt_add_target' });
+    expect(picker).toHaveValue('doctor:3');
+    expect(screen.getByRole('tab', { name: 'SYNTHETIC Cardiology' })).toHaveAttribute('aria-selected', 'true');
+    fireEvent.change(picker, { target: { value: 'doctor:5' } });
+    expect(onDoctorChange).toHaveBeenCalledWith(5);
+    fireEvent.click(screen.getByRole('button', { name: 'queue.all_departments' }));
+    expect(onDoctorChange).toHaveBeenLastCalledWith(null);
+  });
+
   it('keeps a saved empty list empty instead of appending doctors from the catalog', async () => {
     const onProfilesLoaded = vi.fn();
     vi.mocked(getRegistrarTabs).mockResolvedValue(response([]));
@@ -120,6 +162,28 @@ describe('unified configured registrar strip', () => {
     }
     expect(onTabChange).not.toHaveBeenCalled();
     expect(onDoctorChange).not.toHaveBeenCalled();
+  });
+
+  it.each([null, 8])('keeps profile and doctor accessible for other queue owners (%s)', async (exclusiveDoctorId) => {
+    vi.mocked(getRegistrarTabs).mockResolvedValue(response([
+      standard[0], doctor(7, 'SYNTHETIC Assigned doctor', 1),
+    ], 'two_level'));
+    const props = {
+      onTabChange: vi.fn(), onDoctorChange: vi.fn(),
+      departmentStats: { cardiology: { todayCount: 1, exclusiveDoctorId } },
+    };
+    const { rerender } = render(<Tabs {...props} />);
+    fireEvent.click(await screen.findByRole('tab', { name: 'SYNTHETIC Cardiology' }));
+    expect(props.onTabChange).toHaveBeenCalledWith('cardiology');
+    expect(props.onDoctorChange).not.toHaveBeenCalled();
+    rerender(<Tabs {...props} activeTab="cardiology" />);
+    fireEvent.click(screen.getByRole('tab', { name: 'SYNTHETIC Assigned doctor' }));
+    expect(props.onDoctorChange).toHaveBeenCalledWith(7);
+    rerender(<Tabs {...props} activeDoctorId={7} />);
+    expect(document.querySelectorAll(`[id="${doctorTabButtonIdFor(7)}"]`)).toHaveLength(1);
+    props.onTabChange.mockClear();
+    fireEvent.click(screen.getByRole('button', { name: 'registrarPanel.allDoctors' }));
+    expect(props.onTabChange).toHaveBeenCalledWith('cardiology');
   });
 
   it('opens the only assigned doctor without a second row of tabs', async () => {

@@ -10,17 +10,20 @@ import { useLocalStorage } from '../hooks/useLocalStorage';
 // P-021 (UX audit): warn the doctor 5 minutes before session expiry
 // so they can save their work instead of losing it to a silent 401.
 import { useSessionTimeoutWarning } from '../hooks/useSessionTimeoutWarning';
+import SessionWarningActions from '../components/common/SessionWarningActions';
 import { useCardiologistHotkeys } from '../hooks/useCardiologistHotkeys';
 // S-M-2 (история, ОТМЕНЕО Track 3-2): macos-Icon обёртка → lucide refs (§3.3)
 import { Card, Button } from '../components/ui/macos';
 import { useTheme } from '../contexts/ThemeContext';
 import { reportVisitCompletionCall } from '../utils/visitCompletionChoice';
+import { resolveEditRecordDate } from '../components/wizard/wizardUtils';
 import { adaptTimeFields } from '../utils/registrarAggregation';
 import './cardiology.css';
 import BloodTestsTab from '../components/cardiology/BloodTestsTab';
 // CARDIO-FE-001 (audit 3886 round 20): dedicated manual ECG entry form.
 // The old flow reused <BloodTestsTab showFormOpen /> for the ECG add
 // action, rendering blood-test inputs and POSTing null ECG measurements.
+import { useClinicDay } from '../hooks/useClinicDay';
 import ManualEcgForm from '../components/cardiology/ManualEcgForm';
 import HistoryTab from '../components/cardiology/HistoryTab';
 import ServicesTab from '../components/cardiology/ServicesTab';
@@ -31,6 +34,7 @@ import { printPanelTicket } from '../services/panelPrint';
 import { isAxiosError } from 'axios';
 import apiClient, { getAuthSessionGeneration } from '../api/client';
 import CardiologyQueueTab, { type CardiologyQueueEntry } from '../components/cardiology/CardiologyQueueTab';
+import DoctorDiagnostics from '../components/doctor/DoctorDiagnostics';
 import PatientSearch, { type PatientSearchResult } from '../components/cardiology/PatientSearch';
 import { getApiBaseUrl } from '../api/runtime';
 import { resolveCanonicalVisitId } from '../utils/canonicalVisit';
@@ -252,6 +256,9 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
   });
 
   // Специализированные данные кардиолога
+  const clinicClock = useClinicDay();
+  // An unverified clock must not silently prefill a clinical record.
+  const examDate = clinicClock.ready ? clinicClock.day : '';
   const [bloodTestForm, setBloodTestForm] = useState({
     patient_id: '',
     test_date: '',
@@ -451,7 +458,7 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
     bloodDraftRef.current = { patientId, visitId };
     setBloodTestForm(getEmptyBloodTestForm({
       patient_id: String(patientId),
-      test_date: new Date().toISOString().split('T')[0]
+      test_date: examDate
     }));
     setShowForm({ open: true, type: 'blood' });
   };
@@ -879,6 +886,7 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
         appointmentsData.push({
           id: entry.id,
           appointment_id: appointmentId,
+          record_date: resolveEditRecordDate(entry),
           visit_id: entry.visit_id || null,
           patient_id: entry.patient_id,
           patient_fio: entry.patient_name || `${patientEntry?.first_name || ''} ${patientEntry?.last_name || ''}`.trim(),
@@ -1069,7 +1077,7 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
     // Если нет patient_id (QR-пациент), используем частичные данные из row
     if (!row.patient_id) {
       const partialPatient = createPartialPatientFromRow(row);
-      setEditPatientModal({ open: true, patient: partialPatient, loading: false });
+      setEditPatientModal({ open: true, patient: { ...partialPatient, record_date: resolveEditRecordDate(row) }, loading: false });
       return;
     }
 
@@ -1084,19 +1092,19 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
       if (!apiPatient) {
         // Если не удалось загрузить, используем данные из row (частичные)
         const partialPatient = createPartialPatientFromRow(row);
-        setEditPatientModal({ open: true, patient: partialPatient, loading: false });
+        setEditPatientModal({ open: true, patient: { ...partialPatient, record_date: resolveEditRecordDate(row) }, loading: false });
         notify.warning(tI18nRef.current('cardio.patient_card_load_failed'));
         return;
       }
 
       // Преобразуем данные в формат PatientModal
       const transformedPatient = transformPatientData(apiPatient);
-      setEditPatientModal({ open: true, patient: transformedPatient, loading: false });
+      setEditPatientModal({ open: true, patient: { ...transformedPatient, record_date: resolveEditRecordDate(row) }, loading: false });
 
     } catch (error: unknown) {
       if (epoch !== editPatientEpochRef.current) return;
       const partialPatient = createPartialPatientFromRow(row);
-      setEditPatientModal({ open: true, patient: partialPatient, loading: false });
+      setEditPatientModal({ open: true, patient: { ...partialPatient, record_date: resolveEditRecordDate(row) }, loading: false });
       notify.error(getErrorMessage(error, tI18nRef.current('cardio.cardio_panel_patient_card_load_failed')));
     }
   }, [fetchPatientData, transformPatientData, createPartialPatientFromRow]);
@@ -1374,7 +1382,7 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
     // (dermatology's isSameDermatologyVisit recheck is the repo reference).
     const currentSelection = selectedPatientRef.current;
     if (
-      !completionStillOwned() ||
+      !completionStillOwned() || currentLocation.current !== location ||
       String(resolveDoctorQueueEntryId(currentSelection)) !== String(completionIdentity.queueEntryId) ||
       String(currentSelection?.patient?.id ?? currentSelection?.patient_id ?? currentSelection?.id ?? null) !== String(completionIdentity.patientId)
     ) {
@@ -1417,6 +1425,23 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
         return;
       }
 
+      // A sidebar click may change the tab but keep this exact selection.
+      // Retire a confirmed, closed chart without interrupting the newer page
+      // or calling the next patient from a background operation.
+      const latest = currentLocation.current;
+      if (latest !== location) {
+        if (latest && completionAck?.success === true) {
+          commitManualSelection(null);
+          const params = new URLSearchParams(latest.search);
+          const original = params.toString();
+          clearPatientLinkParams(params);
+          if (params.toString() !== original) {
+            navigate({ pathname: latest.pathname, search: params.toString(), hash: latest.hash },
+              { replace: true, state: latest.state });
+          }
+        }
+        return;
+      }
       if (completionAck?.success !== true) {
         const ackMessage = (completionAck as { message?: unknown } | undefined)?.message;
         notify.error(
@@ -1459,7 +1484,7 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
     } catch (error: unknown) {
       // The request may have failed after selecting a DIFFERENT patient.
       // A's network failure must not toast over B's clinical workspace.
-      if (!completionStillOwned()) {
+      if (!completionStillOwned() || currentLocation.current !== location) {
         logger.warn('[Cardiology] Stale completion network failure ignored for a changed selection');
         return;
       }
@@ -1727,6 +1752,7 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
       patient_name: entry.patient_name || '',
       phone: entry.phone || '',
       number: entry.number ?? entry.id,
+      completion_policy: entry.completion_policy,
       doctor_queue_entry_id: entry.id,
       source: 'doctor_queue',
       status: 'in_progress',
@@ -1744,6 +1770,7 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
       patient_name: entry.patient_name || '',
       phone: entry.phone || '',
       number: entry.number ?? entry.id,
+      completion_policy: entry.completion_policy,
       doctor_queue_entry_id: entry.id,
       source: 'doctor_queue',
       status: completed ? 'completed' : entry.status,
@@ -1799,6 +1826,7 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
           }
 
           {/* The queue screen reads only the authenticated doctor's own queue. */}
+          {activeTab === 'queue' && <DoctorDiagnostics />}
           {cardiologyQueuePanel}
 
           {/* Приём пациента — R-15: extracted to VisitTab component */}
@@ -1812,6 +1840,7 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
                   number?: string | number;
                   phone?: string;
                   visit_id?: number | string;
+                  completion_policy?: 'optional' | 'saved' | 'signed';
                   status?: string | null;
                 } | null}
                 loading={pendingVisitActions > 0}
@@ -1848,6 +1877,7 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
               local form state under the new patient's props. */}
           {showForm.open && showForm.type === 'ecg' && (
             <ManualEcgForm
+              clinicDay={examDate}
               key={`manual-ecg-${((selectedPatient?.patient?.id || selectedPatient?.patient_id) ?? 'none')}-${(selectedPatient?.visit_id ?? 'none')}`}
               patientId={((selectedPatient?.patient?.id || selectedPatient?.patient_id) as string | number | null | undefined) ?? null}
               visitId={(selectedPatient?.visit_id ?? null) as string | number | null}
@@ -1964,30 +1994,18 @@ const MacOSCardiologistPanelUnified = (): React.JSX.Element | null => {
               <p className="cardio-modal-text">
                 {tI18n('cardio.cardio_panel_session_warning_text')}
               </p>
-              <div className="cardio-modal-actions">
-                <Button
-                  variant="outline"
-                  onClick={() => {
-                    setSessionWarning(null);
-                    // Reset the warning flag so it can fire again if the
-                    // session is still expiring after dismissal.
-                  }}
-                >
-                  {tI18n('cardio.cardio_panel_session_warning_later')}
-                </Button>
-                <Button
-                  onClick={() => {
-                    setSessionWarning(null);
-                    // Trigger a token refresh by making any API call —
-                    // the api/client.js interceptor will refresh if needed.
-                    // A simple page reload also works but is more disruptive.
-                    notify.info(tI18n('cardio.session_extending'));
-                    loadMacOSCardiologyAppointments?.();
-                  }}
-                >
-                  {tI18n('cardio.cardio_panel_session_warning_extend')}
-                </Button>
-              </div>
+              <SessionWarningActions onRenewed={() => setSessionWarning(null)}>
+                {({ pending, extend }) => (
+                  <div className="cardio-modal-actions">
+                    <Button variant="outline" disabled={pending} onClick={() => setSessionWarning(null)}>
+                      {tI18n('cardio.cardio_panel_session_warning_later')}
+                    </Button>
+                    <Button disabled={pending} onClick={extend}>
+                      {pending ? tI18n('cardio.session_extending') : tI18n('cardio.cardio_panel_session_warning_extend')}
+                    </Button>
+                  </div>
+                )}
+              </SessionWarningActions>
             </div>
           </div>
         )}

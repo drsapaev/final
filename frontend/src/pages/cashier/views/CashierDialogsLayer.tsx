@@ -12,6 +12,8 @@
  * identifiers, e.g. the PaymentWidget block).
  */
 
+import { useId } from 'react';
+import { CashierRefundForm, type CashierRefundFormProps } from './CashierRefundForm';
 import { CheckCircle, Loader2 } from 'lucide-react';
 import {
   Dialog,
@@ -24,14 +26,15 @@ import {
   Button,
 } from '../../../components/ui/macos';
 import PaymentWidget from '../../../components/payment/PaymentWidget';
-import CashPaymentModal from '../../../components/payment/CashPaymentModal';
-import notify from '../../../services/notify';
+import CashPaymentModal, { type ProcessCashPayment } from '../../../components/payment/CashPaymentModal';
+import SessionWarningActions from '../../../components/common/SessionWarningActions';
 import { formatUZS } from '../../../utils/formatCurrency';
 import type { Appointment } from '../../../types/domain/clinic';
 import {
   canCreateDirectCashierPayment,
   resolveSingleCashierVisitId,
   type CashierTranslationFn,
+  type UncertainPayment,
 } from '../cashierPaymentContracts';
 import type { CashierCancelPaymentContext } from '../useCashierDialogs';
 import type { CashierSessionWarning } from '../useCashierSessionWarning';
@@ -51,12 +54,13 @@ import {
  * callers cast to Appointment at use sites, matching the original panel JSX).
  */
 interface ModalLike {
+  isAnimating?: boolean;
   isOpen: boolean;
   selectedItem: null;
   closeModal: () => void;
 }
 
-interface CashierDialogsLayerProps {
+interface CashierDialogsLayerProps extends CashierRefundFormProps {
   // cancel-payment dialog
   cancelDialogOpen: boolean;
   closeCancelDialog: () => void;
@@ -67,7 +71,9 @@ interface CashierDialogsLayerProps {
   processingAction: { type?: string; id?: string | number } | null;
   // cash payment modal + online payment widget
   paymentModal: ModalLike;
-  processPayment: (appointment: unknown, paymentData: unknown) => Promise<void>;
+  processPayment: ProcessCashPayment;
+  recovery?: UncertainPayment;
+  receiptConfirmed?: (attempt: UncertainPayment) => void;
   paymentWidget: ModalLike & { isAnimating: boolean };
   handlePaymentSuccess: (paymentData: unknown) => void;
   handlePaymentError: (error: unknown) => void;
@@ -76,15 +82,7 @@ interface CashierDialogsLayerProps {
   // payment success dialog
   paymentSuccess: Record<string, unknown> | null;
   setPaymentSuccess: (data: Record<string, unknown> | null) => void;
-  // refund dialog
   refundDialogOpen: boolean;
-  closeRefundDialog: () => void;
-  refundPaymentAmount: number;
-  refundAmount: string;
-  setRefundAmount: (amount: string) => void;
-  refundReason: string;
-  setRefundReason: (reason: string) => void;
-  handleRefund: () => void;
   // hourly stats chart
   showHourlyChart: boolean;
   closeHourlyChart: () => void;
@@ -109,6 +107,8 @@ const CashierDialogsLayer = ({
   processingAction,
   paymentModal,
   processPayment,
+  recovery,
+  receiptConfirmed,
   paymentWidget,
   handlePaymentSuccess,
   handlePaymentError,
@@ -118,7 +118,7 @@ const CashierDialogsLayer = ({
   setPaymentSuccess,
   refundDialogOpen,
   closeRefundDialog,
-  refundPaymentAmount,
+  refundPaymentId, refundRequiresSelection, refundLimit, refundPaymentAmount,
   refundAmount,
   setRefundAmount,
   refundReason,
@@ -135,6 +135,7 @@ const CashierDialogsLayer = ({
   tI18n,
 }: CashierDialogsLayerProps) => {
   const format = formatUZS;
+  const refundTitleId = useId();
 
   return (
     <>
@@ -195,10 +196,12 @@ const CashierDialogsLayer = ({
       </Dialog>
 
       {/* ✅ УЛУЧШЕНИЕ: Модальное окно оплаты с универсальным хуком */}
-      {paymentModal.isOpen && paymentModal.selectedItem &&
+      {paymentModal.isOpen && paymentModal.isAnimating !== false && paymentModal.selectedItem &&
       <CashPaymentModal
         appointment={paymentModal.selectedItem}
         onProcessPayment={processPayment}
+        recovery={recovery}
+        onReceiptConfirmed={receiptConfirmed}
         onClose={paymentModal.closeModal} />
 
       }
@@ -297,53 +300,21 @@ const CashierDialogsLayer = ({
         </DialogActions>
       </Dialog>
 
-      {/* ✅ v2.0: Диалог возврата */}
-      <Dialog open={refundDialogOpen} onClose={closeRefundDialog}>
-        <DialogTitle>
-          <Box display="flex" alignItems="center">
-            {tI18n('cashier.refund_title')}
-          </Box>
-        </DialogTitle>
-        <DialogContent>
-          <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-            <Typography variant="body2" color="textSecondary">
-              {tI18n('cashier.refund_dialog_subtitle', { amount: formatUZS(refundPaymentAmount) })}
-            </Typography>
-            <Box>
-              <Typography variant="body2" gutterBottom>{tI18n('cashier.refund_amount_label')}:</Typography>
-              <input
-                type="number"
-                aria-label={tI18n('cashier.refund_amount_label')}
-                value={refundAmount}
-                onChange={(e) => setRefundAmount(e.target.value)}
-                className="cashier-refund-input"
-                max={refundPaymentAmount}
-                min={1} />
-
+      {refundDialogOpen && (
+        <Dialog open onClose={closeRefundDialog} aria-labelledby={refundTitleId}>
+          <DialogTitle id={refundTitleId}>
+            <Box display="flex" alignItems="center">
+              {tI18n('cashier.refund_title')} · {tI18n('cashier.payment_id_label', { id: refundPaymentId })}
             </Box>
-            <Box>
-              <Typography variant="body2" gutterBottom>{tI18n('cashier.refund_reason_label')}:</Typography>
-              <textarea
-                aria-label={tI18n('cashier.refund_reason_label')}
-                value={refundReason}
-                onChange={(e) => setRefundReason(e.target.value)}
-                placeholder={tI18n('cashier.refund_reason_placeholder')}
-                rows={3}
-                className="cashier-refund-textarea" />
-
-            </Box>
-          </Box>
-        </DialogContent>
-        <DialogActions>
-          <Button variant="outline" onClick={closeRefundDialog}>
-            {tI18n('cashier.cancel')}
-          </Button>
-          <Button variant="danger" onClick={handleRefund} disabled={processingAction?.type === 'refund'}>
-            {processingAction?.type === 'refund' ? <Loader2 size={14} className="animate-spin" aria-hidden="true" /> : null}
-            {tI18n('cashier.refund_execute_btn')}
-          </Button>
-        </DialogActions>
-      </Dialog>
+          </DialogTitle>
+          <CashierRefundForm
+            key={refundPaymentId}
+            {...{ refundPaymentId, refundRequiresSelection, refundLimit, refundPaymentAmount,
+              refundAmount, setRefundAmount, refundReason, setRefundReason, closeRefundDialog,
+              handleRefund, processingAction, tI18n }}
+          />
+        </Dialog>
+      )}
 
       {/* ✅ v2.0: Диалог почасовой статистики */}
       {/* UX Audit #4.6: Recharts вместо inline-баров на Box sx={{...}}.
@@ -410,20 +381,26 @@ const CashierDialogsLayer = ({
             <p className="cashier-session-warning-text">
               {tI18n('cashier.session_warning_text', { seconds: sessionSecondsLeft ?? '?' })}
             </p>
-            <div className="cashier-session-warning-actions">
-              <button
-                type="button"
-                onClick={dismissSessionWarning}
-                className="cashier-session-warning-btn cashier-session-warning-btn--secondary">
-                {tI18n('cashier.session_warning_dismiss')}
-              </button>
-              <button
-                type="button"
-                onClick={() => { dismissSessionWarning(); notify.info(tI18n('cashier.session_extending')); }}
-                className="cashier-session-warning-btn cashier-session-warning-btn--primary">
-                {tI18n('cashier.session_warning_extend')}
-              </button>
-            </div>
+            <SessionWarningActions onRenewed={dismissSessionWarning}>
+              {({ pending, extend }) => (
+                <div className="cashier-session-warning-actions">
+                  <button
+                    type="button"
+                    disabled={pending}
+                    onClick={dismissSessionWarning}
+                    className="cashier-session-warning-btn cashier-session-warning-btn--secondary">
+                    {tI18n('cashier.session_warning_dismiss')}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={pending}
+                    onClick={extend}
+                    className="cashier-session-warning-btn cashier-session-warning-btn--primary">
+                    {pending ? tI18n('cashier.session_extending') : tI18n('cashier.session_warning_extend')}
+                  </button>
+                </div>
+              )}
+            </SessionWarningActions>
           </div>
         </div>
       )}

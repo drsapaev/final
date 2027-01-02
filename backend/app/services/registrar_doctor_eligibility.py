@@ -145,7 +145,9 @@ def service_routes_to_resource_queue(
     return resolve_tag_resource(db, tag) is not None
 
 
-def resource_routed_tags_for_day(db: Session, target_date: date) -> set[str]:
+def resource_routed_tags_for_day(
+    db: Session, target_date: date, *, queue_tags: Set[str] | None = None
+) -> set[str]:
     """Batched ``tag_routes_to_resource`` truth for every tag at once.
 
     The registrar catalog classifies every service in one request; calling
@@ -159,25 +161,16 @@ def resource_routed_tags_for_day(db: Session, target_date: date) -> set[str]:
     """
     from app.models.online_queue import DailyQueue, QueueResource
 
-    registry_tags = {
-        tag
-        for (tag,) in (
-            db.query(QueueResource.queue_tag)
-            .filter(QueueResource.active.is_(True))
-            .all()
-        )
-        if tag
-    }
-    first_queue_is_resource: dict[str, bool] = {}
-    rows = (
-        db.query(DailyQueue.queue_tag, DailyQueue.queue_resource_id)
-        .filter(
-            DailyQueue.day == target_date,
-            DailyQueue.active.is_(True),
-        )
-        .order_by(DailyQueue.id.asc())
-        .all()
+    registry = db.query(QueueResource.queue_tag).filter(QueueResource.active.is_(True))
+    queues = db.query(DailyQueue.queue_tag, DailyQueue.queue_resource_id).filter(
+        DailyQueue.day == target_date, DailyQueue.active.is_(True)
     )
+    if queue_tags is not None:
+        registry = registry.filter(QueueResource.queue_tag.in_(queue_tags))
+        queues = queues.filter(DailyQueue.queue_tag.in_(queue_tags))
+    registry_tags = {tag for (tag,) in registry.all() if tag}
+    first_queue_is_resource: dict[str, bool] = {}
+    rows = queues.order_by(DailyQueue.id.asc()).all()
     for tag, queue_resource_id in rows:
         if tag and tag not in first_queue_is_resource:
             first_queue_is_resource[tag] = queue_resource_id is not None
@@ -282,6 +275,7 @@ def assert_doctor_eligible_for_service(
     *,
     doctor_map: dict[int, Doctor] | None = None,
     target_date: date | None = None,
+    resource_routed_tags: Set[str] | None = None,
 ) -> None:
     """Validate a doctor-required service before any registrar write.
 
@@ -319,7 +313,7 @@ def assert_doctor_eligible_for_service(
     # supplied, and require NO doctor otherwise — the resource surface
     # books without one. (Consultations keep the dedicated checks below.)
     if not service.is_consultation and service_routes_to_resource_queue(
-        db, service, target_date
+        db, service, target_date, resource_routed_tags=resource_routed_tags
     ):
         if doctor_id is not None:
             raise HTTPException(
@@ -386,17 +380,17 @@ def assert_doctor_eligible_for_service(
             status_code=409,
             detail="Для консультации не определён день очереди врача",
         )
-    resource_tags = (
-        {service.queue_tag}
-        if service.is_consultation
-        and service.queue_tag
-        and resolve_tag_resource(db, service.queue_tag) is not None
-        else set()
-    )
-    if service.is_consultation and service.queue_tag and target_date is not None:
-        surface = tag_routes_to_resource(db, service.queue_tag, target_date)
-        if surface is not None and surface.queue_resource_id is not None:
-            resource_tags.add(service.queue_tag)
+    if resource_routed_tags is not None and service.is_consultation:
+        resource_tags = resource_routed_tags
+    else:
+        tags: set[str] = set()
+        if service.is_consultation and service.queue_tag and target_date is not None:
+            if resolve_tag_resource(db, service.queue_tag) is not None:
+                tags.add(service.queue_tag)
+            surface = tag_routes_to_resource(db, service.queue_tag, target_date)
+            if surface is not None and surface.queue_resource_id is not None:
+                tags.add(service.queue_tag)
+        resource_tags = tags
     route_block = doctor_booking_unavailable_reason(service, resource_tags)
     if route_block == "missing_queue_tag":
         raise HTTPException(

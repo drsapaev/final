@@ -9,6 +9,8 @@ from dataclasses import dataclass
 from functools import partial
 
 from anyio import from_thread
+from fastapi import BackgroundTasks
+from sqlalchemy.orm import joinedload
 
 from app.api.v1.endpoints.doctor_integration._helpers import *  # noqa: F401, F403
 from app.api.v1.endpoints.doctor_integration._helpers import (  # noqa: F401
@@ -44,17 +46,20 @@ from app.models.enums import (
     can_transition_status,
     normalize_appointment_status,
 )
+from app.models.patient import Patient
 from app.models.visit import Visit
 from app.schemas.doctor_queue import (
     DoctorQueueStartVisitResponse,
     DoctorQueueTodayResponse,
 )
+from app.services.display_board_state import utc_timestamp
+from app.services.display_websocket import schedule_display_queue_refresh
 from app.services.emr_completion_policy import (
     EMR_REQUIRED_DETAIL,
-    requires_saved_emr,
-)
-from app.services.emr_completion_policy import (
-    saved_emr_pairs as get_saved_emr_pairs,
+    emr_evidence,
+    meets_policy,
+    read_policy,
+    require_evidence,
 )
 from app.services.queue_call_authorization import (
     QueueCallAuthorizationError,
@@ -306,6 +311,18 @@ def get_doctor_queue_today(
         callable_queue_ids = {queue.id for queue in daily_queues if queue.active}
         entries = (
             db.query(OnlineQueueEntry)
+            # Preserve unlinked walk-ins while reading only the patient summary
+            # in the same snapshot as the board, even for a long queue.
+            .options(
+                joinedload(OnlineQueueEntry.patient).load_only(
+                    Patient.id,
+                    Patient.first_name,
+                    Patient.last_name,
+                    Patient.middle_name,
+                    Patient.phone,
+                    Patient.birth_date,
+                )
+            )
             .filter(OnlineQueueEntry.queue_id.in_(queue_ids))
             .order_by(*waiting_call_order())
             .all()
@@ -322,17 +339,9 @@ def get_doctor_queue_today(
         )
         entries.sort(key=lambda entry: (entry.queue_id, entry.number, entry.id))
 
-        requires_emr = requires_saved_emr(normalized_specialty)
-        saved_emr_pairs: set[tuple[int, int]] = set()
-        if requires_emr:
-            saved_emr_pairs = get_saved_emr_pairs(
-                db,
-                {
-                    (entry.visit_id, entry.patient_id)
-                    for entry in entries
-                    if entry.visit_id is not None and entry.patient_id is not None
-                },
-            )
+        # Resolve the authenticated owner's specialty, including the general
+        # panel alias. Never derive a policy from a translated queue label.
+        history = read_policy(db, doctor.specialty if doctor else normalized_specialty)
 
         from app.services.doctor_queue_diagnostics import matches_active_doctor_visit
 
@@ -354,6 +363,16 @@ def get_doctor_queue_today(
             else {}
         )
         daily_queues_by_id = {queue.id: queue for queue in daily_queues}
+        policies = {
+            entry.id: history.at(
+                diagnostic_visits[entry.visit_id].created_at
+                if entry.visit_id in diagnostic_visits else entry.created_at
+            )
+            for entry in entries
+        }
+        evidence = emr_evidence(
+            db, ((e.visit_id, e.patient_id) for e in entries if policies[e.id] != "optional")
+        )
 
         # Формируем данные для врача
         queue_entries = []
@@ -371,10 +390,10 @@ def get_doctor_queue_today(
                 entry,
                 exact_diagnostic_visit=exact_diagnostic_visit,
             )
-            if (
-                requires_emr
-                and (entry.visit_id, entry.patient_id) not in saved_emr_pairs
-            ):
+            requirement_met = meets_policy(
+                policies[entry.id], evidence.get((entry.visit_id, entry.patient_id))
+            )
+            if not requirement_met:
                 available_actions = [
                     action for action in available_actions if action != "complete"
                 ]
@@ -436,6 +455,8 @@ def get_doctor_queue_today(
                     ),
                     "patient": patient_data,
                     "available_actions": available_actions,
+                    "completion_policy": policies[entry.id],
+                    "emr_requirement_met": requirement_met,
                     **action_flags,
                 }
             )
@@ -829,7 +850,7 @@ def call_patient(
             # Reuse the persisted representation used by the board payload.
             # Legacy database columns may return timezone-naive UTC values.
             called_at_iso = (
-                queue_entry.called_at.isoformat()
+                utc_timestamp(queue_entry.called_at)
                 if queue_entry.called_at
                 else called_at_iso
             )
@@ -922,6 +943,7 @@ def start_patient_visit(
             "Lab",
         )
     ),
+    background_tasks: BackgroundTasks = None,
 ):
     """
     Начать прием пациента (статус в процессе)
@@ -1122,6 +1144,7 @@ def start_patient_visit(
         visit.updated_at = changed_at
 
         db.commit()
+        schedule_display_queue_refresh(background_tasks, entry_id)
 
         return {
             "success": True,
@@ -1280,9 +1303,11 @@ def complete_patient_visit(
                 record_doctor_id=appointment.doctor_id,
                 current_user=current_user,
             )
-            if requires_saved_emr(
-                appointment.doctor.specialty if appointment.doctor else None
-            ):
+            history = read_policy(
+                db, appointment.doctor.specialty if appointment.doctor else None
+            )
+            policy = history.at(appointment.created_at)
+            if policy != "optional" or appointment.source_visit_id is not None:
                 from app.services.canonical_visit_service import (
                     CanonicalVisitResolutionError,
                     CanonicalVisitService,
@@ -1303,17 +1328,13 @@ def complete_patient_visit(
                         status_code=exc.status_code, detail=exc.detail
                     ) from exc
 
-                if (
-                    appointment_visit_id,
-                    appointment.patient_id,
-                ) not in get_saved_emr_pairs(
-                    db, {(appointment_visit_id, appointment.patient_id)}
-                ):
-                    db.rollback()
-                    raise HTTPException(
-                        status_code=status.HTTP_409_CONFLICT,
-                        detail=EMR_REQUIRED_DETAIL,
-                    )
+                canonical = db.get(Visit, appointment_visit_id)
+                if canonical is None or canonical.patient_id != appointment.patient_id:
+                    raise HTTPException(409, "Контекст записи изменился")
+                require_evidence(
+                    db, history.at(canonical.created_at),
+                    appointment_visit_id, appointment.patient_id,
+                )
             # Validate the refreshed locked state, not an earlier identity-map
             # snapshot that may predate a patient's cancellation.
             try:
@@ -1404,13 +1425,8 @@ def complete_patient_visit(
             resolution = _resolve_entry_visit(db, queue_entry, doctor, department_hint)
             resolved_visit = resolution.visit
 
-            completion_specialty = (
-                doctor.specialty if doctor else getattr(daily_queue, "queue_tag", None)
-            )
-            if (
-                requires_saved_emr(completion_specialty)
-                and resolved_visit.patient_id != queue_entry.patient_id
-            ):
+            completion_specialty = doctor.specialty if doctor else None
+            if resolved_visit.patient_id != queue_entry.patient_id:
                 # Reject a mismatched queue/visit link before the lifecycle
                 # policy checks the saved EMR for the Visit's own patient.
                 db.rollback()

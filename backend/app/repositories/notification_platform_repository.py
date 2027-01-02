@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import and_, case, desc, func, or_, text
+from sqlalchemy import and_, case, desc, func, or_, text, tuple_
 from sqlalchemy.orm import Session, joinedload
 
 from app.models.notification import (
@@ -95,39 +95,56 @@ class NotificationPlatformRepository:
             .first()
         )
 
-    def get_delivery_by_dedup_key(
-        self,
-        *,
-        recipient_id: int,
-        channel: str,
-        dedup_key: str,
-    ) -> NotificationDelivery | None:
-        return (
+    def lock_and_get_deliveries(
+        self, *, channel: str, keys: dict[int, str]
+    ) -> dict[int, NotificationDelivery]:
+        if not keys:
+            return {}
+        # Every channel shares one cursor per recipient. Lock in ascending
+        # order, including when concurrent fan-outs overlap only partially.
+        # Use a separate statement so READ COMMITTED sees the previous holder's
+        # inserts after a wait, before checking duplicates or reading MAX.
+        if self.db.get_bind().dialect.name == "postgresql":
+            self.db.execute(
+                text(
+                    "SELECT pg_catalog.pg_advisory_xact_lock("
+                    "pg_catalog.hashtext('notification_recipient'), r.id) "
+                    "FROM pg_catalog.unnest(CAST(:ids AS integer[])) AS r(id) "
+                    "ORDER BY r.id"
+                ),
+                {"ids": sorted(keys)},
+            )
+        rows = (
             self.db.query(NotificationDelivery)
             .options(joinedload(NotificationDelivery.event))
             .filter(
-                and_(
-                    NotificationDelivery.recipient_id == recipient_id,
-                    NotificationDelivery.channel == channel,
-                    NotificationDelivery.dedup_key == dedup_key,
-                )
+                NotificationDelivery.channel == channel,
+                tuple_(
+                    NotificationDelivery.recipient_id, NotificationDelivery.dedup_key
+                ).in_(list(keys.items())),
             )
-            .first()
+            .all()
         )
+        return {row.recipient_id: row for row in rows}
 
-    def create_delivery(self, delivery: NotificationDelivery) -> NotificationDelivery:
-        self.db.add(delivery)
-        self.db.flush()
-        self.db.refresh(delivery)
-        return delivery
-
-    def get_next_sequence_id(self, *, recipient_id: int) -> int:
-        current_max = (
-            self.db.query(func.max(NotificationDelivery.sequence_id))
-            .filter(NotificationDelivery.recipient_id == recipient_id)
-            .scalar()
+    def next_sequence_ids(self, recipients: set[int]) -> dict[int, int]:
+        if not recipients:
+            return {}
+        rows = (
+            self.db.query(
+                NotificationDelivery.recipient_id, func.max(NotificationDelivery.sequence_id)
+            )
+            .filter(NotificationDelivery.recipient_id.in_(recipients))
+            .group_by(NotificationDelivery.recipient_id)
+            .all()
         )
-        return int(current_max or 0) + 1
+        maxima = dict(rows)
+        return {uid: maxima.get(uid, 0) + 1 for uid in recipients}
+
+    def create_deliveries(self, rows: list[NotificationDelivery]) -> None:
+        if rows:
+            self.db.add_all(rows)
+            self.db.flush()
 
     def list_deliveries(
         self,

@@ -6,6 +6,7 @@ from uuid import uuid4
 
 import pytest
 from fastapi import HTTPException
+from sqlalchemy import event
 from sqlalchemy.exc import IntegrityError
 
 from app.api.v1.endpoints import payments
@@ -248,3 +249,63 @@ def test_matching_non_uzs_currency_is_not_blanket_rejected(db_session, test_pati
     )
     assert payment.currency == "USD"
     assert payment.amount == Decimal("1.00")
+
+
+@pytest.mark.parametrize("linked", [False, True])
+def test_payment_currency_conflict_in_direct_or_linked_history(
+    db_session, test_patient, admin_user, linked,
+):
+    visit = _visit(db_session, test_patient, "UZS")
+    other = Visit(patient_id=test_patient.id, visit_date=date(2099, 1, 1), confirmation_context_epoch=1)
+    db_session.add(other)
+    db_session.flush()
+    payment = Payment(
+        visit_id=other.id if linked else visit.id,
+        amount=Decimal("1.00"), currency="USD", status="failed",
+    )
+    db_session.add(payment)
+    db_session.flush()
+    db_session.add(PaymentVisit(payment_id=payment.id, visit_id=visit.id if linked else other.id))
+    db_session.commit()
+
+    with pytest.raises(HTTPException) as error:
+        PaymentInvariantService(db_session).create_payment_for_visit(
+            visit.id, Decimal("1.00"), "cash", None, admin_user, commit=False,
+        )
+    assert error.value.status_code == 409
+    assert "Валюта платежной истории" in error.value.detail
+    assert db_session.query(Payment).count() == 1
+
+
+def test_batch_intent_checks_each_path_in_one_fresh_read(db_session, test_patient):
+    visits = [
+        Visit(patient_id=test_patient.id, visit_date=date(2099, 1, 1), confirmation_context_epoch=1)
+        for _ in range(3)
+    ]
+    db_session.add_all(visits)
+    db_session.flush()
+    first, sibling, external = (visit.id for visit in visits)
+    payment = Payment(visit_id=external, status="failed", method="online", amount=Decimal("1.00"))
+    db_session.add(payment)
+    db_session.flush()
+    db_session.add(PaymentVisit(payment_id=payment.id, visit_id=sibling))
+    db_session.flush()
+    service = PaymentInvariantService(db_session)
+    assert not service._has_unresolved_payment_intents((first, sibling))
+    payment.provider_payment_id = "SYNTHETIC"
+    db_session.flush()
+
+    connection = db_session.connection()
+    calls = []
+
+    def track(conn, cursor, statement, parameters, context, executemany):
+        calls.append(statement)
+
+    event.listen(connection, "before_cursor_execute", track)
+    try:
+        assert service._has_unresolved_payment_intents((first, sibling))
+    finally:
+        event.remove(connection, "before_cursor_execute", track)
+    assert len(calls) == 1
+    assert not service._has_unresolved_payment_intent(first)
+    assert service._has_unresolved_payment_intent(external)

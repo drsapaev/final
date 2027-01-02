@@ -1,7 +1,8 @@
-"""0107 migration on isolated PostgreSQL metadata; no real provider calls.
+"""All Free visibility and payment races on isolated PostgreSQL.
 
-This is direct migrated 0107 with synthetic predecessor metadata, not a
-complete production Alembic-chain test.
+Use direct 0107/0114 for visibility, deployed financial capabilities for
+payment races and a separate pinned smoke for historical Alembic revisions.
+No external provider calls.
 """
 from __future__ import annotations
 
@@ -27,7 +28,9 @@ from sqlalchemy.orm import Session
 from sqlalchemy.schema import CreateSchema, DropSchema
 
 from app.db.base_class import Base
+from app.db.capability_namespace import capability_schema_name
 from app.models.all_free_request import AllFreeRequest
+from app.models.audit import AuditLog
 from app.models.encounter import Encounter
 from app.models.patient import Patient
 from app.models.payment import Payment
@@ -41,15 +44,28 @@ from app.services.all_free_request_service import (
 )
 from app.services.payment_invariant_service import PaymentInvariantService
 from app.services.profile_contact_security import ProfileBearerContext
+from tests._pg_admin_guard import is_local_admin_dsn
+from tests.integration.test_encounter_migration_pg import _migration
+from tests.integration.test_staff_confirmation_guard_pg import (
+    _module,
+    isolated_staff_guard_postgres,
+)
+
+
+def _test_url():
+    raw = os.getenv("ALL_FREE_TEST_DATABASE_URL") or os.getenv("DATABASE_URL", "sqlite://")
+    url = make_url(raw)
+    if not is_local_admin_dsn(raw) or url.query or not (url.database or "").startswith("clinic_test"):
+        pytest.skip("requires local disposable clinic_test PostgreSQL")
+    return url
 
 
 @pytest.fixture
 def pg_case():
-    url = make_url(os.getenv("ALL_FREE_TEST_DATABASE_URL") or os.getenv("DATABASE_URL", "sqlite://"))
-    if url.get_backend_name() != "postgresql" or not (url.database or "").startswith("clinic_test"):
-        pytest.skip("requires disposable clinic_test PostgreSQL")
+    url = _test_url()
     suffix = uuid4().hex
     schema = "test_payment_guard_" + suffix
+    private = capability_schema_name(schema)
     runtime = "guard_runtime_" + suffix
     role_created = False
     runtime_engine = None
@@ -59,7 +75,12 @@ def pg_case():
     engine = sa.create_engine(url, connect_args={"options": f"-csearch_path={schema} -cstatement_timeout=15000 -clock_timeout=10000"})
     try:
         import app.db.base  # noqa: F401
-        Base.metadata.create_all(engine)
+        # These 0181 foreign keys require the 0107 composite index that this
+        # fixture recreates. Build their tables immediately after that migration.
+        later_tables = {"diagnostic_referrals", "diagnostic_results", "diagnostic_acknowledgements"}
+        Base.metadata.create_all(engine, tables=[
+            table for name, table in Base.metadata.tables.items() if name not in later_tables
+        ])
         path = Path(__file__).resolve().parents[2] / "alembic/versions/0107_all_free_requests.py"
         spec = importlib.util.spec_from_file_location("synthetic_payment_guard_0107", path)
         assert spec and spec.loader
@@ -73,6 +94,16 @@ def pg_case():
             connection.execute(sa.text("ALTER TABLE visits DROP COLUMN allfree_encounter_identity"))
             with Operations.context(MigrationContext.configure(connection)):
                 migration.upgrade()
+                Base.metadata.create_all(connection, tables=[Base.metadata.tables[n] for n in sorted(later_tables)])
+                # 0114 installs its reviewed function in the private namespace
+                # created by 0112, not in the application schema.
+                spec_0112 = importlib.util.spec_from_file_location(
+                    "synthetic_guard_namespace", path.with_name("0112_doctor_price_context.py")
+                )
+                assert spec_0112 and spec_0112.loader
+                bootstrap = importlib.util.module_from_spec(spec_0112)
+                spec_0112.loader.exec_module(bootstrap)
+                bootstrap._bootstrap_capability_namespace(schema)
                 path_0114 = path.with_name("0114_all_free_visibility.py")
                 spec_0114 = importlib.util.spec_from_file_location("synthetic_payment_guard_0114", path_0114)
                 assert spec_0114 and spec_0114.loader
@@ -88,10 +119,15 @@ def pg_case():
                 pytest.fail("Synthetic runtime role could not be created", pytrace=False)
             role_created = True
             connection.execute(sa.text(f'GRANT USAGE ON SCHEMA "{schema}" TO "{runtime}"'))
-            for table in ("visits", "visit_services", "payment_invoices", "payment_invoice_visits", "payments", "payment_visits"):
-                connection.execute(sa.text(f'GRANT SELECT, INSERT, UPDATE ON "{schema}".{table} TO "{runtime}"'))
-            connection.execute(sa.text(f'GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA "{schema}" TO "{runtime}"'))
-            connection.execute(sa.text(f'GRANT EXECUTE ON FUNCTION "{schema}".all_free_pending_exists(integer) TO "{runtime}"'))
+            connection.exec_driver_sql(f'GRANT SELECT (id), UPDATE (id) ON "{schema}".visits TO "{runtime}"')
+            # Register namespace usage through the same ACL profile checked by
+            # the operator provisioner. Do not grant access to request tables.
+            namespace = _module(path.parents[3] / "scripts/provision_capability_namespace.py")
+            namespace.merge_namespace_roles(
+                connection, schema, expected_owner=connection.scalar(sa.text("SELECT CURRENT_USER")),
+                backend_roles=(runtime,), capability_owner_roles=(),
+            )
+            connection.execute(sa.text(f'GRANT EXECUTE ON FUNCTION "{private}".all_free_pending_exists(integer) TO "{runtime}"'))
         runtime_engine = sa.create_engine(url.set(username=runtime, password=password), connect_args={"options": f"-csearch_path={schema} -cstatement_timeout=15000 -clock_timeout=10000"}, hide_parameters=True)
         with Session(engine, expire_on_commit=False) as db:
             actor = User(username="synthetic-guard", hashed_password="!", role="Admin", is_active=True, auth_epoch=0)
@@ -119,6 +155,7 @@ def pg_case():
             if role_created:
                 connection.execute(sa.text(f'DROP OWNED BY "{runtime}"'))
                 connection.execute(sa.text(f'DROP ROLE "{runtime}"'))
+            connection.execute(DropSchema(private, cascade=True, if_exists=True))
             connection.execute(DropSchema(schema, cascade=True))
         admin.dispose()
 
@@ -154,13 +191,45 @@ def _pay(db, ids):
     )
 
 
+@pytest.fixture
+def payment_case(monkeypatch):
+    # 0114 alone cannot create payments. Use real financial and reconciliation
+    # capabilities under a separate LOGIN, including the private lock functions.
+    with isolated_staff_guard_postgres(_test_url(), monkeypatch) as (engine, runtime, ids):
+        schema, role = engine.dialect.default_schema_name, runtime.url.username
+        quote = engine.dialect.identifier_preparer.quote_identifier
+        private = quote(capability_schema_name(schema))
+        with engine.begin() as conn:
+            migration = _migration("0123_reconciliation_fence.py")
+            migration.op = Operations(MigrationContext.configure(conn, opts={"version_table_schema": schema}))
+            migration.upgrade()
+            conn.exec_driver_sql("ALTER TABLE click_callback_receipts ENABLE ROW LEVEL SECURITY")
+            conn.exec_driver_sql("ALTER TABLE click_callback_receipts FORCE ROW LEVEL SECURITY")
+            owner = conn.scalar(sa.text("SELECT CURRENT_USER"))
+            capability = conn.scalar(sa.text("""
+                SELECT pg_catalog.pg_get_userbyid(proowner) FROM pg_catalog.pg_proc
+                WHERE oid=pg_catalog.to_regprocedure(:signature)
+            """), {"signature": f"{private}.financial_lock_rows(text,integer[])"})
+            conn.exec_driver_sql(f"GRANT INSERT ON payments TO {quote(role)}")
+            conn.exec_driver_sql(f"GRANT USAGE ON SEQUENCE payments_id_seq TO {quote(role)}")
+            conn.exec_driver_sql(
+                f"CREATE POLICY guard_pending_insert ON payments FOR INSERT TO {quote(role)} "
+                "WITH CHECK (status='pending' AND method='online' AND provider='payme' AND paid_at IS NULL)"
+            )
+        root = Path(__file__).resolve().parents[3]
+        provisioner = _module(root / "scripts/provision_reconciliation_fence_role.py")
+        provisioner.provision(engine, schema=schema, expected_owner=owner,
+                              backend_role=role, capability_role=capability)
+        yield engine, runtime, {**ids, "actor": ids["stage"], "runtime": role}
+
+
 @pytest.mark.parametrize("first", ["stage", "payment"])
-def test_pg_stage_vs_payment_are_serialized(pg_case, first):
-    engine, _admin, _schema, ids = pg_case
+def test_pg_stage_vs_payment_are_serialized(payment_case, first):
+    engine, runtime, ids = payment_case
     started, pids = threading.Event(), []
 
     def competing():
-        with Session(ids["runtime_engine"] if first == "stage" else engine) as db:
+        with Session(runtime if first == "stage" else engine) as db:
             pids.append(db.execute(sa.text("SELECT pg_backend_pid()")).scalar_one())
             started.set()
             try:
@@ -169,18 +238,26 @@ def test_pg_stage_vs_payment_are_serialized(pg_case, first):
                 return None
             except (HTTPException, AllFreeRequestError) as error:
                 db.rollback()
-                return error.status_code
+                return error.status_code, error.detail
 
-    with Session(engine if first == "stage" else ids["runtime_engine"]) as holder:
+    with Session(engine if first == "stage" else runtime) as holder:
         (_stage if first == "stage" else _pay)(holder, ids)
         with ThreadPoolExecutor(max_workers=1) as pool:
             future = pool.submit(competing)
             try:
                 assert started.wait(5)
-                _wait_blocked(engine, pids[0], future)
+                if first == "stage":
+                    # 0118 locks financial rows NOWAIT. Prove that the payment
+                    # fails on the live lock and later on the committed request.
+                    assert future.result(timeout=10) == (409, "Обращение занято, повторите оплату")
+                else:
+                    _wait_blocked(engine, pids[0], future)
             finally:
                 holder.commit()
-            assert future.result(timeout=15) == 409
+            if first == "stage":
+                assert competing() == (409, "Есть заявка на бесплатные услуги")
+            else:
+                assert future.result(timeout=15) == (409, "Финансовые операции требуют сверки")
     with Session(engine) as observer:
         assert observer.query(AllFreeRequest).count() == (1 if first == "stage" else 0)
         assert observer.query(Payment).count() == (0 if first == "stage" else 1)
@@ -281,26 +358,25 @@ def test_pg_guard_table_lock_does_not_block_unrelated_stage(pg_case):
 def test_stage_and_guard_share_actual_restricted_backend_transaction(pg_case):
     """Exercise app staging and the visibility function under one LOGIN/tx.
 
-    The broad grants to unrelated synthetic app tables are fixture setup, not
-    a production grant recommendation. 0107 grants come solely from the
-    operator provisioner under test.
+    Only the operator provisioner may grant access to the 0107 tables.
     """
     engine, admin, schema, ids = pg_case
-    protected = {"all_free_requests", "all_free_request_lines", "all_free_request_events"}
     quote = admin.dialect.identifier_preparer.quote_identifier
     with admin.begin() as connection:
-        for table in sa.inspect(engine).get_table_names():
-            if table not in protected:
-                connection.exec_driver_sql(f'GRANT ALL ON TABLE {quote(schema)}.{quote(table)} TO {quote(ids["runtime"])}')
-        for table in protected:
-            sequence = connection.execute(sa.text("SELECT pg_catalog.pg_get_serial_sequence(:name,'id')"), {"name": f'{quote(schema)}.{quote(table)}'}).scalar_one()
-            connection.exec_driver_sql(f'REVOKE SELECT ON SEQUENCE {sequence} FROM {quote(ids["runtime"])}')
+        owner = connection.scalar(sa.text("SELECT CURRENT_USER"))
+        role = quote(ids["runtime"])
+        for table in ("users", "visits", "encounters", "visit_services"):
+            connection.exec_driver_sql(
+                f"GRANT SELECT, UPDATE (id) ON {quote(schema)}.{quote(table)} TO {role}"
+            )
+        for table in ("clinic_settings", "token_blacklist", "payments", "payment_visits",
+                      "payment_invoice_visits", "invoices", "payment_webhooks", "payment_transactions"):
+            connection.exec_driver_sql(f"GRANT SELECT ON {quote(schema)}.{quote(table)} TO {role}")
+        connection.exec_driver_sql(f"GRANT INSERT, SELECT (id) ON {quote(schema)}.audit_logs TO {role}")
+        connection.exec_driver_sql(f"GRANT USAGE ON SEQUENCE {quote(schema)}.audit_logs_id_seq TO {role}")
     script = Path(__file__).resolve().parents[3] / "scripts/provision_all_free_backend_role.py"
-    spec = importlib.util.spec_from_file_location("synthetic_role_provisioner", script)
-    assert spec and spec.loader
-    provisioner = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(provisioner)
-    provisioner.provision(admin, schema, ids["runtime"])
+    provisioner = _module(script)
+    provisioner.provision(admin, schema, ids["runtime"], expected_owner=owner)
     with Session(ids["runtime_engine"]) as db:
         _set_runtime(db, ids)
         request = _stage(db, ids)
@@ -311,9 +387,13 @@ def test_stage_and_guard_share_actual_restricted_backend_transaction(pg_case):
         db.rollback()
     with Session(engine) as observer:
         assert observer.query(AllFreeRequest).count() == 0
+        assert observer.query(AuditLog).filter_by(action="all_free_requested").count() == 0
     with Session(ids["runtime_engine"]) as db:
-        _stage(db, ids)
+        request_id = _stage(db, ids).id
         db.commit()
+    with Session(engine) as observer:
+        event = observer.query(AuditLog).filter_by(action="all_free_requested").one()
+        assert (event.entity_id, event.actor_user_id) == (request_id, ids["actor"])
     with Session(ids["runtime_engine"]) as db:
         with pytest.raises(HTTPException) as error:
             lock_visit_without_pending(db, ids["visit"])
@@ -331,8 +411,8 @@ def test_stage_and_guard_share_actual_restricted_backend_transaction(pg_case):
 
 def test_guard_on_fully_migrated_disposable_pg_database():
     """Fail closed on 0107-only; test capability when 0114 is present."""
-    url = make_url(os.getenv("ALL_FREE_TEST_DATABASE_URL") or os.getenv("DATABASE_URL", "sqlite://"))
-    if url.get_backend_name() != "postgresql" or not (url.database or "").startswith("clinic_test_allfree_"):
+    url = _test_url()
+    if not url.database.startswith("clinic_test_allfree_"):
         pytest.skip("requires explicitly disposable clinic_test_allfree_* PostgreSQL")
     engine = sa.create_engine(url)
     ids = None
@@ -357,9 +437,11 @@ def test_guard_on_fully_migrated_disposable_pg_database():
                 pytest.fail("Synthetic smoke role could not be created", pytrace=False)
             role_created = True
             connection.execute(sa.text(f'GRANT USAGE ON SCHEMA public TO "{runtime}"'))
-            connection.execute(sa.text(f'GRANT SELECT, UPDATE ON public.visits TO "{runtime}"'))
+            connection.execute(sa.text(f'GRANT SELECT (id), UPDATE (id) ON public.visits TO "{runtime}"'))
             if revisions == ["0114_all_free_visibility"]:
-                connection.execute(sa.text(f'GRANT EXECUTE ON FUNCTION public.all_free_pending_exists(integer) TO "{runtime}"'))
+                private = capability_schema_name("public")
+                connection.execute(sa.text(f'GRANT USAGE ON SCHEMA "{private}" TO "{runtime}"'))
+                connection.execute(sa.text(f'GRANT EXECUTE ON FUNCTION "{private}".all_free_pending_exists(integer) TO "{runtime}"'))
         runtime_engine = sa.create_engine(url.set(username=runtime, password=password), connect_args={"options": "-csearch_path=public"}, hide_parameters=True)
         with engine.begin() as connection:
             patient_id = connection.execute(sa.text("""
@@ -386,6 +468,17 @@ def test_guard_on_fully_migrated_disposable_pg_database():
             """), {"visit": visits[0].id, "patient": patient_id, "encounter": encounter_ids[0], "epoch": visits[0].confirmation_context_epoch}).scalar_one()
             ids = {"patient": patient_id, "encounters": encounter_ids,
                    "visits": [row.id for row in visits], "request": request_id}
+            # Migrated visits use RLS. Expose only the two synthetic IDs to
+            # this login for SELECT FOR UPDATE and reject every actual write.
+            selected = ", ".join(str(int(value)) for value in ids["visits"])
+            connection.exec_driver_sql(
+                f'CREATE POLICY "{runtime}_read" ON public.visits FOR SELECT TO "{runtime}" '
+                f'USING (id IN ({selected}))'
+            )
+            connection.exec_driver_sql(
+                f'CREATE POLICY "{runtime}_lock" ON public.visits FOR UPDATE TO "{runtime}" '
+                f'USING (id IN ({selected})) WITH CHECK (false)'
+            )
         with Session(runtime_engine) as db:
             assert db.execute(sa.text("SELECT current_user = session_user")).scalar_one()
             with pytest.raises(HTTPException) as error:

@@ -4,12 +4,13 @@ CRUD endpoints для управления отделениями в админ-
 
 import hashlib
 import logging  # noqa: F401
+import re
 from datetime import date  # noqa: F401
 from decimal import Decimal  # noqa: F401
-from typing import Any  # noqa: F401
+from typing import Any, Literal  # noqa: F401
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status  # noqa: F401
-from pydantic import BaseModel, ConfigDict, Field, field_validator  # noqa: F401
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator  # noqa: F401
 from sqlalchemy import and_, func, or_  # noqa: F401
 from sqlalchemy.orm import Session  # noqa: F401
 
@@ -65,6 +66,35 @@ class DepartmentIntegrationOptions(BaseModel):
     service_price: Decimal | None = None
     service_currency: str | None = Field("UZS", max_length=8)
     service_category_code: str | None = Field(None, max_length=2)
+    service_kind: Literal["doctor", "resource"] | None = None
+    queue_tag: str | None = Field(
+        None, max_length=32, pattern=r"^[a-z][a-z0-9_]*$"
+    )
+
+    @model_validator(mode="after")
+    def validate_first_service(self):
+        # Existing API callers may supply legacy service defaults without a kind.
+        if self.service_kind is None:
+            if self.queue_tag:
+                raise ValueError("Choose who provides the first service")
+            return self
+        if not (self.service_name or "").strip():
+            raise ValueError("A custom first service needs a name")
+        if self.service_code and (
+            len(self.service_code) > 10
+            or not re.fullmatch(r"[A-Za-z0-9]+(?:_[A-Za-z0-9]+)*", self.service_code)
+        ):
+            raise ValueError("Invalid first service code")
+        if self.service_category_code and not re.fullmatch(
+            r"[A-Za-z]", self.service_category_code
+        ):
+            raise ValueError("Invalid service category")
+        price = self.service_price
+        if price is not None and (
+            price < 0 or price >= 10**10 or price != price.quantize(Decimal("0.01"))
+        ):
+            raise ValueError("Invalid first service price")
+        return self
 
 
 class DepartmentCreate(BaseModel):
@@ -92,6 +122,13 @@ class DepartmentCreate(BaseModel):
     active: bool | None = True
     description: str | None = None
     integration: DepartmentIntegrationOptions | None = None
+
+    @model_validator(mode="after")
+    def validate_first_service_tag(self):
+        if self.integration and self.integration.service_kind:
+            if not self.integration.queue_tag and len(self.key) > 32:
+                raise ValueError("Choose a queue tag of at most 32 characters")
+        return self
 
 
 class DepartmentUpdate(BaseModel):
@@ -221,7 +258,9 @@ def _ensure_department_integrations(
     options: DepartmentIntegrationOptions | None = None,
 ) -> dict[str, Any]:
     """Гарантирует, что отделение подключено к очередям, услугам и мастеру регистрации."""
-    opts = options.dict(exclude_unset=True) if options else {}
+    opts = options.model_dump(exclude_unset=True) if options else {}
+    kind = opts.get("service_kind")
+    tag = (opts.get("queue_tag") or department.key) if kind else None
     integration_result: dict[str, Any] = {
         "queue_settings_created": False,
         "registration_settings_created": False,
@@ -338,13 +377,27 @@ def _ensure_department_integrations(
         .first()
     )
 
-    if not existing_service:
-        from app.crud.queue_owner_invariant import lock_profile_link_scopes
+    if existing_service and kind:
+        raise HTTPException(409, detail="department_service_already_linked")
 
-        lock_profile_link_scopes(db, department_keys=[department.key])
+    if not existing_service:
+        from app.crud.clinic import clinic_today
+        from app.crud.queue_owner_invariant import (
+            lock_profile_link_scopes,
+            validate_service_gate_for_requires_doctor,
+            validate_tag_owner_invariant,
+        )
+
+        # Explicit first services take the whole link scope in create_department
+        # before any flush. Preserve the existing bulk and legacy paths.
+        if not kind:
+            lock_profile_link_scopes(db, department_keys=[department.key])
+        elif kind == "doctor":
+            validate_service_gate_for_requires_doctor(db, tag, clinic_today(db))
         service_name = opts.get("service_name") or f"Консультация {department.name_ru}"
         configured_service_code = opts.get("service_code")
-        raw_service_code = configured_service_code or f"{department.key}_consult"
+        suffix_name = "service" if kind == "resource" else "consult"
+        raw_service_code = configured_service_code or f"{department.key}_{suffix_name}"
         normalized_code = normalize_service_code(raw_service_code) or department.key
         service_code_max_length = Service.__table__.c.service_code.type.length
         is_generated_default = not configured_service_code
@@ -367,6 +420,24 @@ def _ensure_department_integrations(
                     f"{digest[:digest_length]}"
                 )
 
+        if kind and configured_service_code:
+            from app.services.services_api_service import ServicesApiService
+
+            ServicesApiService._validate_service_code_prefix_alignment(
+                service_code=normalized_code,
+                queue_tag=tag,
+                department_key=department.key,
+                category_specialty=service_category.specialty,
+                category_code=category_code,
+            )
+            if db.query(Service.id).filter(
+                or_(
+                    func.upper(Service.service_code) == normalized_code.upper(),
+                    func.upper(Service.code) == normalized_code.upper(),
+                )
+            ).first():
+                raise HTTPException(409, detail="first_service_code_exists")
+
         # Гарантируем уникальность service_code внутри ограничения колонки.
         suffix = 1
         unique_code = normalized_code.upper()
@@ -374,6 +445,8 @@ def _ensure_department_integrations(
             db.query(Service).filter(Service.service_code == unique_code).first()
             is not None
         ):
+            if kind and configured_service_code:
+                raise HTTPException(409, detail="first_service_code_exists")
             suffix += 1
             suffix_token = f"_{suffix}"
             if service_code_max_length is None:
@@ -393,7 +466,7 @@ def _ensure_department_integrations(
         default_service = Service(
             code=unique_code,
             service_code=unique_code,
-            name=service_name,
+            name=service_name.strip() if kind else service_name,
             department_id=department.id,
             department_key=department.key,
             category_id=service_category.id if service_category else None,
@@ -401,11 +474,14 @@ def _ensure_department_integrations(
             price=opts.get("service_price"),
             currency=opts.get("service_currency") or "UZS",
             active=True,
-            requires_doctor=False,
-            is_consultation=True,
+            queue_tag=tag,
+            requires_doctor=kind == "doctor",
+            is_consultation=kind != "resource",
         )
         db.add(default_service)
         db.flush()
+        if tag:
+            validate_tag_owner_invariant(db, tag, clinic_today(db))
 
         db.add(
             DepartmentService(
@@ -425,6 +501,11 @@ def _ensure_department_integrations(
     existing_profile = (
         db.query(QueueProfile).filter(QueueProfile.key == department.key).first()
     )
+    if tag and existing_profile and (
+        existing_profile.department_key not in (None, department.key)
+        or tag not in expand_queue_tags(existing_profile.queue_tags)
+    ):
+        raise HTTPException(409, detail="first_service_profile_mismatch")
     if not existing_profile:
         queue_profile = QueueProfile(
             key=department.key,
@@ -433,7 +514,7 @@ def _ensure_department_integrations(
             # D-1 (Codex round-5 P1): carry every accepted spelling — a
             # dental-family department key ('dental') must not produce a
             # tag list blind to canonical 'dentistry' doctors after 0049.
-            queue_tags=expand_queue_tags([department.key]),
+            queue_tags=expand_queue_tags([tag or department.key]),
             department_key=department.key,
             display_order=department.display_order,
             # Parent activity is resolved separately; a newly provisioned

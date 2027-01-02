@@ -31,6 +31,7 @@ import {
 import { doctorTabButtonIdFor, tabButtonIdFor } from '../../../components/navigation/Tabs';
 import { ArrowUpDown, AlertTriangle, FileText, Plus, Search, X } from 'lucide-react';
 import QueueTransferForm from './QueueTransferForm';
+import DiagnosticReferrals from './DiagnosticReferrals';
 
 function worklistDateLocale(language?: string): string {
   const [code, script] = (language ?? '').toLowerCase().split('-');
@@ -186,9 +187,6 @@ const WorklistView = ({
         className="registrar-workflow-header"
         aria-label={tI18n('registrarPanel.rp_aria_worklist_summary')}>
         <div className="registrar-worklist-container">
-          <div className="registrar-worklist-meta">
-            {tI18n('registrarPanel.rp_worklist_root')}
-          </div>
           <h2 className="registrar-workflow-title">
             {tI18n('registrarPanel.rp_worklist_title', { label: currentWorklistLabel })}
           </h2>
@@ -221,6 +219,10 @@ const WorklistView = ({
             </Badge>
           }
           {appointmentsLoading && <Badge variant="info">{tI18n('registrarPanel.loading')}</Badge>}
+          {/* The receipt stays open while onRetry reloads the worklist. */}
+          {selectedDate === today && (
+            <DiagnosticReferrals disabled={viewOnly || dataSource !== 'api'} onRegistered={onRetry} t={tI18n} />
+          )}
           <span className="registrar-local-create">
           <Button
           variant="primary"

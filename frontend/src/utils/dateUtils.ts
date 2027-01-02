@@ -55,19 +55,24 @@ export const parseRegistrarTimestamp = (value: unknown): Date | null => {
   return Number.isNaN(parsed.getTime()) ? null : parsed;
 };
 
-export const formatRegistrarDate = (value: unknown, locale: string = getLocale()): string => {
+export const formatRegistrarDate = (
+  value: unknown,
+  locale: string = getLocale(),
+  timeZone: string = REGISTRAR_TIME_ZONE,
+): string => {
   const parsed = parseRegistrarTimestamp(value);
   if (!parsed) return '';
   return parsed.toLocaleDateString(locale, {
     day: '2-digit',
     month: '2-digit',
     year: 'numeric',
-    timeZone: REGISTRAR_TIME_ZONE,
+    timeZone,
   });
 };
 
 interface RegistrarTimeOptions {
   includeSeconds?: boolean;
+  timeZone?: string;
 }
 
 export const formatRegistrarTime = (
@@ -81,7 +86,7 @@ export const formatRegistrarTime = (
     hour: '2-digit',
     minute: '2-digit',
     ...(options.includeSeconds ? { second: '2-digit' } : {}),
-    timeZone: REGISTRAR_TIME_ZONE,
+    timeZone: options.timeZone ?? REGISTRAR_TIME_ZONE,
   });
 };
 
@@ -90,7 +95,7 @@ export const formatRegistrarDateTime = (
   locale: string = getLocale(),
   options: RegistrarTimeOptions = {},
 ): string => {
-  const date = formatRegistrarDate(value, locale);
+  const date = formatRegistrarDate(value, locale, options.timeZone);
   const time = formatRegistrarTime(value, locale, options);
   return [date, time].filter(Boolean).join(' ');
 };
@@ -133,6 +138,21 @@ interface RegistrarTimestampDisplay {
   changedTime: string;
 }
 
+// The API supplies one clinic zone for the whole list. Validate it once,
+// keeping the original interpretation of legacy timestamps without offsets.
+let lastValidZone = REGISTRAR_TIME_ZONE;
+function displayZone(zone?: string): string {
+  if (!zone || zone === REGISTRAR_TIME_ZONE) return REGISTRAR_TIME_ZONE;
+  if (zone === lastValidZone) return zone;
+  try {
+    new Intl.DateTimeFormat('en', { timeZone: zone });
+    lastValidZone = zone;
+    return zone;
+  } catch {
+    return REGISTRAR_TIME_ZONE;
+  }
+}
+
 export const getRegistrarTimestampDisplay = (
   record: RegistrarTimestampRecord = {},
   locale: string = getLocale(),
@@ -147,18 +167,19 @@ export const getRegistrarTimestampDisplay = (
   const changedValue = record.last_changed_at || record.updated_at || null;
   const showChanged = Boolean(changedValue && primaryValue && timestampsDiffer(primaryValue, changedValue));
 
+  const timeZone = displayZone(record.timezone);
   return {
-    timeZone: record.timezone || REGISTRAR_TIME_ZONE,
+    timeZone,
     primaryKind,
     primaryLabel: primaryKind === 'queue_time' ? 'Очередь' : 'Создано',
     primaryValue,
-    primaryDate: formatRegistrarDate(primaryValue, locale),
-    primaryTime: formatRegistrarTime(primaryValue, locale, { includeSeconds: true }),
+    primaryDate: formatRegistrarDate(primaryValue, locale, timeZone),
+    primaryTime: formatRegistrarTime(primaryValue, locale, { includeSeconds: true, timeZone }),
     changedValue,
     showChanged,
     changedLabel: 'Изменено',
-    changedDate: showChanged ? formatRegistrarDate(changedValue, locale) : '',
-    changedTime: showChanged ? formatRegistrarTime(changedValue, locale, { includeSeconds: true }) : '',
+    changedDate: showChanged ? formatRegistrarDate(changedValue, locale, timeZone) : '',
+    changedTime: showChanged ? formatRegistrarTime(changedValue, locale, { includeSeconds: true, timeZone }) : '',
   };
 };
 

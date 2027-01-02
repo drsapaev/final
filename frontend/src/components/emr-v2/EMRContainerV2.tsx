@@ -126,6 +126,7 @@ interface EMRContainerV2Props {
     requireVisitStatus?: boolean;
     /** Opt-in for a doctor's own visits. Review surfaces cannot sign a draft. */
     readOnlyActions?: 'review' | 'completed';
+    requireSignatureForCompletion?: boolean;
     completionBusy?: boolean;
     onComplete?: (savedData: Record<string, unknown>) => Promise<void> | void;
     onCompletionBlocked?: () => void;
@@ -133,6 +134,8 @@ interface EMRContainerV2Props {
     onPersisted?: () => void | Promise<void>;
     onDirtyChange?: (dirty: boolean) => void;
     onOpenCardiacStudy?: (study: 'ecg' | 'echo') => void;
+    /** Separate visit actions may read signed records without editing the document. */
+    renderVisitActions?: (canRefer: boolean) => React.ReactNode;
 }
 
 interface EMRDataShape {
@@ -324,6 +327,7 @@ export function EMRContainerV2({
     isReadOnly: requestedReadOnly = false,
     readOnlyActions: requestedActions,
     requireVisitStatus = false,
+    requireSignatureForCompletion = false,
     completionBusy = false,
     onComplete,
     onCompletionBlocked,
@@ -331,6 +335,7 @@ export function EMRContainerV2({
     onPersisted,
     onDirtyChange,
     onOpenCardiacStudy,
+    renderVisitActions,
 }: EMRContainerV2Props) {
     // P-013 fix: shared ConfirmDialog hook (replaces 1 window.confirm() call).
     const [confirm, confirmDialog] = useConfirm();
@@ -398,6 +403,15 @@ export function EMRContainerV2({
     const signingScopeRef = useRef<object | null>(null);
     const completionScopeRef = useRef({ visitId, patientId, active: true });
     const editingDisabled = isReadOnly || isSigned || isAmended || isPreparingCompletion || completionBusy || isSigning || accessDenied || identityBlocked;
+    // useEMR represents a new, unsaved chart as an id-less 404 draft. Its
+    // identity comes only from the server workspace. Saved charts must agree.
+    const newDraft = emr?.status === 'draft' && rowVersion === 0 && emr.id == null
+        && emr.visit_id == null && emr.patient_id == null;
+    const verifiedVisit = workspace && emr && !accessDenied && !error && !identityBlocked
+        && Number.isSafeInteger(workspace.visit.id) && workspace.visit.id > 0
+        && Number.isSafeInteger(workspace.patient.id) && workspace.patient.id > 0
+        && String(workspace.visit.id) === String(visitId) && String(workspace.patient.id) === String(patientId)
+        && (newDraft || (workspace.visit.id === emr.visit_id && workspace.patient.id === emr.patient_id));
     // Issuing a separate prescription does not edit the signed document.
     const prescriptionBlocked = isSigned || isAmended
         ? isReadOnly || isPreparingCompletion || completionBusy || isSigning || accessDenied
@@ -428,6 +442,7 @@ export function EMRContainerV2({
         && !identityBlocked && !isPreparingCompletion && !completionBusy && !accessDenied;
     const savedEMRStatus = String(emr?.status ?? '').trim().toLowerCase();
     const saveActionId = useId();
+    const signaturePending = requireSignatureForCompletion && !isSigned && !isAmended;
     const requiresSave = isDirty || !emr?.id || savedEMRStatus === 'draft';
     const canSignReadOnly = isReadOnly
         && readOnlyActions !== 'review'
@@ -939,6 +954,7 @@ export function EMRContainerV2({
     const handleCompleteVisit = useCallback(async () => {
         if (
             !onComplete
+            || signaturePending
             || isReadOnly
             || isPreparingCompletion
             || completionBusy
@@ -973,6 +989,7 @@ export function EMRContainerV2({
         }
     }, [
         onComplete,
+        signaturePending,
         isReadOnly,
         isPreparingCompletion,
         completionBusy,
@@ -1212,7 +1229,7 @@ export function EMRContainerV2({
                         <VisitIdentity
                             name={workspace?.patient.full_name || patientName}
                             patientId={workspace?.patient.id ?? patientId}
-                            phone={patientPhone} age={patientAge} specialty={canonicalSpecialty}
+                            phone={patientPhone} age={patientAge} specialty={specialty}
                             visitId={visitId} date={workspace?.visit.date} visitStatus={workspace?.visit.status}
                         />
                         {workspace && (
@@ -1292,6 +1309,10 @@ export function EMRContainerV2({
                         preview={data && !accessDenied ? () => setShowPreview(true) : undefined}
                     />
                 </header>
+                {renderVisitActions && verifiedVisit
+                    && renderVisitActions(!isReadOnly && !isLoading && !completionBusy && !isPreparingCompletion
+                        && !isSigning && !conflict && !serverFinalized
+                        && ['open', 'in_progress', 'in_visit', 'started', 'confirmed', 'in_service'].includes(visitStatus ?? ''))}
                 {accessDenied && (
                     <div className="emr-v2-error" role="alert">
                         <Ban size={14} aria-hidden="true" /> {sessionEnded ? sessionNotice : t('misc.emr_no_access_save')}
@@ -1327,8 +1348,12 @@ export function EMRContainerV2({
                     {onComplete && !isReadOnly && (
                       <section className="emr-workspace-visit-section" aria-label={t('emr_workspace.readiness')}>
                         <h3>{t('emr_workspace.readiness')}</h3>
-                        <p>{t(requiresSave ? 'emr_workspace.save_before_finish' : 'emr_workspace.ready_for_finish')}</p>
-                        {requiresSave && !editingDisabled && !isSaving && !conflict && !accessDenied && (
+                        {signaturePending ? (
+                          <p role="status">{t('doctor.queue_sign_required')}</p>
+                        ) : (
+                          <p>{t(requiresSave ? 'emr_workspace.save_before_finish' : 'emr_workspace.ready_for_finish')}</p>
+                        )}
+                        {!signaturePending && requiresSave && !editingDisabled && !isSaving && !conflict && !accessDenied && (
                           <a href={`#${saveActionId}`} onClick={event => {
                             event.preventDefault();
                             document.getElementById(saveActionId)?.focus();
@@ -1607,8 +1632,10 @@ export function EMRContainerV2({
                                 || accessDenied
                                 || Boolean(conflict)
                                 || !emr
+                                || signaturePending
                                 || (isSigned && isDirty)
                             }
+                            title={signaturePending ? t('doctor.queue_sign_required') : undefined}
                             aria-busy={isPreparingCompletion || completionBusy}
                         >
                             {isPreparingCompletion || completionBusy

@@ -3,15 +3,80 @@ from __future__ import annotations
 
 import json
 import logging
+from time import monotonic
 from typing import Any
 
 from fastapi import HTTPException, status
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
 from app.models.payment import PaymentClientRequest
 
 logger = logging.getLogger(__name__)
+
+
+def reserve_cashier_writer(db: Session, *, deadline: float | None) -> bool:
+    """Queue new cashier writes before taking any financial row locks.
+
+    Single and grouped payments already serialize on the same reconciliation
+    row, even for different patients. A delayed worker must not burn the
+    next worker's 2 s financial lock timeout. Use a transaction-scoped
+    reservation in the same database, never a second connection. Neither
+    refunds nor external reconciliation take this reservation, so all
+    existing row locks, evidence checks and timeouts remain mandatory.
+    """
+    if db.get_bind().dialect.name != "postgresql":
+        return False
+
+    if deadline is None:  # Direct service calls without REST admission.
+        deadline = monotonic() + 2.0
+
+    # Fast path, including the single permitted probe for zero-wait pools.
+    # Queue at most one connection per event loop. PostgreSQL wakes waiters
+    # as the lock is released, without periodic probes or barging retries.
+    if deadline == 0 or monotonic() < deadline:
+        acquired, previous_timeout = db.execute(
+            text(
+                "SELECT pg_catalog.pg_try_advisory_xact_lock("
+                "pg_catalog.hashtextextended('clinic:cashier:reconciliation-writer', 0)),"
+                " pg_catalog.current_setting('lock_timeout')"
+            )
+        ).one()
+        if acquired and (deadline == 0 or monotonic() < deadline):
+            return True
+
+        remaining_ms = int((deadline - monotonic()) * 1000)
+        if not acquired and remaining_ms > 0:
+            # Zero milliseconds would disable the timeout entirely. The
+            # volatile FROM function runs before the lock in the target
+            # list. Restore the prior value before any financial statement.
+            try:
+                db.execute(
+                    text(
+                        "SELECT pg_catalog.pg_advisory_xact_lock("
+                        "pg_catalog.hashtextextended('clinic:cashier:reconciliation-writer', 0))"
+                        " FROM pg_catalog.set_config('lock_timeout', :budget, true)"
+                    ),
+                    {"budget": f"{remaining_ms}ms"},
+                )
+            except OperationalError as exc:
+                code = getattr(exc.orig, "sqlstate", None) or getattr(exc.orig, "pgcode", None)
+                if code != "55P03":
+                    raise
+            else:
+                db.execute(
+                    text("SELECT pg_catalog.set_config('lock_timeout', :previous, true)"),
+                    {"previous": previous_timeout},
+                )
+                if monotonic() < deadline:
+                    return True
+    db.rollback()
+    raise HTTPException(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        detail="Service temporarily busy",
+        headers={"Retry-After": "1"},
+    )
 
 
 def find_payment_client_request(
@@ -36,6 +101,7 @@ def replay_payment_client_request(
     *,
     request_fingerprint: str | None = None,
     current_user_id: int | None = None,
+    require_fingerprint: bool = False,
 ) -> dict[str, Any] | None:
     """Return the stored response payload for a duplicate client key.
 
@@ -92,7 +158,8 @@ def replay_payment_client_request(
             },
         )
     if (
-        (endpoint in {"refund", "billing"} and not stored.request_fingerprint)
+        (require_fingerprint and not (request_fingerprint and stored.request_fingerprint))
+        or (endpoint in {"refund", "billing"} and not stored.request_fingerprint)
         or (request_fingerprint is not None and stored.request_fingerprint is not None
             and stored.request_fingerprint != request_fingerprint)
     ):

@@ -4,6 +4,7 @@ from datetime import UTC, date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
+from sqlalchemy import event
 
 from app.crud.clinic import clinic_today
 from app.models.clinic import Doctor
@@ -11,7 +12,39 @@ from app.models.online_queue import DailyQueue, OnlineQueueEntry, QueueResource
 from app.models.payment_invoice import PaymentInvoice
 from app.models.service import Service
 from app.models.user import User
-from app.models.visit import Visit
+from app.models.visit import Visit, VisitService
+from app.services.morning_assignment import MorningAssignmentService
+
+
+def test_queue_tags_use_one_read_for_the_entire_visit(db_session, test_visit):
+    services = [
+        _create_service(
+            db_session,
+            code=f"SYNTHETIC-Q{n}",
+            name=f"SYNTHETIC-Service-{n}",
+            queue_tag=tag,
+        )
+        for n, tag in enumerate(["cardiology", "cardiology", "ecg", ""])
+    ]
+    for service in services:
+        db_session.add(VisitService(
+            visit_id=test_visit.id, service_id=service.id, name=service.name
+        ))
+    db_session.flush()
+    connection = db_session.connection()
+    reads = []
+
+    def count_reads(conn, cursor, statement, parameters, context, executemany):
+        if statement.lstrip().upper().startswith("SELECT"):
+            reads.append(1)
+
+    event.listen(connection, "before_cursor_execute", count_reads)
+    try:
+        tags = MorningAssignmentService(db_session)._get_visit_queue_tags(test_visit)
+    finally:
+        event.remove(connection, "before_cursor_execute", count_reads)
+    assert tags == {"cardiology", "ecg"}
+    assert len(reads) == 1
 
 
 def _create_specialist(

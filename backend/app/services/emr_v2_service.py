@@ -575,10 +575,7 @@ class EMRV2Service:
             if existing:
                 existing.usage_count += 1
                 existing.last_used_at = datetime.now(UTC)
-                logger.info(
-                    f"[DoctorTemplates] Updated: doctor={doctor_id}, "
-                    f"icd10={icd10_code}, usage={existing.usage_count}"
-                )
+                logger.info("[DoctorTemplates] Updated treatment template")
             else:
                 import uuid
 
@@ -593,16 +590,14 @@ class EMRV2Service:
                     created_at=datetime.now(UTC),
                 )
                 db.add(template)
-                logger.info(
-                    f"[DoctorTemplates] Created: doctor={doctor_id}, "
-                    f"icd10={icd10_code}"
-                )
+                logger.info("[DoctorTemplates] Created treatment template")
 
             db.commit()
 
         except Exception as e:
-            logger.warning(f"[DoctorTemplates] Error learning pattern: {e}")
-            # Don't fail signing on template error
+            # The signed record is already committed. Discard only failed template work.
+            db.rollback()
+            logger.warning("[DoctorTemplates] Error learning pattern (%s)", type(e).__name__)
 
     def amend(
         self,

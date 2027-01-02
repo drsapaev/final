@@ -246,30 +246,30 @@ function ContentTab({
         const isSectionExpanded = expandedSections.has(sectionIndex);
         return (
           <div key={`${section.key}-${sectionIndex}`} className="ltw-section-card">
-            <button
-              type="button"
-              className={`ltw-section-header ${isSectionExpanded ? 'ltw-section-header-expanded' : ''}`}
-              onClick={() => onToggleSection(sectionIndex)}
-              aria-expanded={isSectionExpanded}
-              aria-label={`${t('content.section_aria')}: ${section.title || section.key}`}
-            >
-              <div className="ltw-flex-center">
+            <div className={`ltw-section-header ${isSectionExpanded ? 'ltw-section-header-expanded' : ''}`}>
+              <button
+                type="button"
+                className="ltw-flex-center ltw-disclosure"
+                onClick={() => onToggleSection(sectionIndex)}
+                aria-expanded={isSectionExpanded}
+                aria-label={`${t('content.section_aria')}: ${section.title || section.key}`}
+              >
                 {isSectionExpanded  ? <ChevronDown size={16} aria-hidden="true" /> : <ChevronRight size={16} aria-hidden="true" />}
                 <span className="ltw-section-title">{section.title || section.key}</span>
                 <Badge variant="default">{section.fields.length} {t('content.section_fields_count')}</Badge>
-              </div>
+              </button>
               <span className="ltw-flex-gap-4">
-                <Button variant="ghost" size="small" onClick={(e: React.MouseEvent<HTMLButtonElement>) => { e.stopPropagation(); onMoveSection(sectionIndex, 'up'); }} disabled={sectionIndex === 0} aria-label={t('content.move_section_up')}>
+                <Button variant="ghost" size="small" onClick={() => onMoveSection(sectionIndex, 'up')} disabled={sectionIndex === 0} aria-label={t('content.move_section_up')}>
                   <ArrowUp size={14} aria-hidden="true" />
                 </Button>
-                <Button variant="ghost" size="small" onClick={(e: React.MouseEvent<HTMLButtonElement>) => { e.stopPropagation(); onMoveSection(sectionIndex, 'down'); }} disabled={sectionIndex === draftVersion.sections.length - 1} aria-label={t('content.move_section_down')}>
+                <Button variant="ghost" size="small" onClick={() => onMoveSection(sectionIndex, 'down')} disabled={sectionIndex === draftVersion.sections.length - 1} aria-label={t('content.move_section_down')}>
                   <ArrowDown size={14} aria-hidden="true" />
                 </Button>
-                <Button variant="ghost" size="small" onClick={(e: React.MouseEvent<HTMLButtonElement>) => { e.stopPropagation(); handleRemoveSection(sectionIndex, section); }} aria-label={t('content.delete_section')}>
+                <Button variant="ghost" size="small" onClick={() => handleRemoveSection(sectionIndex, section)} aria-label={t('content.delete_section')}>
                   <Trash2 size={14} aria-hidden="true" />
                 </Button>
               </span>
-            </button>
+            </div>
 
             {isSectionExpanded && (
               <div className="ltw-section-content">
@@ -290,34 +290,34 @@ function ContentTab({
                     const isFieldExpanded = expandedFields.has(fieldKey);
                     return (
                       <div key={`${field.field_key}-${fieldIndex}`} className="ltw-field-card">
-                        <button
-                          type="button"
-                          className={`ltw-field-header ${isFieldExpanded ? 'ltw-field-header-expanded' : ''}`}
-                          onClick={() => onToggleField(sectionIndex, fieldIndex)}
-                          aria-expanded={isFieldExpanded}
-                          aria-label={`${t('content.field_aria')}: ${field.label || field.field_key}`}
-                        >
-                          <div className="ltw-flex-center">
+                        <div className={`ltw-field-header ${isFieldExpanded ? 'ltw-field-header-expanded' : ''}`}>
+                          <button
+                            type="button"
+                            className="ltw-flex-center ltw-disclosure"
+                            onClick={() => onToggleField(sectionIndex, fieldIndex)}
+                            aria-expanded={isFieldExpanded}
+                            aria-label={`${t('content.field_aria')}: ${field.label || field.field_key}`}
+                          >
                             {isFieldExpanded  ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronRight size={14} aria-hidden="true" />}
                             <span className="ltw-field-title">{field.label || field.field_key || t('content.field_no_title')}</span>
                             <Badge variant="info">{fieldTypeOptions.find((o) => o.value === field.value_type)?.label || field.value_type}</Badge>
                             {field.required && <Badge variant="warning">{t('content.field_required')}</Badge>}
-                          </div>
+                          </button>
                           <span className="ltw-flex-gap-4">
-                            <Button variant="ghost" size="small" onClick={(e: React.MouseEvent<HTMLButtonElement>) => { e.stopPropagation(); onMoveField(sectionIndex, fieldIndex, 'up'); }} disabled={fieldIndex === 0} aria-label={t('content.move_field_up')}>
+                            <Button variant="ghost" size="small" onClick={() => onMoveField(sectionIndex, fieldIndex, 'up')} disabled={fieldIndex === 0} aria-label={t('content.move_field_up')}>
                               <ArrowUp size={12} aria-hidden="true" />
                             </Button>
-                            <Button variant="ghost" size="small" onClick={(e: React.MouseEvent<HTMLButtonElement>) => { e.stopPropagation(); onMoveField(sectionIndex, fieldIndex, 'down'); }} disabled={fieldIndex === section.fields.length - 1} aria-label={t('content.move_field_down')}>
+                            <Button variant="ghost" size="small" onClick={() => onMoveField(sectionIndex, fieldIndex, 'down')} disabled={fieldIndex === section.fields.length - 1} aria-label={t('content.move_field_down')}>
                               <ArrowDown size={12} aria-hidden="true" />
                             </Button>
-                            <Button variant="ghost" size="small" onClick={(e: React.MouseEvent<HTMLButtonElement>) => { e.stopPropagation(); onDuplicateField(sectionIndex, fieldIndex); }} aria-label={t('content.duplicate_field')}>
+                            <Button variant="ghost" size="small" onClick={() => onDuplicateField(sectionIndex, fieldIndex)} aria-label={t('content.duplicate_field')}>
                               <Files size={12} aria-hidden="true" />
                             </Button>
-                            <Button variant="ghost" size="small" onClick={(e: React.MouseEvent<HTMLButtonElement>) => { e.stopPropagation(); handleRemoveField(sectionIndex, fieldIndex, field, section); }} aria-label={t('content.delete_field')}>
+                            <Button variant="ghost" size="small" onClick={() => handleRemoveField(sectionIndex, fieldIndex, field, section)} aria-label={t('content.delete_field')}>
                               <Trash2 size={12} aria-hidden="true" />
                             </Button>
                           </span>
-                        </button>
+                        </div>
 
                         {isFieldExpanded && (
                           <div className="ltw-field-content">

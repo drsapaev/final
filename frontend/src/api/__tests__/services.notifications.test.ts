@@ -39,6 +39,20 @@ describe('notificationsService cache', () => {
     );
   });
 
+  it('passes a legacy inbox tie cursor unchanged and caches its page separately', async () => {
+    apiRequestMockTyped
+      .mockResolvedValueOnce({ items: [{ id: 1 }], next_cursor: '-17' })
+      .mockResolvedValueOnce({ items: [{ id: 2 }], next_cursor: null });
+
+    const first = await notificationsService.getInbox({ limit: 50 }) as { next_cursor: string };
+    const page = await notificationsService.getInbox({ limit: 50, cursor: first.next_cursor });
+
+    expect(apiRequestMockTyped).toHaveBeenNthCalledWith(
+      2, 'GET', '/notifications/inbox?limit=50&cursor=-17'
+    );
+    expect(page).toEqual({ items: [{ id: 2 }], next_cursor: null });
+  });
+
   it('invalidates cached inbox data after a mutation', async () => {
     apiRequestMockTyped.mockResolvedValue({ ok: true });
 

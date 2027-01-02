@@ -9,7 +9,7 @@
  *  - confirmation goes through POST /patient/visits/confirm and surfaces
  *    the same-day queue number;
  *  - terminal failures (404/400, incl. "already confirmed"/"expired")
- *    show the server reason on the invalid screen;
+ *    check the browser receipt before showing a neutral status;
  *  - transient read failures offer explicit retry.
  */
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
@@ -133,7 +133,9 @@ describe('ConfirmVisitPage — /confirm-visit public screen', () => {
       String(url).includes('/patient/visits/confirm'),
     );
     expect(confirmCall?.[0]).toBe('/patient/visits/confirm');
-    expect(confirmCall?.[1]).toEqual({ token: TOKEN });
+    expect(confirmCall?.[1]).toEqual({
+      token: TOKEN, receipt_id: expect.stringMatching(/^[a-f0-9]{32}$/),
+    });
     // Same-day confirmation issued a queue ticket.
     expect(screen.getByText('№12')).toBeTruthy();
     expect(screen.getByText('cardiology_common')).toBeTruthy();
@@ -169,9 +171,10 @@ describe('ConfirmVisitPage — /confirm-visit public screen', () => {
     apiMock.mockRejectedValueOnce({ response: { status, data: { detail } } });
 
     renderAt('?token=unknown-token-999');
-    expect(await screen.findByText(detail)).toBeTruthy();
+    expect(await screen.findByText('final.cv_unavailable')).toBeTruthy();
+    expect(screen.queryByText(detail)).toBeNull();
     expect(screen.queryByText('final.cv_btn_retry')).toBeNull();
-    expect(apiMock).toHaveBeenCalledTimes(1);
+    expect(apiMock.mock.calls.map(([url]) => url)).toEqual(['/visits/info', '/patient/visits/confirmation-result']);
   });
 
   it.each([
@@ -359,7 +362,7 @@ describe('ConfirmVisitPage — /confirm-visit public screen', () => {
     fireEvent.click(await screen.findByText('final.cv_confirm'));
     expect(await screen.findByText('Попробуйте позже')).toBeTruthy();
     fireEvent.click(screen.getByText('final.cv_confirm'));
-    expect(await screen.findByText('Ссылка недоступна')).toBeTruthy();
+    expect(await screen.findByText('final.cv_unavailable')).toBeTruthy();
     expect(screen.queryByText('final.cv_result_unknown')).toBeNull();
   });
 
@@ -403,11 +406,11 @@ describe('ConfirmVisitPage — /confirm-visit public screen', () => {
     fireEvent.click(screen.getByText('next invitation'));
     expect(await screen.findByText('SYNTHETIC Second Doctor')).toBeTruthy();
     fireEvent.click(screen.getByText('final.cv_confirm'));
-    expect(await screen.findByText('Ссылка недоступна')).toBeTruthy();
+    expect(await screen.findByText('final.cv_unavailable')).toBeTruthy();
     expect(screen.queryByText('final.cv_result_unknown')).toBeNull();
   });
 
-  it('terminal confirm failure (400, expired) moves to the invalid state with the reason', async () => {
+  it('terminal confirm failure without a receipt does not expose internal status', async () => {
     apiMock
       .mockResolvedValueOnce(ok(VISIT_INFO))
       .mockRejectedValueOnce({
@@ -417,6 +420,70 @@ describe('ConfirmVisitPage — /confirm-visit public screen', () => {
     renderAt(`?token=${TOKEN}`);
     fireEvent.click(await screen.findByText('final.cv_confirm'));
 
-    expect(await screen.findByText('Срок подтверждения истек')).toBeTruthy();
+    expect(await screen.findByText('final.cv_unavailable')).toBeTruthy();
+  });
+
+  it('checks the committed ticket after transport loss without a second confirmation', async () => {
+    apiMock.mockResolvedValueOnce(ok(VISIT_INFO)).mockRejectedValueOnce(new Error('interrupted'));
+    renderAt(`#token=${TOKEN}`);
+    fireEvent.click(await screen.findByText('final.cv_confirm'));
+    const check = await screen.findByText('final.cv_check_result');
+    const locator = apiMock.mock.calls[1][1].receipt_id;
+    expect(window.history.state.cvReceipt).toBe(locator);
+    expect(JSON.stringify(window.history.state)).not.toContain(TOKEN);
+    apiMock.mockResolvedValueOnce(ok({ receipt_id: locator, queue_numbers: [17] }));
+    fireEvent.click(check);
+    expect(await screen.findByText('№17')).toBeTruthy();
+    expect(screen.queryByText('SYNTHETIC Test Doctor')).toBeNull();
+    expect(apiMock.mock.calls[2]).toEqual([
+      '/patient/visits/confirmation-result', { receipt_id: locator }, { withCredentials: true },
+    ]);
+    expect(apiMock.mock.calls.filter(([url]) => url === '/patient/visits/confirm')).toHaveLength(1);
+  });
+
+  it('can recover a matching receipt after a retry is rejected', async () => {
+    apiMock.mockResolvedValueOnce(ok(VISIT_INFO)).mockRejectedValueOnce(new Error('interrupted'));
+    renderAt(`#token=${TOKEN}`);
+    fireEvent.click(await screen.findByText('final.cv_confirm'));
+    await screen.findByText('final.cv_result_unknown');
+    const locator = apiMock.mock.calls[1][1].receipt_id;
+    apiMock.mockRejectedValueOnce({ response: { status: 400 } })
+      .mockResolvedValueOnce(ok({ receipt_id: locator, queue_numbers: [17] }));
+    fireEvent.click(screen.getByText('final.cv_confirm'));
+    expect(await screen.findByText('№17')).toBeTruthy();
+    expect(apiMock.mock.calls[2][1].receipt_id).toBe(locator);
+  });
+
+  it('reload only checks the locator in this history entry', async () => {
+    const locator = 'a'.repeat(32);
+    window.history.replaceState({ cvReceipt: locator }, '', '/confirm-visit');
+    apiMock.mockResolvedValueOnce(ok({ receipt_id: locator, queue_numbers: [42] }));
+    render(<BrowserRouter><ConfirmVisitPage /></BrowserRouter>);
+    expect(await screen.findByText('№42')).toBeTruthy();
+    expect(apiMock.mock.calls).toEqual([[
+      '/patient/visits/confirmation-result', { receipt_id: locator }, { withCredentials: true },
+    ]]);
+    expect(JSON.stringify(window.history.state)).not.toContain('queue_numbers');
+  });
+
+  it('reopening a used invitation reads only its own receipt', async () => {
+    const locator = 'b'.repeat(32);
+    window.history.replaceState({ cvReceipt: 'a'.repeat(32) }, '', `/confirm-visit#token=${TOKEN}`);
+    apiMock.mockRejectedValueOnce({ response: { status: 400, data: { detail: 'open' } } })
+      .mockResolvedValueOnce(ok({ receipt_id: locator, queue_numbers: [21] }));
+    render(<BrowserRouter><ConfirmVisitPage /></BrowserRouter>);
+    expect(await screen.findByText('№21')).toBeTruthy();
+    expect(apiMock.mock.calls[1][1]).toEqual({ token: TOKEN });
+    expect(window.history.state.cvReceipt).toBe(locator);
+    expect(window.location.hash).toBe('');
+    expect(screen.queryByText('open')).toBeNull();
+  });
+
+  it('does not accept a receipt that belongs to a different page', async () => {
+    window.history.replaceState({ cvReceipt: 'a'.repeat(32) }, '', '/confirm-visit');
+    apiMock.mockResolvedValueOnce(ok({ receipt_id: 'b'.repeat(32), queue_numbers: [42] }));
+    render(<BrowserRouter><ConfirmVisitPage /></BrowserRouter>);
+    expect(await screen.findByText('final.cv_result_unknown_hint')).toBeTruthy();
+    expect(screen.queryByText('№42')).toBeNull();
   });
 });

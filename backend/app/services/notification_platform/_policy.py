@@ -594,53 +594,63 @@ class PolicyMixin(NotificationPlatformServiceMixinBase):
         payload_snapshot: dict[str, Any] | None,
         created_ids: set[str] | None = None,
     ) -> NotificationDelivery:
-        delivery_dedup_key = self._build_delivery_dedup_key(
-            event_dedup_key=event.dedup_key,
-            recipient_id=recipient_id,
+        return self._create_or_get_deliveries(
+            event=event,
+            recipient_type=recipient_type,
+            created_ids=created_ids,
+            recipients={recipient_id: (role, department_key)},
             channel=channel,
-        )
+            payload_snapshot=payload_snapshot,
+        )[recipient_id]
 
-        existing = self.repository.get_delivery_by_dedup_key(
-            recipient_id=recipient_id,
-            channel=channel,
-            dedup_key=delivery_dedup_key,
-        )
-        if existing:
+    def _create_or_get_deliveries(
+        self,
+        *,
+        event: NotificationEvent,
+        recipient_type: str,
+        recipients: dict[int, tuple[str | None, str | None]],
+        channel: str,
+        payload_snapshot: dict[str, Any] | None,
+        created_ids: set[str] | None = None,
+    ) -> dict[int, NotificationDelivery]:
+        keys = {
+            uid: self._build_delivery_dedup_key(
+                event_dedup_key=event.dedup_key, recipient_id=uid, channel=channel
+            )
+            for uid in recipients
+        }
+        deliveries = self.repository.lock_and_get_deliveries(channel=channel, keys=keys)
+        sequences = self.repository.next_sequence_ids(keys.keys() - deliveries.keys())
+        new = []
+        for uid in sorted(sequences):
+            role, department = recipients[uid]
+            delivery = NotificationDelivery(
+                event=event,
+                recipient_type=recipient_type,
+                recipient_id=uid,
+                role=role,
+                department_key=department,
+                channel=channel,
+                dedup_key=keys[uid],
+                sequence_id=sequences[uid],
+                delivery_status="delivered",
+                dispatched_at=self._now(),
+                first_delivered_at=self._now(),
+                payload_snapshot=payload_snapshot,
+            )
+            new.append(delivery)
+            deliveries[uid] = delivery
+        self.repository.create_deliveries(new)
+        if created_ids is not None:
+            created_ids.update(item.delivery_id for item in new)
+        for uid, delivery in deliveries.items():
             logger.info(
-                "[Notifications] reusing delivery",
+                "[Notifications] %s delivery",
+                "created" if uid in sequences else "reusing",
                 extra={
-                    "delivery_id": existing.delivery_id,
-                    "recipient_id": recipient_id,
+                    "delivery_id": delivery.delivery_id,
+                    "recipient_id": uid,
                     "channel": channel,
                 },
             )
-            return existing
-
-        delivery = NotificationDelivery(
-            event=event,
-            recipient_type=recipient_type,
-            recipient_id=recipient_id,
-            role=role,
-            department_key=department_key,
-            channel=channel,
-            dedup_key=delivery_dedup_key,
-            sequence_id=self.repository.get_next_sequence_id(recipient_id=recipient_id),
-            delivery_status="delivered",
-            dispatched_at=self._now(),
-            first_delivered_at=self._now(),
-            payload_snapshot=payload_snapshot,
-        )
-        self.repository.create_delivery(delivery)
-        if created_ids is not None:
-            created_ids.add(delivery.delivery_id)
-        logger.info(
-            "[Notifications] created delivery",
-            extra={
-                "delivery_id": delivery.delivery_id,
-                "recipient_id": recipient_id,
-                "channel": channel,
-            },
-        )
-        return delivery
-
-
+        return deliveries

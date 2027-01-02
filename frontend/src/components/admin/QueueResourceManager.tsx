@@ -297,38 +297,48 @@ const QueueResourceManager = ({
                             onValueChange={(value) => handleDraftTagChange(String(value))}
                             data-testid="qr-resource-tag-select"
                         />
-                        <Input
-                            label={t('admin2.qrm_field_code')}
-                            value={draft.code}
-                            onChange={(e) => setDraft((p) => ({ ...p, code: e.target.value }))}
-                            hint={t('admin2.qrm_field_code_hint')}
-                            data-testid="qr-resource-code-input"
-                        />
-                        <Input
-                            label={t('admin2.qrm_field_display_name')}
-                            value={draft.display_name}
-                            onChange={(e) => setDraft((p) => ({ ...p, display_name: e.target.value }))}
-                            data-testid="qr-resource-display-name-input"
-                        />
-                        <Input
-                            label={t('admin2.qrm_field_start_number')}
-                            type="number"
-                            min={1}
-                            value={draft.start_number_online}
-                            onChange={(e) => setDraft((p) => ({ ...p, start_number_online: e.target.value }))}
-                        />
-                        <Input
-                            label={t('admin2.qrm_field_max_online')}
-                            type="number"
-                            min={1}
-                            value={draft.max_online_per_day}
-                            onChange={(e) => setDraft((p) => ({ ...p, max_online_per_day: e.target.value }))}
-                        />
-                        <Input
-                            label={t('admin2.qrm_field_cabinet')}
-                            value={draft.default_cabinet}
-                            onChange={(e) => setDraft((p) => ({ ...p, default_cabinet: e.target.value }))}
-                        />
+                        <label>
+                            {t('admin2.qrm_field_code')}
+                            <Input
+                                value={draft.code}
+                                onChange={(e) => setDraft((p) => ({ ...p, code: e.target.value }))}
+                                data-testid="qr-resource-code-input"
+                            />
+                            <small>{t('admin2.qrm_field_code_hint')}</small>
+                        </label>
+                        <label>
+                            {t('admin2.qrm_field_display_name')}
+                            <Input
+                                value={draft.display_name}
+                                onChange={(e) => setDraft((p) => ({ ...p, display_name: e.target.value }))}
+                                data-testid="qr-resource-display-name-input"
+                            />
+                        </label>
+                        <label>
+                            {t('admin2.qrm_field_start_number')}
+                            <Input
+                                type="number"
+                                min={1}
+                                value={draft.start_number_online}
+                                onChange={(e) => setDraft((p) => ({ ...p, start_number_online: e.target.value }))}
+                            />
+                        </label>
+                        <label>
+                            {t('admin2.qrm_field_max_online')}
+                            <Input
+                                type="number"
+                                min={1}
+                                value={draft.max_online_per_day}
+                                onChange={(e) => setDraft((p) => ({ ...p, max_online_per_day: e.target.value }))}
+                            />
+                        </label>
+                        <label>
+                            {t('admin2.qrm_field_cabinet')}
+                            <Input
+                                value={draft.default_cabinet}
+                                onChange={(e) => setDraft((p) => ({ ...p, default_cabinet: e.target.value }))}
+                            />
+                        </label>
                         <Checkbox
                             checked={draft.active}
                             onChange={(checked) => setDraft((p) => ({ ...p, active: checked }))}
@@ -344,7 +354,7 @@ const QueueResourceManager = ({
                                 data-testid="qr-resource-submit"
                             >
                                 <Check className="admin-sdx-icon-l" size={14} />
-                                {t('admin2.qrm_save')}
+                                {t('admin2.dept_save_btn')}
                             </Button>
                             <Button
                                 variant="ghost"
@@ -368,30 +378,38 @@ const QueueResourceManager = ({
                             <code className="admin-sdx-code">{editing.queue_tag}</code>{' '}
                             — {t('admin2.qrm_edit_immutable_hint')}
                         </div>
-                        <Input
-                            label={t('admin2.qrm_field_display_name')}
-                            value={editDraft.display_name}
-                            onChange={(e) => setEditDraft((p) => ({ ...p, display_name: e.target.value }))}
-                        />
-                        <Input
-                            label={t('admin2.qrm_field_start_number')}
-                            type="number"
-                            min={1}
-                            value={editDraft.start_number_online}
-                            onChange={(e) => setEditDraft((p) => ({ ...p, start_number_online: e.target.value }))}
-                        />
-                        <Input
-                            label={t('admin2.qrm_field_max_online')}
-                            type="number"
-                            min={1}
-                            value={editDraft.max_online_per_day}
-                            onChange={(e) => setEditDraft((p) => ({ ...p, max_online_per_day: e.target.value }))}
-                        />
-                        <Input
-                            label={t('admin2.qrm_field_cabinet')}
-                            value={editDraft.default_cabinet}
-                            onChange={(e) => setEditDraft((p) => ({ ...p, default_cabinet: e.target.value }))}
-                        />
+                        <label>
+                            {t('admin2.qrm_field_display_name')}
+                            <Input
+                                value={editDraft.display_name}
+                                onChange={(e) => setEditDraft((p) => ({ ...p, display_name: e.target.value }))}
+                            />
+                        </label>
+                        <label>
+                            {t('admin2.qrm_field_start_number')}
+                            <Input
+                                type="number"
+                                min={1}
+                                value={editDraft.start_number_online}
+                                onChange={(e) => setEditDraft((p) => ({ ...p, start_number_online: e.target.value }))}
+                            />
+                        </label>
+                        <label>
+                            {t('admin2.qrm_field_max_online')}
+                            <Input
+                                type="number"
+                                min={1}
+                                value={editDraft.max_online_per_day}
+                                onChange={(e) => setEditDraft((p) => ({ ...p, max_online_per_day: e.target.value }))}
+                            />
+                        </label>
+                        <label>
+                            {t('admin2.qrm_field_cabinet')}
+                            <Input
+                                value={editDraft.default_cabinet}
+                                onChange={(e) => setEditDraft((p) => ({ ...p, default_cabinet: e.target.value }))}
+                            />
+                        </label>
                         <div className="admin-qrm-form-span admin-sdx-step-nav">
                             <Button
                                 variant="primary"
@@ -401,7 +419,7 @@ const QueueResourceManager = ({
                                 data-testid="qr-resource-edit-submit"
                             >
                                 <Check className="admin-sdx-icon-l" size={14} />
-                                {t('admin2.qrm_save')}
+                                {t('admin2.dept_save_btn')}
                             </Button>
                             <Button variant="ghost" size="sm" onClick={() => setEditing(null)}>
                                 <X className="admin-sdx-icon-l" size={14} />

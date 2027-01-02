@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session
 
 from app.models.clinic import Doctor
 from app.models.medical_specialty import MedicalSpecialty
+from app.services.emr_completion_policy import CompletionPolicy, stage_policy
 
 _CODE_RE = re.compile(r"^[a-z][a-z0-9_]{1,99}$")
 
@@ -65,6 +66,7 @@ def create(
     db: Session, *, code: str, title_ru: str,
     title_uz: str | None = None, title_en: str | None = None,
     active: bool = True, sort_order: int = 0,
+    actor_id: int, completion_policy: CompletionPolicy = "saved",
 ) -> MedicalSpecialty:
     code = validate_code(code)
     if get_by_code(db, code):
@@ -82,6 +84,11 @@ def create(
     if not row.title_ru:
         raise SpecialtyCatalogValidationError("title_ru обязателен")
     db.add(row)
+    db.flush()
+    stage_policy(
+        db, code=code, actor_id=actor_id, policy=completion_policy,
+        expected_version=None, creating=True,
+    )
     db.commit()
     db.refresh(row)
     return row
@@ -91,10 +98,20 @@ def update(
     db: Session, code: str, *, title_ru: str | None = None,
     title_uz: str | None = None, title_en: str | None = None,
     active: bool | None = None, sort_order: int | None = None,
+    actor_id: int, completion_policy: CompletionPolicy | None = None,
+    policy_version: int | None = None,
 ) -> MedicalSpecialty | None:
-    row = get_by_code(db, code)
+    row = db.scalar(
+        select(MedicalSpecialty).where(MedicalSpecialty.code == code)
+        .with_for_update().execution_options(populate_existing=True)
+    )
     if row is None:
         return None
+    if completion_policy is not None:
+        stage_policy(
+            db, code=code, actor_id=actor_id, policy=completion_policy,
+            expected_version=policy_version,
+        )
     if title_ru is not None:
         row.title_ru = title_ru.strip()
     if title_uz is not None:

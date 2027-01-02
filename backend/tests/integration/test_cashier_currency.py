@@ -69,6 +69,21 @@ def test_non_uzs_cashier_is_blocked_until_the_ui_displays_currency(
     else:
         response = client.post(f"/api/v1/cashier/visits/{visit.id}/mark-paid", headers=admin_auth_headers)
     assert response.status_code == 409
+    assert response.json()["detail"] == "Эта валюта пока недоступна в интерфейсе кассы"
+    assert db_session.query(Payment).filter_by(visit_id=visit.id).count() == 0
+
+
+def test_unknown_single_currency_requires_reconciliation(
+    client, db_session, admin_auth_headers, test_patient, test_service
+):
+    visit = _visit(db_session, test_patient, test_service, None)
+    response = client.post(
+        "/api/v1/cashier/payments",
+        headers=admin_auth_headers,
+        json={"visit_id": visit.id, "amount": "10.00", "method": "cash"},
+    )
+    assert response.status_code == 409
+    assert response.json()["detail"] == "Валюта визита требует сверки"
     assert db_session.query(Payment).filter_by(visit_id=visit.id).count() == 0
 
 

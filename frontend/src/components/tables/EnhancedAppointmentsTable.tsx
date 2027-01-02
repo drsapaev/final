@@ -18,6 +18,7 @@ import './EnhancedAppointmentsTable.css';
 import { generateCSV, downloadCSV } from '../../pages/registrar/registrarCsv';
 import { getLocalDateString } from '../../utils/dateUtils';
 import type { Appointment } from '../../types/domain/clinic';
+import { useAppointmentWizardAccess } from '../wizard/useAppointmentWizardAccess';
 import { useTranslation } from '../../i18n/useTranslation';
 import {
   type AppointmentRow,
@@ -75,6 +76,7 @@ const EnhancedAppointmentsTable = ({
     handleSelectAll,
   } = useAppointmentsTableState({ data, externalSelectedRows, onRowSelect, preferCanonicalQueueNumber });
 
+  const { hasRegistrarAccess } = useAppointmentWizardAccess();
   const isDark = theme === 'dark';
   const isDoctorView = String(view).toLowerCase() === 'doctor';
 
@@ -126,6 +128,7 @@ const EnhancedAppointmentsTable = ({
   const columns = buildAppointmentsTableColumns({
     t,
     isDoctorView,
+    canEditRegistration: hasRegistrarAccess,
     registrarWorklist,
     compactRegistrarWorklist,
     viewOnly,

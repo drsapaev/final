@@ -178,7 +178,9 @@ describe('AppointmentWizardV2 registrar metadata contract', () => {
     );
 
     expect(source).toContain('export const serviceCodeToWizardCategory = (value: unknown): \'laboratory\' | \'procedures\' | \'specialists\' | null => {');
-    expect(source).toContain('export const activeTabToWizardCategory = (value: unknown): \'laboratory\' | \'procedures\' | \'specialists\' => {');
+    expect(source).toContain('export const activeTabToWizardCategory = (value: unknown): WizardCatalogTab =>');
+    expect(source).toContain("queueTagToWizardCategory(value) ?? 'specialists'");
+    expect(source).toContain('bookingCategories(servicesData, activeServiceCategory)');
     expect(source).toContain('export const resolveInitialServiceCategory = (');
     expect(source).toContain('items: ServiceItemLike[] = [],');
     expect(source).toContain('activeTabValue: unknown = \'\'');
@@ -307,7 +309,8 @@ describe('registrar patient handoff from global search', () => {
 
   it('creates a visit using the clinic calendar day rather than the browser UTC date', () => {
     const source = readWizardSource();
-    expect(source).toContain('const visitDate = getLocalDateString();');
+    expect(source).toContain('const visitDate = catalogTargetDate;');
+    expect(source).toContain('visit_date: item.visit_date || catalogTargetDate');
     expect(source).not.toContain('new Date().toISOString().split(\'T\')[0]');
   });
 });

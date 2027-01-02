@@ -99,50 +99,10 @@ def board_state(
             # An invalid queue setting must not guess a day or load counters.
             pass
 
-    if department is None or snapshot_date is None:
-        # Multi-department board: honest suppression of the legacy
-        # counters (they would be inferred from arbitrary URL text).
-        return {
-            "department": None,
-            "clinic_timezone": clinic_timezone,
-            "show_patient_names": (
-                selected_board.show_patient_names if selected_board else "initials"
-            ),
-            "date_str": snapshot_date,
-            "is_open": False,
-            "start_number": 1,
-            "last_ticket": 0,
-            "waiting": 0,
-            "serving": 0,
-            "done": 0,
-            "stats_available": False,
-            "queue_display_count": (
-                selected_board.queue_display_count if selected_board else 5
-            ),
-            "show_announcements": (
-                selected_board.show_announcements if selected_board else True
-            ),
-            "voice_announcements": (
-                selected_board.voice_announcements if selected_board else False
-            ),
-            "sound_enabled": (selected_board.sound_enabled if selected_board else True),
-        }
-
-    s = load_stats(db, department=department, date_str=snapshot_date)
-    return {
-        "department": s.department,
-        "clinic_timezone": clinic_timezone,
+    options = {
         "show_patient_names": (
             selected_board.show_patient_names if selected_board else "initials"
         ),
-        "date_str": s.date_str,
-        "is_open": s.is_open,
-        "start_number": s.start_number,
-        "last_ticket": s.last_ticket,
-        "waiting": s.waiting,
-        "serving": s.serving,
-        "done": s.done,
-        "stats_available": True,
         "queue_display_count": (
             selected_board.queue_display_count if selected_board else 5
         ),
@@ -152,5 +112,38 @@ def board_state(
         "voice_announcements": (
             selected_board.voice_announcements if selected_board else False
         ),
-        "sound_enabled": (selected_board.sound_enabled if selected_board else True),
+        "sound_enabled": selected_board.sound_enabled if selected_board else True,
+        "voice_language": selected_board.voice_language if selected_board else "ru",
+        "volume_level": selected_board.volume_level if selected_board else 70,
+    }
+    if department is None or snapshot_date is None:
+        # Multi-department board: honest suppression of the legacy
+        # counters (they would be inferred from arbitrary URL text).
+        return {
+            "department": None,
+            "clinic_timezone": clinic_timezone,
+            "date_str": snapshot_date,
+            "is_open": False,
+            "start_number": 1,
+            "last_ticket": 0,
+            "waiting": 0,
+            "serving": 0,
+            "done": 0,
+            "stats_available": False,
+            **options,
+        }
+
+    s = load_stats(db, department=department, date_str=snapshot_date)
+    return {
+        "department": s.department,
+        "clinic_timezone": clinic_timezone,
+        "date_str": s.date_str,
+        "is_open": s.is_open,
+        "start_number": s.start_number,
+        "last_ticket": s.last_ticket,
+        "waiting": s.waiting,
+        "serving": s.serving,
+        "done": s.done,
+        "stats_available": True,
+        **options,
     }

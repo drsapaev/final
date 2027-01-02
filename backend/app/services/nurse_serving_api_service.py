@@ -125,6 +125,7 @@ from app.models.service import Service
 from app.models.service_execution import ServiceExecution
 from app.models.user import User
 from app.models.visit import Visit, VisitService
+from app.services.diagnostic_payment import require_paid_diagnostic_referral
 from app.services.visit_lifecycle_service import VisitLifecycleService
 
 # Entry-level states this plane drives (the model's documented vocabulary).
@@ -166,6 +167,10 @@ class NurseServingApiDomainError(Exception):
         self.detail = detail
 
 
+class InactiveStationQueue(NurseServingApiDomainError):
+    """The caller has a station, but no queue is active for this day."""
+
+
 class NurseServingApiService:
     """Assignment-scoped serving operations (the N2-3 contract)."""
 
@@ -184,8 +189,22 @@ class NurseServingApiService:
             )
         return resource
 
+    def _nurse_assignment(
+        self, user_id: int, queue_resource_id: int, *, for_write: bool
+    ) -> NurseWorkplaceAssignment | None:
+        query = self.db.query(NurseWorkplaceAssignment).filter(
+            NurseWorkplaceAssignment.user_id == user_id,
+            NurseWorkplaceAssignment.queue_resource_id == queue_resource_id,
+            NurseWorkplaceAssignment.is_active.is_(True),
+        )
+        if for_write:
+            # Hold through commit. FOR SHARE conflicts with deactivation
+            # (a non-key UPDATE) while allowing independent staff reads.
+            query = query.with_for_update(read=True)
+        return query.first()
+
     def _active_assignment_or_error(
-        self, user_id: int, queue_resource_id: int
+        self, user_id: int, queue_resource_id: int, *, for_write: bool = False
     ) -> NurseWorkplaceAssignment:
         """DATA-level authorization: an ACTIVE assignment row is required.
 
@@ -195,14 +214,8 @@ class NurseServingApiService:
         re-checked (QD-2C deactivation-resilient surface semantics); N2-2
         already blocks NEW assignments for inactive resources.
         """
-        assignment = (
-            self.db.query(NurseWorkplaceAssignment)
-            .filter(
-                NurseWorkplaceAssignment.user_id == user_id,
-                NurseWorkplaceAssignment.queue_resource_id == queue_resource_id,
-                NurseWorkplaceAssignment.is_active.is_(True),
-            )
-            .first()
+        assignment = self._nurse_assignment(
+            user_id, queue_resource_id, for_write=for_write
         )
         if assignment is None:
             raise NurseServingApiDomainError(
@@ -236,7 +249,7 @@ class NurseServingApiService:
         day = target_date or clinic_today(self.db)
         queue = find_active_tag_queue(self.db, day, resource.queue_tag)
         if queue is None:
-            raise NurseServingApiDomainError(
+            raise InactiveStationQueue(
                 404,
                 "Очередь рабочего места не активна на дату "
                 f"{day.isoformat()} (queue_tag={resource.queue_tag!r})",
@@ -357,7 +370,21 @@ class NurseServingApiService:
             )
             .all()
         )
-        return {
+        # A diagnostic doctor can own the same station claim as a nurse.
+        # Never offer a live doctor's patient to the next caller as abandoned.
+        from app.models.clinic import Doctor
+        from app.services.diagnostic_study import IMAGING_TAGS, signers
+
+        physician_ids = set()
+        if resource.queue_tag in IMAGING_TAGS:
+            physician_ids = {
+                uid
+                for (uid,) in self.db.query(Doctor.user_id).filter(
+                    Doctor.id.in_(signers(self.db)[resource.id]),
+                    Doctor.user_id.in_(claim_owner_ids),
+                )
+            }
+        return physician_ids | {
             user_id
             for user_id, is_active, is_superuser, role in owner_rows
             if is_active
@@ -1204,7 +1231,9 @@ class NurseServingApiService:
         QRQueueService canonical order + row lock.
         """
         resource = self._resource_or_error(queue_resource_id)
-        assignment = self._active_assignment_or_error(user_id, queue_resource_id)
+        assignment = self._active_assignment_or_error(
+            user_id, queue_resource_id, for_write=True
+        )
         queue = self._station_queue_or_error(resource)
 
         # Serialize claimants on this station's queue row (held until
@@ -1356,7 +1385,7 @@ class NurseServingApiService:
         level (started_by) and the call level (called_by).
         """
         resource = self._resource_or_error(queue_resource_id)
-        self._active_assignment_or_error(user_id, queue_resource_id)
+        self._active_assignment_or_error(user_id, queue_resource_id, for_write=True)
         queue = self._station_queue_or_error(resource)
 
         entry = (
@@ -1403,7 +1432,13 @@ class NurseServingApiService:
                 "требуют пациента)",
             )
 
+        # A transferred ticket can move a visit. Check its existing binding
+        # before the move, then check a newly resolved binding if it changed.
+        linked_visit_id = entry.visit_id
+        require_paid_diagnostic_referral(self.db, linked_visit_id, ticket_only=True)
         visit = self._resolve_entry_visit(entry, resource)
+        if visit.id != linked_visit_id:
+            require_paid_diagnostic_referral(self.db, visit.id, ticket_only=True)
         # The doctor surface's BUG-3 lesson: a visit left 'open' cannot
         # be completed later — the serving start transitions it.
         if visit.status == "open":
@@ -1607,7 +1642,7 @@ class NurseServingApiService:
         attempt.
         """
         resource = self._resource_or_error(queue_resource_id)
-        self._active_assignment_or_error(user_id, queue_resource_id)
+        self._active_assignment_or_error(user_id, queue_resource_id, for_write=True)
         queue = self._station_queue_or_error(resource)
 
         entry = (
@@ -1771,6 +1806,9 @@ class NurseServingApiService:
                 f"attempt_no={latest.attempt_no})",
             )
 
+        require_paid_diagnostic_referral(
+            self.db, entry.visit_id, visit_service_id=visit_service_id
+        )
         execution = ServiceExecution(
             visit_service_id=visit_service_id,
             queue_entry_id=entry.id,
@@ -1992,15 +2030,7 @@ class NurseServingApiService:
         cannot claim anything new.
         """
         resource, entry = self._execution_station_or_error(execution)
-        assignment = (
-            self.db.query(NurseWorkplaceAssignment)
-            .filter(
-                NurseWorkplaceAssignment.user_id == user_id,
-                NurseWorkplaceAssignment.queue_resource_id == resource.id,
-                NurseWorkplaceAssignment.is_active.is_(True),
-            )
-            .first()
-        )
+        assignment = self._nurse_assignment(user_id, resource.id, for_write=True)
         if assignment is not None:
             return resource, entry
         if execution.started_by_user_id == user_id:
@@ -2055,6 +2085,9 @@ class NurseServingApiService:
                 f"текущий: {execution.status}",
             )
 
+        require_paid_diagnostic_referral(
+            self.db, None, visit_service_id=execution.visit_service_id
+        )
         changed_at = _now()
         execution.status = "completed"
         execution.performed_by_user_id = user_id
@@ -2095,6 +2128,7 @@ class NurseServingApiService:
                     if result.rowcount:
                         entry_served = True
                         entry_served_by = user_id
+                        self._complete_standalone_nurse_visit(entry, resource, user_id)
                         self._audit(
                             action="UPDATE",
                             table_name="online_queue_entries",
@@ -2140,6 +2174,90 @@ class NurseServingApiService:
             execution,
             entry_served=entry_served,
             entry_served_by_user_id=entry_served_by,
+        )
+
+    def _complete_standalone_nurse_visit(
+        self, entry: OnlineQueueEntry, resource: QueueResource, user_id: int
+    ) -> None:
+        """Only the last ticket completer may finish a nurse-only visit.
+
+        A served ticket proves completion at one station, not completion of
+        a consultation, a diagnostic report, or work at another station.
+        Keep the entry lock and the visit transition in this transaction.
+        """
+        if (
+            resource.queue_tag not in {"procedures", "physiotherapy"}
+            or not entry.visit_id
+        ):
+            return
+        self.db.flush()
+        visit = self.db.get(
+            Visit, entry.visit_id, populate_existing=True, with_for_update=True
+        )
+        queue = self.db.get(DailyQueue, entry.queue_id)
+        if (
+            visit is None
+            or visit.status != "in_progress"
+            or visit.doctor_id is not None
+            or visit.patient_id != entry.patient_id
+            or queue is None
+            or queue.day != visit.visit_date
+            or queue.queue_resource_id != resource.id
+            or queue.specialist_id is not None
+            or queue.queue_tag != resource.queue_tag
+            or self.db.scalar(
+                select(OnlineQueueEntry.id)
+                .where(
+                    OnlineQueueEntry.visit_id == visit.id,
+                    OnlineQueueEntry.id != entry.id,
+                )
+                .limit(1)
+            )
+            is not None
+        ):
+            return
+        # qty is a billing quantity. Require an actual completed attempt
+        # with a matching immutable route for every ordered line. A cancelled
+        # attempt can finish a station ticket but cannot prove delivery.
+        lines = self.db.execute(
+            select(
+                VisitService.id,
+                VisitService.service_id,
+                Service.queue_tag,
+                Service.requires_doctor,
+            )
+            .outerjoin(Service, VisitService.service_id == Service.id)
+            .where(VisitService.visit_id == visit.id)
+        ).all()
+        if not lines or any(
+            tag != resource.queue_tag or doctor is not False
+            for _, _, tag, doctor in lines
+        ):
+            return
+        completed = set(
+            self.db.execute(
+                select(
+                    ServiceExecution.visit_service_id,
+                    ServiceExecution.routing_service_id,
+                ).where(
+                    ServiceExecution.queue_entry_id == entry.id,
+                    ServiceExecution.queue_resource_id == resource.id,
+                    ServiceExecution.routing_queue_tag_snapshot == resource.queue_tag,
+                    ServiceExecution.status == "completed",
+                )
+            )
+        )
+        if any(
+            (line_id, service_id) not in completed
+            for line_id, service_id, _, _ in lines
+        ):
+            return
+        VisitLifecycleService(self.db).complete_visit(
+            visit_id=visit.id,
+            current_user=self._actor_or_stub(user_id),
+            commit=False,
+            from_status=("in_progress",),
+            completed_by_user_id=user_id,
         )
 
     def incomplete_execution(
@@ -2279,7 +2397,7 @@ class NurseServingApiService:
         allowed_from: tuple[str, ...],
     ) -> tuple[QueueResource, DailyQueue, OnlineQueueEntry]:
         resource = self._resource_or_error(queue_resource_id)
-        self._active_assignment_or_error(user_id, queue_resource_id)
+        self._active_assignment_or_error(user_id, queue_resource_id, for_write=True)
         queue = self._station_queue_or_error(resource)
         entry = (
             self.db.query(OnlineQueueEntry)

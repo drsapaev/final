@@ -27,7 +27,7 @@ beforeEach(async () => {
   });
 });
 
-it('loads admin stats once and reuses them in the queue summary', async () => {
+it('uses actual queue totals instead of deriving ticket states from unrelated visits', async () => {
   render(
     <MemoryRouter initialEntries={['/admin']}>
       <ThemeProvider>
@@ -36,11 +36,18 @@ it('loads admin stats once and reuses them in the queue summary', async () => {
     </MemoryRouter>,
   );
 
+  expect(screen.queryByText('Сводка и аналитика')).not.toBeInTheDocument();
+  expect(screen.getByRole('link', { name: 'Мастер настройки клиники' }))
+    .toHaveAttribute('href', '/admin/setup-directions');
   await waitFor(() => {
     const queueCard = screen.getByRole('group', { name: 'Сводка очереди' });
     expect(within(queueCard).getByText('5')).toBeInTheDocument();
-    expect(within(queueCard).getByText('2')).toBeInTheDocument();
-    expect(within(queueCard).getByText('4')).toBeInTheDocument();
+    expect(within(queueCard).getByText('1')).toBeInTheDocument();
+    expect(within(queueCard).getByText('Талонов за день')).toBeVisible();
+    expect(within(queueCard).queryByText('Ожидают')).not.toBeInTheDocument();
+    expect(within(queueCard).queryByText('На приёме')).not.toBeInTheDocument();
+    expect(within(queueCard).queryByText('Завершено')).not.toBeInTheDocument();
+    expect(screen.getByText('Онлайн-платежи за всё время')).toBeVisible();
     expect(mockedGet.mock.calls.filter(([url]) => url === '/admin/stats')).toHaveLength(1);
   });
 });

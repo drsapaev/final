@@ -357,6 +357,13 @@ export default function LabReportWorkbench({
   const allocationUnavailable = allocationHold && serviceAssignments.length === 0;
   const availableTemplateOptions = allocationHold ? resolvedTemplates : effectiveTemplateOptions;
   const templateHasBlockingGap = allocationHold ? resolvedTemplates.length === 0 : resolutionHasBlockingGap;
+  // A single allowed template is not necessarily the server-selected default.
+  // Keep the picker for an explicit choice, unresolved allocation or fallback.
+  const defaultTemplate = templateResolution?.default_template as { id?: string | number; name?: string } | undefined;
+  const fixedTemplate = !allocationHold && !useUnassignedTemplate && !templateResolutionLoading
+    && singleAllowedTemplate && defaultTemplate?.id != null && String(defaultTemplate.id) === String(singleAllowedTemplate.id)
+    && selectedTemplateId === String(singleAllowedTemplate.id)
+    ? singleAllowedTemplate : null;
   useLayoutEffect(() => {
     setAssignedServices([]);
   }, [selectedAppointment?.patient_id, selectedAppointment?.visit_id, selectedAppointment?.order_id]);
@@ -1600,9 +1607,9 @@ export default function LabReportWorkbench({
               {templateResolutionLoading && (
                 <Alert severity="info">{t('workbench.resolving_templates')}</Alert>
               )}
-              {!allocationUnavailable && !templateResolutionLoading && Boolean(templateResolution?.default_template) && (
+              {!fixedTemplate && !allocationUnavailable && !templateResolutionLoading && defaultTemplate && (
                 <Alert severity="info">
-                  {t('workbench.recommended_report')}: <strong>{String(((templateResolution as Record<string, unknown> | null)?.default_template as Record<string, unknown> | undefined)?.name ?? '')}</strong>
+                  {t('workbench.recommended_report')}: <strong>{defaultTemplate.name}</strong>
                 </Alert>
               )}
               {!templateResolutionLoading && ((templateResolution?.unmapped_service_codes as string[] | undefined)?.length ?? 0) > 0 && (
@@ -1633,29 +1640,28 @@ export default function LabReportWorkbench({
                   {t('workbench.unassigned_template_warning')}
                 </Alert>
               )}
-              {!allocationUnavailable && !templateResolutionLoading && singleAllowedTemplate && !templateHasBlockingGap && (
-                <Alert severity="info">
-                  {t('workbench.single_template_found')} <strong>{String(singleAllowedTemplate.name ?? '')}</strong>. {t('workbench.click_create_to_open')}
-                </Alert>
-              )}
               {assignmentPicker}
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr auto', gap: 'var(--mac-spacing-3)', alignItems: 'end' }}>
-                <label style={{ display: 'grid', gap: 'var(--mac-spacing-2)' }}>
-                  <span>{t(serviceContextPresent && !useUnassignedTemplate ? 'workbench.allowed_report' : 'workbench.report_template')}</span>
-                  <select
-                    className="macos-input"
-                    value={allocationUnavailable ? '' : selectedTemplateId}
-                    onChange={(event: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) => setSelectedTemplateId(event.target.value)}
-                    disabled={instanceTransitionPending || templateResolutionLoading || templateHasBlockingGap || allocationUnavailable}
-                  >
-                    <option value="">{t('workbench.select_report_template')}</option>
-                    {availableTemplateOptions.map((template) => (
-                      <option key={template.id} value={template.id}>
-                        {String(template.name ?? '')} ({String(template.family ?? '')})
-                      </option>
-                    ))}
-                  </select>
-                </label>
+              <div className="lab-create-report">
+                {fixedTemplate ? (
+                  <p>{t('workbench.single_template_found')} <strong>{String(fixedTemplate.name ?? '')}</strong></p>
+                ) : (
+                  <label>
+                    <span>{t(serviceContextPresent && !useUnassignedTemplate ? 'workbench.allowed_report' : 'workbench.report_template')}</span>
+                    <select
+                      className="macos-input"
+                      value={allocationUnavailable ? '' : selectedTemplateId}
+                      onChange={(event) => setSelectedTemplateId(event.target.value)}
+                      disabled={instanceTransitionPending || templateResolutionLoading || templateHasBlockingGap || allocationUnavailable}
+                    >
+                      <option value="">{t('workbench.select_report_template')}</option>
+                      {availableTemplateOptions.map((template) => (
+                        <option key={template.id} value={template.id}>
+                          {String(template.name ?? '')} ({String(template.family ?? '')})
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
                 <Button
                   variant="primary"
                   onClick={() => handleCreateInstance()}

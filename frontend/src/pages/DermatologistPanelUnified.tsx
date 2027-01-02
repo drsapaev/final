@@ -17,6 +17,7 @@ import AppointmentSummaryBar from '../components/doctor/AppointmentSummaryBar';
 import AIAssistant from '../components/ai/AIAssistant';
 import ScheduleNextModal from '../components/common/ScheduleNextModal';
 import SessionWarningModal from '../components/common/SessionWarningModal';
+import { resolveEditRecordDate } from '../components/wizard/wizardUtils';
 import EditPatientModal from '../components/common/EditPatientModal';
 import EnhancedAppointmentsTable from '../components/tables/EnhancedAppointmentsTable';
 import QueueIntegration from '../components/QueueIntegration';
@@ -678,6 +679,7 @@ const DermatologistPanelUnified = () => {
                   allAppointments.push({
                     id: entry.id,
                     appointment_id: entry.appointment_id || null,
+                    record_date: resolveEditRecordDate(entry),
                     patient_id: entry.patient_id,
                     patient_fio: entry.patient_name || `${entry.patient?.first_name || ''} ${entry.patient?.last_name || ''}`.trim(),
                     patient_phone: entry.phone || '',
@@ -815,7 +817,7 @@ const DermatologistPanelUnified = () => {
     // Если нет patient_id (QR-пациент), используем частичные данные из row
     if (!row.patient_id) {
       const partialPatient = createPartialPatientFromRow(row);
-      setEditPatientModal({ open: true, patient: partialPatient, loading: false });
+      setEditPatientModal({ open: true, patient: { ...partialPatient, record_date: resolveEditRecordDate(row) }, loading: false });
       return;
     }
 
@@ -823,7 +825,7 @@ const DermatologistPanelUnified = () => {
       buildDermatologyPatientFromAppointment(row) ||
       createPartialPatientFromRow(row);
 
-    setEditPatientModal({ open: true, patient: patientForEdit, loading: false });
+    setEditPatientModal({ open: true, patient: { ...patientForEdit, record_date: resolveEditRecordDate(row) }, loading: false });
   }, [createPartialPatientFromRow]);
 
   // Escape and successful completion have already resolved the draft.
@@ -1980,7 +1982,6 @@ const DermatologistPanelUnified = () => {
         <SessionWarningModal
           visible={!!sessionWarning}
           onDismiss={() => setSessionWarning(null)}
-          onExtend={() => notify.info(t('derma.session_extending'))}
         />
       )}
 

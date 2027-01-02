@@ -5,6 +5,7 @@ from uuid import uuid4
 
 import pytest
 
+from app.models.clinic import ClinicSettings
 from app.models.payment import Payment, PaymentVisit
 from app.models.refund_deposit import DepositTransaction, PatientDeposit, RefundRequest
 from app.models.visit import Visit, VisitService
@@ -86,6 +87,8 @@ def test_known_currencies_have_separate_exact_gross(client, db_session, test_pat
 
 
 def test_daily_date_bounds_and_empty_json_contract(client, db_session, test_patient, admin_auth_headers):
+    # The original fixture timestamps are UTC. Exercise that same clinic day.
+    db_session.add(ClinicSettings(category="queue", key="timezone", value="UTC"))
     visit = _visit(db_session, test_patient, "10.00", "UZS", status="completed")
     for created, amount in ((datetime(2025, 1, 1, 23, 59, 59), "1.00"),
                             (datetime(2025, 1, 2, 0, 0, 0), "2.00"),
@@ -272,6 +275,7 @@ def _daily_pg_app(guarded_pg, monkeypatch):
         monkeypatch.setattr(settings, key, None)
     with engine.begin() as conn:
         install_deposit_guards(conn, schema)
+        conn.exec_driver_sql(f"GRANT SELECT ON {qs}.clinic_settings TO {quote(runtime_role)}")
         owner = conn.execute(text("SELECT current_user")).scalar_one()
         private = quote(capability_schema_name(schema))
         capability = conn.execute(text("""

@@ -62,6 +62,30 @@ describe('CashPaymentModal — CSH-FE-007 remaining debt default', () => {
     expect(hint?.textContent).toContain(formatUZS(30000));
   });
 
+  it('omits both optional tender fields when the cashier leaves the amount received blank', () => {
+    const onProcessPayment = vi.fn().mockResolvedValue(undefined);
+    render(<CashPaymentModal appointment={partiallyPaidVisit} onProcessPayment={onProcessPayment} />);
+    fireEvent.submit(document.getElementById('cash-payment-form')!);
+
+    expect(onProcessPayment).toHaveBeenCalledOnce();
+    const [, payment] = onProcessPayment.mock.calls[0];
+    expect(payment).toMatchObject({ method: 'cash', amount: 30000, client_request_id: expect.any(String) });
+    expect(payment).not.toHaveProperty('received_amount');
+    expect(payment).not.toHaveProperty('change_due');
+  });
+
+  it.each(['0', '-1', '29999'])('rejects an explicit insufficient tender of %s and accepts a correction', (value) => {
+    const onProcessPayment = vi.fn().mockResolvedValue(undefined);
+    render(<CashPaymentModal appointment={partiallyPaidVisit} onProcessPayment={onProcessPayment} />);
+    fireEvent.change(getReceivedInput(), { target: { value } });
+    fireEvent.submit(document.getElementById('cash-payment-form')!);
+    expect(onProcessPayment).not.toHaveBeenCalled();
+    fireEvent.change(getReceivedInput(), { target: { value: '30000' } });
+    fireEvent.submit(document.getElementById('cash-payment-form')!);
+    expect(onProcessPayment).toHaveBeenCalledOnce();
+    expect(onProcessPayment.mock.calls[0][1]).toMatchObject({ received_amount: 30000, change_due: 0 });
+  });
+
   it('submits the remaining debt and the change for the default cash flow', () => {
     const onProcessPayment = vi.fn().mockResolvedValue(undefined);
     render(<CashPaymentModal appointment={partiallyPaidVisit} onProcessPayment={onProcessPayment} onClose={vi.fn()} />);

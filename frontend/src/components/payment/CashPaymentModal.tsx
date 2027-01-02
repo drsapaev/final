@@ -3,6 +3,7 @@ import { useTranslation } from '../../i18n/useTranslation';
 import { useState, useEffect, useMemo, useRef } from 'react';
 import { CheckCircle, XCircle, Info, AlertTriangle } from 'lucide-react';
 import {
+  Alert,
   Button,
   Input,
   Select,
@@ -17,10 +18,12 @@ import {
 } from '../ui/macos';
 import notify from '../../services/notify';
 import { formatUZS } from '../../utils/formatCurrency';
-import { generateCashierClientRequestId } from '../../pages/cashier/cashierPaymentContracts';
+import { getAuthSessionGeneration } from '../../api/client';
+import type { Appointment } from '../../types/domain/clinic';
+import { checkCashierReceipt, generateCashierClientRequestId, matchesCashierRow, type UncertainPayment } from '../../pages/cashier/cashierPaymentContracts';
 // UX Audit #4 regression fix: inline-стили → CSS-классы (после PR #1910 regression).
 import './CashPaymentModal.css';
-import React from "react";
+import React from 'react';
 
 /**
  * Cash Payment Modal Component
@@ -49,13 +52,88 @@ const getPaymentMethodOptions = (t: (key: string) => string) => [
 // Cuts ~10s per cash transaction × 200 tx/shift = ~30 min saved per cashier shift.
 const QUICK_CASH_DENOMINATIONS = [50000, 100000, 200000, 500000];
 
+// A refusal belongs only to the form that submitted this payment.
+export type ProcessCashPayment = (appointment: unknown, paymentData: unknown) => Promise<void | string>;
+
 interface CashPaymentModalProps {
   appointment?: Record<string, unknown> | null;
-  onProcessPayment?: (...args: unknown[]) => Promise<void>;
+  onProcessPayment?: ProcessCashPayment;
   onClose?: () => void;
+  recovery?: UncertainPayment;
+  onReceiptConfirmed?: (attempt: UncertainPayment) => void;
 }
 
-const CashPaymentModal = ({ appointment, onProcessPayment, onClose }: CashPaymentModalProps) => {
+function ReceiptReview({ appointment, recovery, onProcessPayment, onClose, onReceiptConfirmed }:
+    CashPaymentModalProps & { recovery: UncertainPayment }) {
+    const { t } = useTranslation();
+    const [status, setStatus] = useState<'checking' | 'failed' | 'retry' | 'sending'>('checking');
+    const [check, setCheck] = useState(0);
+    const [refusal, setRefusal] = useState<string>();
+    const sending = useRef(false);
+    const confirmed = useRef(onReceiptConfirmed);
+    useEffect(() => { confirmed.current = onReceiptConfirmed; }, [onReceiptConfirmed]);
+
+    useEffect(() => {
+        let active = true;
+        setStatus('checking');
+        checkCashierReceipt(recovery).then(found => {
+            if (!active || recovery.session !== getAuthSessionGeneration()) return;
+            if (found) confirmed.current?.(recovery);
+            else setStatus('retry');
+        }).catch(() => { if (active) setStatus('failed'); });
+        return () => { active = false; };
+    }, [check, recovery]);
+
+    const retryable = status === 'retry' && matchesCashierRow(recovery, appointment as Appointment);
+    const retry = async () => {
+        if (!retryable || sending.current || recovery.session !== getAuthSessionGeneration()) return;
+        sending.current = true;
+        setStatus('sending');
+        try {
+            const error = await onProcessPayment?.(appointment, recovery.payment);
+            if (error) {
+                setRefusal(error);
+                setStatus('failed');
+            }
+        } catch {
+            setStatus('failed');
+        } finally {
+            sending.current = false;
+        }
+    };
+    const close = () => { if (!sending.current) onClose?.(); };
+    return (
+        <Dialog open onClose={close} maxWidth="sm" fullWidth aria-label={t('payment.pay_cash_dialog_aria')}>
+            <DialogTitle>{t('payment.pay_cash_title')}</DialogTitle>
+            <DialogContent>
+                <Typography>{String(appointment?.patient_name ?? '')}</Typography>
+                <Typography>
+                    {formatUZS(recovery.payment.amount)} · {recovery.payment.method === 'cash'
+                        ? t('payment.pay_cash_method_cash') : t('payment.pay_cash_method_card')}
+                </Typography>
+                {status !== 'sending' && <Alert severity={status === 'failed' ? 'error' : 'info'}>
+                    {status === 'checking' ? t('cashier.payment_checking_receipt')
+                        : retryable ? t('cashier.payment_retry_original') : t('cashier.payment_check_failed')}
+                </Alert>}
+                {refusal && <Alert severity="error">{refusal}</Alert>}
+            </DialogContent>
+            <DialogActions>
+                <Button type="button" variant="outline" onClick={close} disabled={status === 'sending'}>
+                    {t('payment.pay_cash_cancel')}
+                </Button>
+                {retryable ? <Button type="button" onClick={retry}>{t('cashier.payment_retry_button')}</Button>
+                    : <Button type="button" disabled={status === 'checking' || status === 'sending'}
+                        onClick={() => setCheck(previous => previous + 1)}>{t('cashier.payment_check_again')}</Button>}
+            </DialogActions>
+        </Dialog>
+    );
+}
+
+const CashPaymentModal = (props: CashPaymentModalProps) => props.recovery
+    ? <ReceiptReview key={props.recovery.payment.client_request_id} {...props} recovery={props.recovery} />
+    : <CashPaymentForm {...props} />;
+
+const CashPaymentForm = ({ appointment, onProcessPayment, onClose }: CashPaymentModalProps) => {
     const { t: rawT } = useTranslation(); const t = rawT;
     // Auto-fill amount from appointment data.
     // CSH-FE-007: the canonical default is the remaining debt (remaining_amount),
@@ -74,13 +152,13 @@ const CashPaymentModal = ({ appointment, onProcessPayment, onClose }: CashPaymen
         note: ''
     });
 
-    // CSH-FE-008: single-flight submit guard. POST /cashier/payments is not
-    // idempotent server-side, so every extra in-flight submit is a potential
-    // double charge. The ref is checked synchronously — a `submitting` state
+    // Keep the same payment intent and key until the server responds.
+    // The ref is checked synchronously — a `submitting` state
     // alone would lose the race against a rapid second click/Enter, because
     // the re-render (and the resulting disabled button) only happens after
     // the current tick, while `onProcessPayment` is already firing again.
     const [submitting, setSubmitting] = useState(false);
+    const [paymentError, setPaymentError] = useState<string | null>(null);
     const submittingRef = useRef(false);
 
     // Issue 3859 (CSH-FE-008 remainder): server-side idempotency key.
@@ -118,6 +196,7 @@ const CashPaymentModal = ({ appointment, onProcessPayment, onClose }: CashPaymen
         if (nextAppointmentId !== lastAppointmentIdRef.current) {
             lastAppointmentIdRef.current = nextAppointmentId;
             clientRequestIdRef.current = generateCashierClientRequestId();
+            setPaymentError(null);
         }
         const newAmount = appointment?.remaining_amount ??
             appointment?.total_amount ??
@@ -127,7 +206,8 @@ const CashPaymentModal = ({ appointment, onProcessPayment, onClose }: CashPaymen
     }, [appointment]);
 
     const numericAmount = Number(paymentData.amount) || 0;
-    const numericReceived = Number(paymentData.receivedAmount) || 0;
+    const hasCashTender = paymentData.method === 'cash' && paymentData.receivedAmount !== '';
+    const numericReceived = Number(paymentData.receivedAmount);
     // CSH-FE-007: canonical debt basis for this visit (remaining first) and the
     // deliberate-overpay (advance) amount derived from what the cashier entered.
     const remainingDebt = useMemo(() => {
@@ -144,11 +224,12 @@ const CashPaymentModal = ({ appointment, onProcessPayment, onClose }: CashPaymen
         return Math.max(0, numericReceived - numericAmount);
     }, [paymentData.method, numericReceived, numericAmount]);
 
-    const insufficientCash = useMemo(() => {
-        if (paymentData.method !== 'cash') return false;
-        if (numericReceived <= 0) return false;
-        return numericReceived < numericAmount;
-    }, [paymentData.method, numericReceived, numericAmount]);
+    const insufficientCash = hasCashTender &&
+        (!Number.isFinite(numericReceived) || numericReceived < numericAmount);
+
+    const requestClose = () => {
+        if (!submittingRef.current) onClose?.();
+    };
 
     const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
         e.preventDefault();
@@ -166,24 +247,28 @@ const CashPaymentModal = ({ appointment, onProcessPayment, onClose }: CashPaymen
         if (submittingRef.current) return;
         submittingRef.current = true;
         setSubmitting(true);
+        setPaymentError(null);
+        const requestId = clientRequestIdRef.current;
         try {
             // Pass change due up to parent for receipt printing (HIGH #9 fix).
             // CSH-FE-008: await the parent handler so the modal stays locked
             // for the whole server round-trip and unlocks exactly once after
             // it settles (success closes the modal, failure keeps it open for
             // an in-place retry).
-            await onProcessPayment?.(appointment, {
+            const refusal = await onProcessPayment?.(appointment, {
                 ...paymentData,
                 amount: Number(paymentData.amount),
-                change_due: changeDue,
-                received_amount: paymentData.method === 'cash' ? numericReceived : numericAmount,
-                client_request_id: clientRequestIdRef.current,
+                // The API accepts either both tender fields or neither.
+                ...(hasCashTender ? { received_amount: numericReceived, change_due: changeDue } : {}),
+                client_request_id: requestId,
             });
+            if (refusal && requestId === clientRequestIdRef.current) {
+                setPaymentError(refusal);
+            }
         } catch {
-            // The parent owns error surfacing (notify + paymentError state);
-            // the modal owns only the submit lock, released in finally.
-            // Swallowing here keeps a rejecting handler from becoming an
-            // unhandled rejection out of the form event.
+            if (requestId === clientRequestIdRef.current) {
+                setPaymentError(t('cashier.payment_process_failed'));
+            }
         } finally {
             submittingRef.current = false;
             setSubmitting(false);
@@ -193,7 +278,8 @@ const CashPaymentModal = ({ appointment, onProcessPayment, onClose }: CashPaymen
     return (
         <Dialog
             open
-            onClose={onClose}
+            onClose={requestClose}
+            className="cpm-dialog"
             maxWidth="sm"
             fullWidth
             aria-label={t('payment.pay_cash_dialog_aria')}>
@@ -207,14 +293,15 @@ const CashPaymentModal = ({ appointment, onProcessPayment, onClose }: CashPaymen
                     <Button
                         variant="ghost"
                         size="small"
-                        onClick={onClose}
+                        onClick={requestClose}
+                        disabled={submitting}
                         aria-label={t('payment.pay_cash_close_aria')}>
                         <XCircle size={20} aria-hidden="true" />
                     </Button>
                 </Box>
             </DialogTitle>
 
-            <DialogContent>
+            <DialogContent className="cpm-form-content">
                 <Box mb={2}>
                     <Typography variant="body2" color="textSecondary" className="cpm-patient-label-text">
                         {t('payment.pay_cash_patient')}
@@ -279,7 +366,7 @@ const CashPaymentModal = ({ appointment, onProcessPayment, onClose }: CashPaymen
                             id="cash-payment-method"
                             aria-label={t('payment.pay_cash_method_aria')}
                             value={paymentData.method}
-                            onChange={(value) => setPaymentData(prev => ({ ...prev, method: value as unknown as string }))}
+                            onValueChange={(value) => setPaymentData(prev => ({ ...prev, method: String(value) }))}
                             options={getPaymentMethodOptions(t)}
                             className="cpm-select-full"
                         />
@@ -355,8 +442,9 @@ const CashPaymentModal = ({ appointment, onProcessPayment, onClose }: CashPaymen
                 </form>
             </DialogContent>
 
+            {paymentError && <Alert className="cpm-refusal" severity="error">{paymentError}</Alert>}
             <DialogActions>
-                <Button type="button" variant="outline" onClick={onClose}>
+                <Button type="button" variant="outline" disabled={submitting} onClick={requestClose}>
                     {t('payment.pay_cash_cancel')}
                 </Button>
                 {/* CSH-FE-008: `loading` disables the button, sets aria-busy

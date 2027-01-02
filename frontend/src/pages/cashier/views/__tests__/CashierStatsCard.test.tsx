@@ -65,7 +65,7 @@ describe('CashierStatsCard — CSH-FE-036 P2: missing field ≠ zero (4439005298
     expect(tileValue('cashier.method_card')).toBe('40 000 сум');
 
     // Missing fields must NOT be reported as zero receipts/refunds.
-    expect(tileValue('cashier.refunded_total')).toBe('—');
+    expect(tileValue('cashier.partial_refunds')).toBe('—');
     expect(tileValue('cashier.net_total')).toBe('—');
   });
 
@@ -78,8 +78,21 @@ describe('CashierStatsCard — CSH-FE-036 P2: missing field ≠ zero (4439005298
       net_card_amount: 0,
     });
 
-    expect(tileValue('cashier.refunded_total')).toBe('0 сум');
+    expect(tileValue('cashier.partial_refunds')).toBe('0 сум');
     expect(tileValue('cashier.net_total')).toBe('0 сум');
+  });
+
+  it('keeps full refunds in the cancellation count and labels only paid-set refunds as partial', () => {
+    renderCard({
+      ...legacyApiSnapshot,
+      cancelled_count: 1,
+      refunded_amount: 0,
+      net_total_amount: legacyApiSnapshot.total_amount,
+    });
+    expect(tileValue('cashier.partial_refunds')).toBe('0 сум');
+    expect(tileValue('cashier.cancelled_or_refunded')).toBe('1');
+    expect(screen.getByText('cashier.partial_refunds')).toHaveAttribute('title', 'cashier.refund_summary_hint');
+    expect(screen.queryByText('cashier.refunded_total')).toBeNull();
   });
 
   it('renders net values when the current API supplies them', () => {
@@ -91,7 +104,7 @@ describe('CashierStatsCard — CSH-FE-036 P2: missing field ≠ zero (4439005298
       net_card_amount: 37000,
     });
 
-    expect(tileValue('cashier.refunded_total')).toBe('7 000 сум');
+    expect(tileValue('cashier.partial_refunds')).toBe('7 000 сум');
     expect(tileValue('cashier.net_total')).toBe('93 000 сум');
   });
 
@@ -100,12 +113,36 @@ describe('CashierStatsCard — CSH-FE-036 P2: missing field ≠ zero (4439005298
     expect(screen.getByText('Статистика требует сверки')).toBeVisible();
     expect(tileValue('cashier.total_period')).toBe('—');
     expect(tileValue('cashier.status_paid')).toBe('—');
-    expect(tileValue('cashier.refunded_total')).toBe('—');
+    expect(tileValue('cashier.partial_refunds')).toBe('—');
     expect(tileValue('cashier.net_total')).toBe('—');
   });
 
   it('shows no pending amount or count before a successful response', () => {
     renderCard(null, false);
     expect(tileValue('cashier.pending_payment_badge')).toBe('—');
+  });
+});
+
+describe('CashierStatsCard — Decimal fields from the API', () => {
+  it('shows decimal strings including zero and refunds without coercing absent fields', () => {
+    renderCard({
+      ...legacyApiSnapshot, total_amount: '482000.00', cash_amount: '482000.00',
+      card_amount: '0.00', refunded_amount: '100.50', net_total_amount: '481899.50',
+    });
+    expect(tileValue('cashier.total_period')).toBe('482 000 сум');
+    expect(tileValue('cashier.method_cash')).toBe('482 000 сум');
+    expect(tileValue('cashier.method_card')).toBe('0 сум');
+    expect(tileValue('cashier.partial_refunds')).toBe('100,5 сум');
+    expect(tileValue('cashier.net_total')).toBe('481 899,5 сум');
+  });
+
+  it('shows pending debt as decimal text', () => {
+    renderCard({ ...legacyApiSnapshot, pending_amount: '30000.00' }, false);
+    expect(tileValue('cashier.pending_count_caption')).toBe('30 000 сум');
+  });
+
+  it.each(['', ' ', 'NaN', 'Infinity', '0x10', '12 сум'])('marks invalid value %j as unavailable', value => {
+    renderCard({ ...legacyApiSnapshot, total_amount: value });
+    expect(tileValue('cashier.total_period')).toBe('—');
   });
 });

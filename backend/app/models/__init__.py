@@ -59,6 +59,12 @@ from .department import (
 from .derma_examination import DermaExamination
 from .derma_history import DermaHistoryEntry  # noqa: F401
 from .derma_procedure import DermaProcedure
+from .diagnostic_study import (  # noqa: F401
+    DiagnosticAcknowledgement,
+    DiagnosticAssignment,
+    DiagnosticReferral,
+    DiagnosticResult,
+)
 
 # Временно отключены из-за проблем с relationships
 # from .payment_invoice import PaymentInvoice, PaymentInvoiceVisit
@@ -281,6 +287,7 @@ from .visit import Visit, VisitService
 
 # Make sure all models are available
 __all__ = [
+    "DiagnosticAcknowledgement", "DiagnosticAssignment", "DiagnosticReferral", "DiagnosticResult",
     "ActivationRateBudget",
     "User",
     "Patient",

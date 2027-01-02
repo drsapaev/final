@@ -209,7 +209,13 @@ function AppShell({ children }: { children: React.ReactNode }) {
 
   const handleSidebarClick = (item: SidebarItemData) => {
     if (chrome.sidebarPreset?.navigation === 'query' && chrome.sidebarPresetKey) {
-      const search = sidebarTabSearch(chrome.sidebarPresetKey, location.search, String(item.id));
+      // replaceState retires a previous patient synchronously. React Router may
+      // still render the old query for a frame after the manual selection.
+      // Never copy that previous patient/visit into a fresh history entry.
+      const currentQuery = window.location.pathname === location.pathname
+        ? window.location.search
+        : location.search;
+      const search = sidebarTabSearch(chrome.sidebarPresetKey, currentQuery, String(item.id));
       // Test before entering the leave guard. Clicking the current visit
       // must not offer to discard its draft or push a duplicate history entry.
       if (search === null) return;

@@ -234,6 +234,19 @@ app = FastAPI(
     ],
 )
 
+# Innermost middleware, inside the existing security, audit and rate limits.
+from app.db.session import rest_admission_limits  # noqa: E402
+from app.middleware.db_admission import DatabaseAdmissionMiddleware  # noqa: E402
+
+_db_limits = rest_admission_limits()
+if _db_limits is not None:
+    app.add_middleware(
+        DatabaseAdmissionMiddleware,
+        prefix=API_V1_STR,
+        capacity=_db_limits[0],
+        wait_seconds=_db_limits[1],
+    )
+
 # Prometheus metrics — no-op if prometheus-client not installed.
 # Mounts /metrics endpoint + adds HTTP request tracking middleware.
 # Disable via ENABLE_PROMETHEUS=0 env var.

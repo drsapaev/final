@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 
 from app.models.lab import LabClinicalConfigurationVersion
 from app.models.user import User
+from app.models.user_profile import UserProfile
 from app.schemas.lab_reporting import LAB_METHOD_CODE_PATTERN
 from app.services.audit_service import log_audit_event
 
@@ -248,6 +249,41 @@ def _audit(
         reason_code={"code": reason_code},
         extra_data=extra_data,
     )
+
+
+def list_lab_physicians(db: Session) -> list[dict[str, Any]]:
+    """Select only assignment identity fields. A missing profile is valid."""
+    rows = db.execute(
+        select(
+            User.id,
+            User.username,
+            User.full_name,
+            UserProfile.full_name.label("profile_name"),
+            UserProfile.last_name,
+            UserProfile.first_name,
+            UserProfile.middle_name,
+        )
+        .outerjoin(UserProfile, UserProfile.user_id == User.id)
+        .where(User.role == "Lab", User.is_active.is_(True))
+        .order_by(User.username, User.id)
+    )
+    return [
+        {
+            "id": row.id,
+            "username": row.username,
+            "full_name": (
+                (row.full_name or "").strip()
+                or (row.profile_name or "").strip()
+                or " ".join(
+                    part.strip()
+                    for part in (row.last_name, row.first_name, row.middle_name)
+                    if part and part.strip()
+                )
+                or None
+            ),
+        }
+        for row in rows
+    ]
 
 
 def list_versions(db: Session) -> list[LabClinicalConfigurationVersion]:

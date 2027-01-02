@@ -6,6 +6,1625 @@
     "version": "0.9.0"
   },
   "paths": {
+    "/api/v1/health": {
+      "get": {
+        "tags": [
+          "health",
+          "health"
+        ],
+        "summary": "Простой healthcheck + проверка БД",
+        "operationId": "get_health_api_v1_health_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Get Health Api V1 Health Get"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Database unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HealthUnavailable"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/status": {
+      "get": {
+        "tags": [
+          "health",
+          "health"
+        ],
+        "summary": "Короткий статус сервера",
+        "operationId": "get_status_api_v1_status_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Get Status Api V1 Status Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cashier/stats": {
+      "get": {
+        "tags": [
+          "cashier"
+        ],
+        "summary": "Get Cashier Stats",
+        "description": "Keep legacy UZS totals only when the full snapshot proves them.",
+        "operationId": "get_cashier_stats_api_v1_cashier_stats_get",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "date_from",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Дата начала",
+              "title": "Date From"
+            },
+            "description": "Дата начала"
+          },
+          {
+            "name": "date_to",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Дата окончания",
+              "title": "Date To"
+            },
+            "description": "Дата окончания"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CashierStatsResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cashier/stats/by-currency": {
+      "get": {
+        "tags": [
+          "cashier"
+        ],
+        "summary": "Get Cashier Stats By Currency",
+        "description": "Return separate buckets; null amounts require explicit reconciliation.",
+        "operationId": "get_cashier_stats_by_currency_api_v1_cashier_stats_by_currency_get",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "date_from",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Дата начала",
+              "title": "Date From"
+            },
+            "description": "Дата начала"
+          },
+          {
+            "name": "date_to",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Дата окончания",
+              "title": "Date To"
+            },
+            "description": "Дата окончания"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/DailyCurrencyStatItem"
+                  },
+                  "title": "Response Get Cashier Stats By Currency Api V1 Cashier Stats By Currency Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cashier/stats/hourly": {
+      "get": {
+        "tags": [
+          "cashier"
+        ],
+        "summary": "Get Hourly Stats",
+        "description": "Получить почасовую статистику платежей за день.",
+        "operationId": "get_hourly_stats_api_v1_cashier_stats_hourly_get",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "target_date",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Дата для статистики (по умолчанию сегодня)",
+              "title": "Target Date"
+            },
+            "description": "Дата для статистики (по умолчанию сегодня)"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/HourlyStatItem"
+                  },
+                  "title": "Response Get Hourly Stats Api V1 Cashier Stats Hourly Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cashier/stats/hourly/by-currency": {
+      "get": {
+        "tags": [
+          "cashier"
+        ],
+        "summary": "Get Hourly Stats By Currency",
+        "description": "Return only observed hours; unknown currency is explicitly null.",
+        "operationId": "get_hourly_stats_by_currency_api_v1_cashier_stats_hourly_by_currency_get",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "target_date",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Дата статистики",
+              "title": "Target Date"
+            },
+            "description": "Дата статистики"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/HourlyCurrencyStatItem"
+                  },
+                  "title": "Response Get Hourly Stats By Currency Api V1 Cashier Stats Hourly By Currency Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cashier/payment-receipts/check": {
+      "post": {
+        "tags": [
+          "cashier"
+        ],
+        "summary": "Check Payment Receipt",
+        "description": "Read a matching committed receipt without initiating or retrying payment.\n\nA miss can still be in flight. The caller may only retry the unchanged\noriginal operation with its original key. Never return receipt details.",
+        "operationId": "check_payment_receipt_api_v1_cashier_payment_receipts_check_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CashierReceiptCheck"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CashierReceiptStatus"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/cashier/pending-payments": {
+      "get": {
+        "tags": [
+          "cashier"
+        ],
+        "summary": "Get Pending Payments",
+        "description": "Получить список ожидающих оплаты записей/визитов.\n\nВАЖНО: Группировка по пациенту!\n- Один пациент = одна строка (карточка) со ВСЕМИ его неоплаченными услугами\n- Полностью оплаченные пациенты НЕ показываются (они в истории платежей)\n- Если у пациента есть неоплаченные услуги - все объединяются в один блок",
+        "operationId": "get_pending_payments_api_v1_cashier_pending_payments_get",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "date_from",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Дата начала",
+              "title": "Date From"
+            },
+            "description": "Дата начала"
+          },
+          {
+            "name": "date_to",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Дата окончания",
+              "title": "Date To"
+            },
+            "description": "Дата окончания"
+          },
+          {
+            "name": "search",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Поиск по ФИО пациента",
+              "title": "Search"
+            },
+            "description": "Поиск по ФИО пациента"
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "Номер страницы",
+              "default": 1,
+              "title": "Page"
+            },
+            "description": "Номер страницы"
+          },
+          {
+            "name": "size",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "description": "Размер страницы",
+              "default": 20,
+              "title": "Size"
+            },
+            "description": "Размер страницы"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Get Pending Payments Api V1 Cashier Pending Payments Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cashier/payments": {
+      "get": {
+        "tags": [
+          "cashier"
+        ],
+        "summary": "Get Payments",
+        "description": "Получить историю платежей с пагинацией и поиском.",
+        "operationId": "get_payments_api_v1_cashier_payments_get",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "date_from",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Дата начала",
+              "title": "Date From"
+            },
+            "description": "Дата начала"
+          },
+          {
+            "name": "date_to",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Дата окончания",
+              "title": "Date To"
+            },
+            "description": "Дата окончания"
+          },
+          {
+            "name": "search",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Поиск по пациенту",
+              "title": "Search"
+            },
+            "description": "Поиск по пациенту"
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Фильтр по статусу (paid/pending/cancelled)",
+              "title": "Status"
+            },
+            "description": "Фильтр по статусу (paid/pending/cancelled)"
+          },
+          {
+            "name": "method",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Фильтр по методу оплаты (cash/card)",
+              "title": "Method"
+            },
+            "description": "Фильтр по методу оплаты (cash/card)"
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "Номер страницы",
+              "default": 1,
+              "title": "Page"
+            },
+            "description": "Номер страницы"
+          },
+          {
+            "name": "size",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "description": "Размер страницы",
+              "default": 20,
+              "title": "Size"
+            },
+            "description": "Размер страницы"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PaginatedResponse_PaymentHistoryItem_"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "cashier"
+        ],
+        "summary": "Create Payment",
+        "description": "Создать новый платеж.\n\nIdempotency (issue 3859): a request carrying ``client_request_id`` is\ndeduplicated server-side — a repeat with the same key replays the\nstored response of the original payment (200) instead of creating a\nsecond payment row. Keys are optional, so key-less callers keep the\nlegacy behavior.",
+        "operationId": "create_payment_api_v1_cashier_payments_post",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreatePaymentRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/app__api__v1__endpoints__cashier___helpers__PaymentResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cashier/payments/grouped": {
+      "post": {
+        "tags": [
+          "cashier"
+        ],
+        "summary": "Create Grouped Payment",
+        "description": "Create cashier payments for a grouped pending-payment row.\n\nAllocation is backend-owned: visits must belong to one patient, amount is\nallocated oldest visit first by remaining backend-calculated debt, and\noverpay is rejected instead of being assigned to an arbitrary visit.\n\nIdempotency (issue 3859): a request carrying ``client_request_id`` is\ndeduplicated server-side — a repeat with the same key replays the\nstored response of the original allocation (200) instead of\nallocating a second time. Keys are optional, so key-less callers keep\nthe legacy behavior.",
+        "operationId": "create_grouped_payment_api_v1_cashier_payments_grouped_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateGroupedPaymentRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GroupedPaymentResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/cashier/payments/export": {
+      "get": {
+        "tags": [
+          "cashier"
+        ],
+        "summary": "Export Payments",
+        "description": "Export the entire matching history with bounded memory, before /payments/{payment_id}.",
+        "operationId": "export_payments_api_v1_cashier_payments_export_get",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "date_from",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Дата начала",
+              "title": "Date From"
+            },
+            "description": "Дата начала"
+          },
+          {
+            "name": "date_to",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Дата окончания",
+              "title": "Date To"
+            },
+            "description": "Дата окончания"
+          },
+          {
+            "name": "search",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Пациент",
+              "title": "Search"
+            },
+            "description": "Пациент"
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Status"
+            }
+          },
+          {
+            "name": "method",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Method"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "text/csv": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cashier/payments/{payment_id}": {
+      "get": {
+        "tags": [
+          "cashier"
+        ],
+        "summary": "Get Payment By Id",
+        "description": "Получить платеж по ID.",
+        "operationId": "get_payment_by_id_api_v1_cashier_payments__payment_id__get",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "payment_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Payment Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/app__api__v1__endpoints__cashier___helpers__PaymentResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cashier/payments/{payment_id}/cancel": {
+      "post": {
+        "tags": [
+          "cashier"
+        ],
+        "summary": "Cancel Payment",
+        "description": "Отменить платеж.",
+        "operationId": "cancel_payment_api_v1_cashier_payments__payment_id__cancel_post",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "payment_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Payment Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CancelPaymentRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Cancel Payment Api V1 Cashier Payments  Payment Id  Cancel Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cashier/payments/{payment_id}/confirm": {
+      "post": {
+        "tags": [
+          "cashier"
+        ],
+        "summary": "Confirm Payment",
+        "description": "Вручную подтвердить платеж.",
+        "operationId": "confirm_payment_api_v1_cashier_payments__payment_id__confirm_post",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "payment_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Payment Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Confirm Payment Api V1 Cashier Payments  Payment Id  Confirm Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cashier/payments/{payment_id}/refund-options": {
+      "get": {
+        "tags": [
+          "cashier"
+        ],
+        "summary": "Get Refund Options",
+        "description": "Preview the payment and service limits. The write verifies them again.",
+        "operationId": "get_refund_options_api_v1_cashier_payments__payment_id__refund_options_get",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "payment_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Payment Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RefundOptions"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cashier/payments/{payment_id}/refund": {
+      "post": {
+        "tags": [
+          "cashier"
+        ],
+        "summary": "Refund Payment",
+        "description": "Частичный или полный возврат кассового платежа с постоянным ключом операции.",
+        "operationId": "refund_payment_api_v1_cashier_payments__payment_id__refund_post",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "payment_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Payment Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RefundRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RefundResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cashier/visits/{visit_id}/mark-paid": {
+      "post": {
+        "tags": [
+          "cashier"
+        ],
+        "summary": "Mark Visit As Paid",
+        "description": "Отметить визит как оплаченный.\nСоздаёт платёж на остаток задолженности по визиту.",
+        "operationId": "mark_visit_as_paid_api_v1_cashier_visits__visit_id__mark_paid_post",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "visit_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Visit Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Mark Visit As Paid Api V1 Cashier Visits  Visit Id  Mark Paid Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cashier/payments/{payment_id}/receipt": {
+      "get": {
+        "tags": [
+          "cashier"
+        ],
+        "summary": "Get Payment Receipt",
+        "description": "Генерация PDF-чека для платежа.",
+        "operationId": "get_payment_receipt_api_v1_cashier_payments__payment_id__receipt_get",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "payment_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Payment Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Get Payment Receipt Api V1 Cashier Payments  Payment Id  Receipt Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/activation/issue": {
+      "post": {
+        "tags": [
+          "activation",
+          "activation"
+        ],
+        "summary": "Выдать новый ключ (Admin)",
+        "operationId": "activation_issue_api_v1_activation_issue_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ActivationIssueIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActivationIssueOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/activation/activate": {
+      "post": {
+        "tags": [
+          "activation",
+          "activation"
+        ],
+        "summary": "Активировать ключ на этом сервере",
+        "operationId": "activation_activate_api_v1_activation_activate_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ActivationActivateIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActivationActivateOut"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Activation attempt budget exceeded",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds until retry",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object",
+                  "required": [
+                    "detail"
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Activation temporarily unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "detail": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object",
+                  "required": [
+                    "detail"
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/activation/status": {
+      "get": {
+        "tags": [
+          "activation",
+          "activation"
+        ],
+        "summary": "Статус активации сервера",
+        "operationId": "activation_status_api_v1_activation_status_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActivationStatusOut"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/activation/list": {
+      "get": {
+        "tags": [
+          "activation",
+          "activation"
+        ],
+        "summary": "Список выданных ключей (Admin)",
+        "operationId": "activation_list_api_v1_activation_list_get",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "issued|trial|active|expired|revoked",
+              "title": "Status"
+            },
+            "description": "issued|trial|active|expired|revoked"
+          },
+          {
+            "name": "key_like",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "подстрока ключа",
+              "title": "Key Like"
+            },
+            "description": "подстрока ключа"
+          },
+          {
+            "name": "machine_hash",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Machine Hash"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 1000,
+              "minimum": 1,
+              "default": 100,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActivationListOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/activation/revoke": {
+      "post": {
+        "tags": [
+          "activation",
+          "activation"
+        ],
+        "summary": "Отозвать ключ (Admin)",
+        "operationId": "activation_revoke_api_v1_activation_revoke_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ActivationRevokeIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Activation Revoke Api V1 Activation Revoke Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/activation/extend": {
+      "post": {
+        "tags": [
+          "activation",
+          "activation"
+        ],
+        "summary": "Продлить ключ (Admin)",
+        "operationId": "activation_extend_api_v1_activation_extend_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ActivationExtendIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Activation Extend Api V1 Activation Extend Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ]
+      }
+    },
     "/api/v1/auth/login": {
       "post": {
         "tags": [
@@ -6825,6 +8444,48 @@
         }
       }
     },
+    "/api/v1/patient/visits/confirmation-result": {
+      "post": {
+        "tags": [
+          "visit-confirmation"
+        ],
+        "summary": "Read Confirmation Result",
+        "description": "Read the same browser's live ticket numbers. Never confirm or allocate.",
+        "operationId": "read_confirmation_result_api_v1_patient_visits_confirmation_result_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConfirmationResultRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConfirmationResultResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/visits/info/{token}": {
       "get": {
         "tags": [
@@ -10607,7 +12268,15 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/NurseServingErrorDetail"
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/NurseInactiveQueueDetail"
+                    },
+                    {
+                      "$ref": "#/components/schemas/NurseServingErrorDetail"
+                    }
+                  ],
+                  "title": "Response 404 Get Station Entries Api V1 Nurse Serving Queue Resources  Queue Resource Id  Entries Get"
                 }
               }
             }
@@ -15248,6 +16917,77 @@
             "OAuth2PasswordBearer": []
           }
         ]
+      }
+    },
+    "/api/v1/admin/permissions/users/{user_id}/permission-override/{override_id}": {
+      "delete": {
+        "tags": [
+          "group-permissions"
+        ],
+        "summary": "Revoke Wizard Lab Grant",
+        "description": "Отозвать только индивидуальный допуск, выданный в мастере лаборатории.",
+        "operationId": "revoke_wizard_lab_grant_api_v1_admin_permissions_users__user_id__permission_override__override_id__delete",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "user_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "User Id"
+            }
+          },
+          {
+            "name": "override_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Override Id"
+            }
+          },
+          {
+            "name": "permission_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "exclusiveMinimum": 0,
+              "title": "Permission Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "boolean"
+                  },
+                  "title": "Response Revoke Wizard Lab Grant Api V1 Admin Permissions Users  User Id  Permission Override  Override Id  Delete"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/api/v1/admin/permissions/cache/clear": {
@@ -31132,6 +32872,48 @@
         ]
       }
     },
+    "/api/v1/display/devices/token/pair": {
+      "post": {
+        "tags": [
+          "display-websocket"
+        ],
+        "summary": "Start Tv Pairing",
+        "operationId": "start_tv_pairing_api_v1_display_devices_token_pair_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PairingCode"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/display/devices/token/pair/poll": {
+      "post": {
+        "tags": [
+          "display-websocket"
+        ],
+        "summary": "Poll Tv Pairing",
+        "operationId": "poll_tv_pairing_api_v1_display_devices_token_pair_poll_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PairingStatus"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/display/devices/token": {
       "post": {
         "tags": [
@@ -33206,6 +34988,1175 @@
         }
       }
     },
+    "/api/v1/diagnostics/assignments": {
+      "get": {
+        "tags": [
+          "diagnostics"
+        ],
+        "summary": "Get Assignments",
+        "operationId": "get_assignments_api_v1_diagnostics_assignments_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Assignments"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "diagnostics"
+        ],
+        "summary": "Assign",
+        "operationId": "assign_api_v1_diagnostics_assignments_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Assignment"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Assignments"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/diagnostics/services": {
+      "get": {
+        "tags": [
+          "diagnostics"
+        ],
+        "summary": "Services",
+        "operationId": "services_api_v1_diagnostics_services_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/StudyService"
+                  },
+                  "type": "array",
+                  "title": "Response Services Api V1 Diagnostics Services Get"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/diagnostics/referrals": {
+      "post": {
+        "tags": [
+          "diagnostics"
+        ],
+        "summary": "Refer",
+        "operationId": "refer_api_v1_diagnostics_referrals_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Order"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Referral"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/diagnostics/referrals/{referral_id}/repeat": {
+      "post": {
+        "tags": [
+          "diagnostics"
+        ],
+        "summary": "Repeat Diagnostic Referral",
+        "operationId": "repeat_diagnostic_referral_api_v1_diagnostics_referrals__referral_id__repeat_post",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "referral_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Referral Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RepeatOrder"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RepeatReferral"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/diagnostics/pending": {
+      "get": {
+        "tags": [
+          "diagnostics"
+        ],
+        "summary": "Pending",
+        "operationId": "pending_api_v1_diagnostics_pending_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/Pending"
+                  },
+                  "type": "array",
+                  "title": "Response Pending Api V1 Diagnostics Pending Get"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/diagnostics/inbox": {
+      "get": {
+        "tags": [
+          "diagnostics"
+        ],
+        "summary": "Inbox",
+        "operationId": "inbox_api_v1_diagnostics_inbox_get",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "default": 25,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 80
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Result"
+                  },
+                  "title": "Response Inbox Api V1 Diagnostics Inbox Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/diagnostics/visits/{visit_id}/results": {
+      "get": {
+        "tags": [
+          "diagnostics"
+        ],
+        "summary": "Visit Results",
+        "operationId": "visit_results_api_v1_diagnostics_visits__visit_id__results_get",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "visit_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Visit Id"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "default": 25,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 80
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Result"
+                  },
+                  "title": "Response Visit Results Api V1 Diagnostics Visits  Visit Id  Results Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/diagnostics/referrals/{referral_id}/acknowledge": {
+      "post": {
+        "tags": [
+          "diagnostics"
+        ],
+        "summary": "Acknowledge",
+        "operationId": "acknowledge_api_v1_diagnostics_referrals__referral_id__acknowledge_post",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "referral_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Referral Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Version"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Version"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/diagnostics/rooms": {
+      "get": {
+        "tags": [
+          "diagnostics"
+        ],
+        "summary": "Rooms",
+        "operationId": "rooms_api_v1_diagnostics_rooms_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/Person"
+                  },
+                  "type": "array",
+                  "title": "Response Rooms Api V1 Diagnostics Rooms Get"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/diagnostics/rooms/{room_id}/queue": {
+      "get": {
+        "tags": [
+          "diagnostics"
+        ],
+        "summary": "Queue",
+        "operationId": "queue_api_v1_diagnostics_rooms__room_id__queue_get",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "room_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Room Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NurseServingStationResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/diagnostics/rooms/{room_id}/call": {
+      "post": {
+        "tags": [
+          "diagnostics"
+        ],
+        "summary": "Call",
+        "operationId": "call_api_v1_diagnostics_rooms__room_id__call_post",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "room_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Room Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NurseServingCallNextResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/diagnostics/rooms/{room_id}/no-show/{entry_id}": {
+      "post": {
+        "tags": [
+          "diagnostics"
+        ],
+        "summary": "Absent",
+        "operationId": "absent_api_v1_diagnostics_rooms__room_id__no_show__entry_id__post",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "room_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Room Id"
+            }
+          },
+          {
+            "name": "entry_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Entry Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NurseServingEntryActionResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/diagnostics/rooms/{room_id}/start/{entry_id}": {
+      "post": {
+        "tags": [
+          "diagnostics"
+        ],
+        "summary": "Start",
+        "operationId": "start_api_v1_diagnostics_rooms__room_id__start__entry_id__post",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "room_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Room Id"
+            }
+          },
+          {
+            "name": "entry_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Entry Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NurseServingStartResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/diagnostics/rooms/{room_id}/executions": {
+      "post": {
+        "tags": [
+          "diagnostics"
+        ],
+        "summary": "Execute",
+        "operationId": "execute_api_v1_diagnostics_rooms__room_id__executions_post",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "room_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Room Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NurseServingExecutionCreateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NurseServingExecutionResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/diagnostics/executions/{execution_id}/complete": {
+      "post": {
+        "tags": [
+          "diagnostics"
+        ],
+        "summary": "Complete",
+        "operationId": "complete_api_v1_diagnostics_executions__execution_id__complete_post",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "execution_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Execution Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NurseServingExecutionResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/diagnostics/executions/{execution_id}/incomplete": {
+      "post": {
+        "tags": [
+          "diagnostics"
+        ],
+        "summary": "Interrupt Execution",
+        "operationId": "interrupt_execution_api_v1_diagnostics_executions__execution_id__incomplete_post",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "execution_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Execution Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NurseServingExecutionIncompleteRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NurseServingExecutionResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/diagnostics/rooms/{room_id}/entries/{entry_id}/incomplete": {
+      "post": {
+        "tags": [
+          "diagnostics"
+        ],
+        "summary": "Interrupt Entry",
+        "operationId": "interrupt_entry_api_v1_diagnostics_rooms__room_id__entries__entry_id__incomplete_post",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "room_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Room Id"
+            }
+          },
+          {
+            "name": "entry_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Entry Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NurseServingEntryIncompleteRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NurseServingEntryActionResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/diagnostics/rooms/{room_id}/studies": {
+      "get": {
+        "tags": [
+          "diagnostics"
+        ],
+        "summary": "Studies",
+        "operationId": "studies_api_v1_diagnostics_rooms__room_id__studies_get",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "room_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Room Id"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "default": 25,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 80
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Study"
+                  },
+                  "title": "Response Studies Api V1 Diagnostics Rooms  Room Id  Studies Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/diagnostics/rooms/{room_id}/studies/{execution_id}/sign": {
+      "post": {
+        "tags": [
+          "diagnostics"
+        ],
+        "summary": "Sign",
+        "operationId": "sign_api_v1_diagnostics_rooms__room_id__studies__execution_id__sign_post",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "room_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Room Id"
+            }
+          },
+          {
+            "name": "execution_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Execution Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Sign"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Version"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/admin/clinic-wizard": {
+      "get": {
+        "tags": [
+          "clinic-wizard"
+        ],
+        "summary": "Get Wizard",
+        "operationId": "get_wizard_api_v1_admin_clinic_wizard_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WizardState"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "clinic-wizard"
+        ],
+        "summary": "Save Progress",
+        "operationId": "save_progress_api_v1_admin_clinic_wizard_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WizardSave"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WizardState"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/admin/clinic-wizard/check": {
+      "post": {
+        "tags": [
+          "clinic-wizard"
+        ],
+        "summary": "Check Routes",
+        "operationId": "check_routes_api_v1_admin_clinic_wizard_check_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Selection"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WizardPreview"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ]
+      }
+    },
     "/api/v1/admin/public-booking-calendar/{year}": {
       "get": {
         "tags": [
@@ -33494,6 +36445,33 @@
           },
           "503": {
             "description": "The stored booking settings are invalid."
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/clinic/day": {
+      "get": {
+        "tags": [
+          "clinic-management"
+        ],
+        "summary": "Get Clinic Day",
+        "description": "Clinic clock without exposing administrative settings.",
+        "operationId": "get_clinic_day_api_v1_clinic_day_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClinicDay"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -36884,6 +39862,159 @@
         }
       }
     },
+    "/api/v1/admin/display/cabinets": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Display Cabinets",
+        "operationId": "display_cabinets_api_v1_admin_display_cabinets_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array",
+                  "title": "Response Display Cabinets Api V1 Admin Display Cabinets Get"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/admin/display/boards/{board_id}/devices/pair": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Approve Tv Pairing",
+        "operationId": "approve_tv_pairing_api_v1_admin_display_boards__board_id__devices_pair_post",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "board_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Board Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApproveMonitor"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PairingStatus"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/admin/display/boards/{board_id}/devices/{device_id}/cabinets": {
+      "put": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Change Tv Cabinets",
+        "operationId": "change_tv_cabinets_api_v1_admin_display_boards__board_id__devices__device_id__cabinets_put",
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "board_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Board Id"
+            }
+          },
+          {
+            "name": "device_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Device Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MonitorRooms"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MonitorRooms"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/admin/display/boards/{board_id}/devices": {
       "get": {
         "tags": [
@@ -37317,7 +40448,7 @@
           "admin"
         ],
         "summary": "Test Display Board",
-        "description": "Тестировать табло",
+        "description": "Проверить выбранное зарегистрированное устройство.",
         "operationId": "test_display_board_api_v1_admin_display_boards__board_id__test_post",
         "security": [
           {
@@ -37351,9 +40482,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "additionalProperties": true,
-                  "title": "Response Test Display Board Api V1 Admin Display Boards  Board Id  Test Post"
+                  "$ref": "#/components/schemas/DisplayTestResponse"
                 }
               }
             }
@@ -37402,9 +40531,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "additionalProperties": true,
-                  "title": "Response Get Display Stats Api V1 Admin Display Stats Get"
+                  "$ref": "#/components/schemas/DisplayStatsResponse"
                 }
               }
             }
@@ -37738,7 +40865,7 @@
               "application/json": {
                 "schema": {
                   "items": {
-                    "$ref": "#/components/schemas/SpecialtyVocabularyItem"
+                    "$ref": "#/components/schemas/SpecialtyCatalogItem"
                   },
                   "type": "array",
                   "title": "Response Admin List Medical Specialties Api V1 Admin Doctors Catalog Get"
@@ -37776,7 +40903,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/SpecialtyVocabularyItem"
+                  "$ref": "#/components/schemas/SpecialtyCatalogItem"
                 }
               }
             }
@@ -37828,9 +40955,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object",
-                "additionalProperties": true,
-                "title": "Payload"
+                "$ref": "#/components/schemas/SpecialtyCatalogUpdateIn"
               }
             }
           }
@@ -37841,7 +40966,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/SpecialtyVocabularyItem"
+                  "$ref": "#/components/schemas/SpecialtyCatalogItem"
                 }
               }
             }
@@ -60999,6 +64124,28 @@
             }
           },
           {
+            "name": "visit_ids",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "exclusiveMinimum": 0
+                  },
+                  "minItems": 1,
+                  "maxItems": 50
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Visit Ids"
+            }
+          },
+          {
             "name": "before_id",
             "in": "query",
             "required": false,
@@ -61527,6 +64674,38 @@
             }
           }
         }
+      }
+    },
+    "/api/v1/clinic/lab-physicians": {
+      "get": {
+        "tags": [
+          "clinic-management",
+          "lab-clinical-configuration"
+        ],
+        "summary": "Get Lab Physicians",
+        "description": "Available assignees for the clinical configuration editor only.",
+        "operationId": "get_lab_physicians_api_v1_clinic_lab_physicians_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/LabPhysicianOption"
+                  },
+                  "type": "array",
+                  "title": "Response Get Lab Physicians Api V1 Clinic Lab Physicians Get"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ]
       }
     },
     "/api/v1/clinic/lab-clinical-configurations": {
@@ -66910,64 +70089,6 @@
         }
       }
     },
-    "/api/v1/health": {
-      "get": {
-        "tags": [
-          "health",
-          "health"
-        ],
-        "summary": "Простой healthcheck + проверка БД",
-        "operationId": "get_health_api_v1_health_get",
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "additionalProperties": true,
-                  "type": "object",
-                  "title": "Response Get Health Api V1 Health Get"
-                }
-              }
-            }
-          },
-          "503": {
-            "description": "Database unavailable",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HealthUnavailable"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/status": {
-      "get": {
-        "tags": [
-          "health",
-          "health"
-        ],
-        "summary": "Короткий статус сервера",
-        "operationId": "get_status_api_v1_status_get",
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "additionalProperties": true,
-                  "type": "object",
-                  "title": "Response Get Status Api V1 Status Get"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/api/v1/observability/sla": {
       "get": {
         "tags": [
@@ -67048,373 +70169,6 @@
             }
           }
         }
-      }
-    },
-    "/api/v1/activation/issue": {
-      "post": {
-        "tags": [
-          "activation",
-          "activation"
-        ],
-        "summary": "Выдать новый ключ (Admin)",
-        "operationId": "activation_issue_api_v1_activation_issue_post",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ActivationIssueIn"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ActivationIssueOut"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "OAuth2PasswordBearer": []
-          }
-        ]
-      }
-    },
-    "/api/v1/activation/activate": {
-      "post": {
-        "tags": [
-          "activation",
-          "activation"
-        ],
-        "summary": "Активировать ключ на этом сервере",
-        "operationId": "activation_activate_api_v1_activation_activate_post",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ActivationActivateIn"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ActivationActivateOut"
-                }
-              }
-            }
-          },
-          "429": {
-            "description": "Activation attempt budget exceeded",
-            "headers": {
-              "Retry-After": {
-                "description": "Seconds until retry",
-                "schema": {
-                  "type": "string"
-                }
-              }
-            },
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {
-                    "detail": {
-                      "type": "string"
-                    }
-                  },
-                  "type": "object",
-                  "required": [
-                    "detail"
-                  ]
-                }
-              }
-            }
-          },
-          "503": {
-            "description": "Activation temporarily unavailable",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {
-                    "detail": {
-                      "type": "string"
-                    }
-                  },
-                  "type": "object",
-                  "required": [
-                    "detail"
-                  ]
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/activation/status": {
-      "get": {
-        "tags": [
-          "activation",
-          "activation"
-        ],
-        "summary": "Статус активации сервера",
-        "operationId": "activation_status_api_v1_activation_status_get",
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ActivationStatusOut"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/activation/list": {
-      "get": {
-        "tags": [
-          "activation",
-          "activation"
-        ],
-        "summary": "Список выданных ключей (Admin)",
-        "operationId": "activation_list_api_v1_activation_list_get",
-        "security": [
-          {
-            "OAuth2PasswordBearer": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "status",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "description": "issued|trial|active|expired|revoked",
-              "title": "Status"
-            },
-            "description": "issued|trial|active|expired|revoked"
-          },
-          {
-            "name": "key_like",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "description": "подстрока ключа",
-              "title": "Key Like"
-            },
-            "description": "подстрока ключа"
-          },
-          {
-            "name": "machine_hash",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Machine Hash"
-            }
-          },
-          {
-            "name": "limit",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "integer",
-              "maximum": 1000,
-              "minimum": 1,
-              "default": 100,
-              "title": "Limit"
-            }
-          },
-          {
-            "name": "offset",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "integer",
-              "minimum": 0,
-              "default": 0,
-              "title": "Offset"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ActivationListOut"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/activation/revoke": {
-      "post": {
-        "tags": [
-          "activation",
-          "activation"
-        ],
-        "summary": "Отозвать ключ (Admin)",
-        "operationId": "activation_revoke_api_v1_activation_revoke_post",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ActivationRevokeIn"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "additionalProperties": true,
-                  "type": "object",
-                  "title": "Response Activation Revoke Api V1 Activation Revoke Post"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "OAuth2PasswordBearer": []
-          }
-        ]
-      }
-    },
-    "/api/v1/activation/extend": {
-      "post": {
-        "tags": [
-          "activation",
-          "activation"
-        ],
-        "summary": "Продлить ключ (Admin)",
-        "operationId": "activation_extend_api_v1_activation_extend_post",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ActivationExtendIn"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "additionalProperties": true,
-                  "type": "object",
-                  "title": "Response Activation Extend Api V1 Activation Extend Post"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "OAuth2PasswordBearer": []
-          }
-        ]
       }
     },
     "/api/v1/setup/status": {
@@ -74711,1057 +77465,6 @@
                   "type": "object",
                   "additionalProperties": true,
                   "title": "Response Get Loyalty Analytics Api V1 Discount Benefits Analytics Loyalty Get"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/cashier/stats": {
-      "get": {
-        "tags": [
-          "cashier"
-        ],
-        "summary": "Get Cashier Stats",
-        "description": "Keep legacy UZS totals only when the full snapshot proves them.",
-        "operationId": "get_cashier_stats_api_v1_cashier_stats_get",
-        "security": [
-          {
-            "OAuth2PasswordBearer": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "date_from",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string",
-                  "format": "date"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "description": "Дата начала",
-              "title": "Date From"
-            },
-            "description": "Дата начала"
-          },
-          {
-            "name": "date_to",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string",
-                  "format": "date"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "description": "Дата окончания",
-              "title": "Date To"
-            },
-            "description": "Дата окончания"
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CashierStatsResponse"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/cashier/stats/by-currency": {
-      "get": {
-        "tags": [
-          "cashier"
-        ],
-        "summary": "Get Cashier Stats By Currency",
-        "description": "Return separate buckets; null amounts require explicit reconciliation.",
-        "operationId": "get_cashier_stats_by_currency_api_v1_cashier_stats_by_currency_get",
-        "security": [
-          {
-            "OAuth2PasswordBearer": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "date_from",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string",
-                  "format": "date"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "description": "Дата начала",
-              "title": "Date From"
-            },
-            "description": "Дата начала"
-          },
-          {
-            "name": "date_to",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string",
-                  "format": "date"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "description": "Дата окончания",
-              "title": "Date To"
-            },
-            "description": "Дата окончания"
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/DailyCurrencyStatItem"
-                  },
-                  "title": "Response Get Cashier Stats By Currency Api V1 Cashier Stats By Currency Get"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/cashier/stats/hourly": {
-      "get": {
-        "tags": [
-          "cashier"
-        ],
-        "summary": "Get Hourly Stats",
-        "description": "Получить почасовую статистику платежей за день.",
-        "operationId": "get_hourly_stats_api_v1_cashier_stats_hourly_get",
-        "security": [
-          {
-            "OAuth2PasswordBearer": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "target_date",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string",
-                  "format": "date"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "description": "Дата для статистики (по умолчанию сегодня)",
-              "title": "Target Date"
-            },
-            "description": "Дата для статистики (по умолчанию сегодня)"
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/HourlyStatItem"
-                  },
-                  "title": "Response Get Hourly Stats Api V1 Cashier Stats Hourly Get"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/cashier/stats/hourly/by-currency": {
-      "get": {
-        "tags": [
-          "cashier"
-        ],
-        "summary": "Get Hourly Stats By Currency",
-        "description": "Return only observed hours; unknown currency is explicitly null.",
-        "operationId": "get_hourly_stats_by_currency_api_v1_cashier_stats_hourly_by_currency_get",
-        "security": [
-          {
-            "OAuth2PasswordBearer": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "target_date",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string",
-                  "format": "date"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "description": "Дата статистики",
-              "title": "Target Date"
-            },
-            "description": "Дата статистики"
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/HourlyCurrencyStatItem"
-                  },
-                  "title": "Response Get Hourly Stats By Currency Api V1 Cashier Stats Hourly By Currency Get"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/cashier/pending-payments": {
-      "get": {
-        "tags": [
-          "cashier"
-        ],
-        "summary": "Get Pending Payments",
-        "description": "Получить список ожидающих оплаты записей/визитов.\n\nВАЖНО: Группировка по пациенту!\n- Один пациент = одна строка (карточка) со ВСЕМИ его неоплаченными услугами\n- Полностью оплаченные пациенты НЕ показываются (они в истории платежей)\n- Если у пациента есть неоплаченные услуги - все объединяются в один блок",
-        "operationId": "get_pending_payments_api_v1_cashier_pending_payments_get",
-        "security": [
-          {
-            "OAuth2PasswordBearer": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "date_from",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string",
-                  "format": "date"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "description": "Дата начала",
-              "title": "Date From"
-            },
-            "description": "Дата начала"
-          },
-          {
-            "name": "date_to",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string",
-                  "format": "date"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "description": "Дата окончания",
-              "title": "Date To"
-            },
-            "description": "Дата окончания"
-          },
-          {
-            "name": "search",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "description": "Поиск по ФИО пациента",
-              "title": "Search"
-            },
-            "description": "Поиск по ФИО пациента"
-          },
-          {
-            "name": "page",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "integer",
-              "minimum": 1,
-              "description": "Номер страницы",
-              "default": 1,
-              "title": "Page"
-            },
-            "description": "Номер страницы"
-          },
-          {
-            "name": "size",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "integer",
-              "maximum": 100,
-              "minimum": 1,
-              "description": "Размер страницы",
-              "default": 20,
-              "title": "Size"
-            },
-            "description": "Размер страницы"
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": true,
-                  "title": "Response Get Pending Payments Api V1 Cashier Pending Payments Get"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/cashier/payments": {
-      "get": {
-        "tags": [
-          "cashier"
-        ],
-        "summary": "Get Payments",
-        "description": "Получить историю платежей с пагинацией и поиском.",
-        "operationId": "get_payments_api_v1_cashier_payments_get",
-        "security": [
-          {
-            "OAuth2PasswordBearer": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "date_from",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string",
-                  "format": "date"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "description": "Дата начала",
-              "title": "Date From"
-            },
-            "description": "Дата начала"
-          },
-          {
-            "name": "date_to",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string",
-                  "format": "date"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "description": "Дата окончания",
-              "title": "Date To"
-            },
-            "description": "Дата окончания"
-          },
-          {
-            "name": "search",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "description": "Поиск по пациенту",
-              "title": "Search"
-            },
-            "description": "Поиск по пациенту"
-          },
-          {
-            "name": "status",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "description": "Фильтр по статусу (paid/pending/cancelled)",
-              "title": "Status"
-            },
-            "description": "Фильтр по статусу (paid/pending/cancelled)"
-          },
-          {
-            "name": "method",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "description": "Фильтр по методу оплаты (cash/card)",
-              "title": "Method"
-            },
-            "description": "Фильтр по методу оплаты (cash/card)"
-          },
-          {
-            "name": "page",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "integer",
-              "minimum": 1,
-              "description": "Номер страницы",
-              "default": 1,
-              "title": "Page"
-            },
-            "description": "Номер страницы"
-          },
-          {
-            "name": "size",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "integer",
-              "maximum": 100,
-              "minimum": 1,
-              "description": "Размер страницы",
-              "default": 20,
-              "title": "Size"
-            },
-            "description": "Размер страницы"
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/PaginatedResponse_PaymentHistoryItem_"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      },
-      "post": {
-        "tags": [
-          "cashier"
-        ],
-        "summary": "Create Payment",
-        "description": "Создать новый платеж.\n\nIdempotency (issue 3859): a request carrying ``client_request_id`` is\ndeduplicated server-side — a repeat with the same key replays the\nstored response of the original payment (200) instead of creating a\nsecond payment row. Keys are optional, so key-less callers keep the\nlegacy behavior.",
-        "operationId": "create_payment_api_v1_cashier_payments_post",
-        "security": [
-          {
-            "OAuth2PasswordBearer": []
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/CreatePaymentRequest"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/app__api__v1__endpoints__cashier___helpers__PaymentResponse"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/cashier/payments/grouped": {
-      "post": {
-        "tags": [
-          "cashier"
-        ],
-        "summary": "Create Grouped Payment",
-        "description": "Create cashier payments for a grouped pending-payment row.\n\nAllocation is backend-owned: visits must belong to one patient, amount is\nallocated oldest visit first by remaining backend-calculated debt, and\noverpay is rejected instead of being assigned to an arbitrary visit.\n\nIdempotency (issue 3859): a request carrying ``client_request_id`` is\ndeduplicated server-side — a repeat with the same key replays the\nstored response of the original allocation (200) instead of\nallocating a second time. Keys are optional, so key-less callers keep\nthe legacy behavior.",
-        "operationId": "create_grouped_payment_api_v1_cashier_payments_grouped_post",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/CreateGroupedPaymentRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/GroupedPaymentResponse"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "OAuth2PasswordBearer": []
-          }
-        ]
-      }
-    },
-    "/api/v1/cashier/payments/export": {
-      "get": {
-        "tags": [
-          "cashier"
-        ],
-        "summary": "Export Payments",
-        "description": "Экспорт всех платежей за период в CSV.\n\nNOTE: This route MUST be registered BEFORE /payments/{payment_id} to avoid\nthe parametric route shadowing this static route. See test_openapi_contract.py\ntest_published_fastapi_routes_do_not_shadow_static_paths_across_routers.",
-        "operationId": "export_payments_api_v1_cashier_payments_export_get",
-        "security": [
-          {
-            "OAuth2PasswordBearer": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "date_from",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string",
-                  "format": "date"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "description": "Дата начала",
-              "title": "Date From"
-            },
-            "description": "Дата начала"
-          },
-          {
-            "name": "date_to",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string",
-                  "format": "date"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "description": "Дата окончания",
-              "title": "Date To"
-            },
-            "description": "Дата окончания"
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": true,
-                  "title": "Response Export Payments Api V1 Cashier Payments Export Get"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/cashier/payments/{payment_id}": {
-      "get": {
-        "tags": [
-          "cashier"
-        ],
-        "summary": "Get Payment By Id",
-        "description": "Получить платеж по ID.",
-        "operationId": "get_payment_by_id_api_v1_cashier_payments__payment_id__get",
-        "security": [
-          {
-            "OAuth2PasswordBearer": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "payment_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "title": "Payment Id"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/app__api__v1__endpoints__cashier___helpers__PaymentResponse"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/cashier/payments/{payment_id}/cancel": {
-      "post": {
-        "tags": [
-          "cashier"
-        ],
-        "summary": "Cancel Payment",
-        "description": "Отменить платеж.",
-        "operationId": "cancel_payment_api_v1_cashier_payments__payment_id__cancel_post",
-        "security": [
-          {
-            "OAuth2PasswordBearer": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "payment_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "title": "Payment Id"
-            }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/CancelPaymentRequest"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": true,
-                  "title": "Response Cancel Payment Api V1 Cashier Payments  Payment Id  Cancel Post"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/cashier/payments/{payment_id}/confirm": {
-      "post": {
-        "tags": [
-          "cashier"
-        ],
-        "summary": "Confirm Payment",
-        "description": "Вручную подтвердить платеж.",
-        "operationId": "confirm_payment_api_v1_cashier_payments__payment_id__confirm_post",
-        "security": [
-          {
-            "OAuth2PasswordBearer": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "payment_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "title": "Payment Id"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": true,
-                  "title": "Response Confirm Payment Api V1 Cashier Payments  Payment Id  Confirm Post"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/cashier/payments/{payment_id}/refund": {
-      "post": {
-        "tags": [
-          "cashier"
-        ],
-        "summary": "Refund Payment",
-        "description": "Частичный или полный возврат кассового платежа с постоянным ключом операции.",
-        "operationId": "refund_payment_api_v1_cashier_payments__payment_id__refund_post",
-        "security": [
-          {
-            "OAuth2PasswordBearer": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "payment_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "title": "Payment Id"
-            }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/RefundRequest"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/RefundResponse"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/cashier/visits/{visit_id}/mark-paid": {
-      "post": {
-        "tags": [
-          "cashier"
-        ],
-        "summary": "Mark Visit As Paid",
-        "description": "Отметить визит как оплаченный.\nСоздаёт платёж на остаток задолженности по визиту.",
-        "operationId": "mark_visit_as_paid_api_v1_cashier_visits__visit_id__mark_paid_post",
-        "security": [
-          {
-            "OAuth2PasswordBearer": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "visit_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "title": "Visit Id"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": true,
-                  "title": "Response Mark Visit As Paid Api V1 Cashier Visits  Visit Id  Mark Paid Post"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/cashier/payments/{payment_id}/receipt": {
-      "get": {
-        "tags": [
-          "cashier"
-        ],
-        "summary": "Get Payment Receipt",
-        "description": "Генерация PDF-чека для платежа.",
-        "operationId": "get_payment_receipt_api_v1_cashier_payments__payment_id__receipt_get",
-        "security": [
-          {
-            "OAuth2PasswordBearer": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "payment_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "title": "Payment Id"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "additionalProperties": true,
-                  "title": "Response Get Payment Receipt Api V1 Cashier Payments  Payment Id  Receipt Get"
                 }
               }
             }
@@ -84442,6 +86145,44 @@
         "type": "object",
         "title": "AppointmentUpdate"
       },
+      "ApproveMonitor": {
+        "properties": {
+          "device_name": {
+            "type": "string",
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Device Name"
+          },
+          "cabinets": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "maxItems": 100,
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cabinets"
+          },
+          "verification_code": {
+            "type": "string",
+            "pattern": "^[0-9]{6}$",
+            "title": "Verification Code"
+          }
+        },
+        "type": "object",
+        "required": [
+          "device_name",
+          "cabinets",
+          "verification_code"
+        ],
+        "title": "ApproveMonitor"
+      },
       "ApproveRegistrarBenefitRequest": {
         "properties": {
           "invoice_id": {
@@ -84478,6 +86219,32 @@
         ],
         "title": "AssignRoleRequest"
       },
+      "Assignment": {
+        "properties": {
+          "queue_resource_id": {
+            "type": "integer",
+            "exclusiveMinimum": 0.0,
+            "title": "Queue Resource Id"
+          },
+          "doctor_id": {
+            "type": "integer",
+            "exclusiveMinimum": 0.0,
+            "title": "Doctor Id"
+          },
+          "active": {
+            "type": "boolean",
+            "title": "Active"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "queue_resource_id",
+          "doctor_id",
+          "active"
+        ],
+        "title": "Assignment"
+      },
       "AssignmentStatsResponse": {
         "properties": {
           "date": {
@@ -84510,6 +86277,30 @@
           "pending_processing"
         ],
         "title": "AssignmentStatsResponse"
+      },
+      "Assignments": {
+        "properties": {
+          "doctors": {
+            "items": {
+              "$ref": "#/components/schemas/Person"
+            },
+            "type": "array",
+            "title": "Doctors"
+          },
+          "rooms": {
+            "items": {
+              "$ref": "#/components/schemas/Room"
+            },
+            "type": "array",
+            "title": "Rooms"
+          }
+        },
+        "type": "object",
+        "required": [
+          "doctors",
+          "rooms"
+        ],
+        "title": "Assignments"
       },
       "AuditOut": {
         "properties": {
@@ -88846,6 +90637,26 @@
       },
       "CartRequest": {
         "properties": {
+          "diagnostic_referral_id": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Diagnostic Referral Id"
+          },
+          "additional_diagnostic_referral_ids": {
+            "items": {
+              "type": "integer",
+              "exclusiveMinimum": 0.0
+            },
+            "type": "array",
+            "title": "Additional Diagnostic Referral Ids"
+          },
           "patient_id": {
             "type": "integer",
             "title": "Patient Id"
@@ -88979,6 +90790,82 @@
           "print_tickets"
         ],
         "title": "CartResponse"
+      },
+      "CashierReceiptCheck": {
+        "properties": {
+          "client_request_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Client Request Id"
+          },
+          "endpoint": {
+            "type": "string",
+            "enum": [
+              "single",
+              "grouped"
+            ],
+            "title": "Endpoint"
+          },
+          "patient_id": {
+            "type": "integer",
+            "exclusiveMinimum": 0.0,
+            "title": "Patient Id"
+          },
+          "visit_ids": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "minItems": 1,
+            "title": "Visit Ids"
+          },
+          "amount": {
+            "anyOf": [
+              {
+                "type": "number",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "title": "Amount"
+          },
+          "method": {
+            "type": "string",
+            "enum": [
+              "cash",
+              "card"
+            ],
+            "title": "Method"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "client_request_id",
+          "endpoint",
+          "patient_id",
+          "visit_ids",
+          "amount",
+          "method"
+        ],
+        "title": "CashierReceiptCheck",
+        "description": "The exact original payment intent, with no receipt or patient details."
+      },
+      "CashierReceiptStatus": {
+        "properties": {
+          "confirmed": {
+            "type": "boolean",
+            "title": "Confirmed"
+          }
+        },
+        "type": "object",
+        "required": [
+          "confirmed"
+        ],
+        "title": "CashierReceiptStatus",
+        "description": "False means no matching committed receipt is visible yet."
       },
       "CashierStatsResponse": {
         "properties": {
@@ -89317,6 +91204,34 @@
         "title": "ChatSessionResponse",
         "description": "Ответ с информацией о сессии"
       },
+      "Check": {
+        "properties": {
+          "code": {
+            "type": "string",
+            "title": "Code"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "warning",
+              "blocked"
+            ],
+            "title": "Status"
+          },
+          "count": {
+            "type": "integer",
+            "title": "Count"
+          }
+        },
+        "type": "object",
+        "required": [
+          "code",
+          "status",
+          "count"
+        ],
+        "title": "Check"
+      },
       "CleanupResponse": {
         "properties": {
           "success": {
@@ -89434,6 +91349,53 @@
         },
         "type": "object",
         "title": "ClickConfig"
+      },
+      "ClinicDay": {
+        "properties": {
+          "day": {
+            "type": "string",
+            "format": "date",
+            "title": "Day"
+          },
+          "timezone": {
+            "type": "string",
+            "title": "Timezone"
+          },
+          "refresh_after_seconds": {
+            "type": "integer",
+            "title": "Refresh After Seconds"
+          }
+        },
+        "type": "object",
+        "required": [
+          "day",
+          "timezone",
+          "refresh_after_seconds"
+        ],
+        "title": "ClinicDay"
+      },
+      "ClinicInfo": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "timezone": {
+            "type": "string",
+            "title": "Timezone"
+          },
+          "currency": {
+            "type": "string",
+            "title": "Currency"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "timezone",
+          "currency"
+        ],
+        "title": "ClinicInfo"
       },
       "ClinicQRTokenGenerateRequest": {
         "properties": {
@@ -90382,6 +92344,59 @@
           "visit_time"
         ],
         "title": "ConfirmationResponse"
+      },
+      "ConfirmationResultRequest": {
+        "properties": {
+          "receipt_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-f0-9]{32}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Receipt Id"
+          },
+          "token": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 128,
+                "minLength": 10
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Token"
+          }
+        },
+        "type": "object",
+        "title": "ConfirmationResultRequest",
+        "description": "Use the random page locator OR the original invitation, never both."
+      },
+      "ConfirmationResultResponse": {
+        "properties": {
+          "receipt_id": {
+            "type": "string",
+            "title": "Receipt Id"
+          },
+          "queue_numbers": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Queue Numbers"
+          }
+        },
+        "type": "object",
+        "required": [
+          "receipt_id",
+          "queue_numbers"
+        ],
+        "title": "ConfirmationResultResponse"
       },
       "ConversationListResponse": {
         "properties": {
@@ -91713,6 +93728,34 @@
               }
             ],
             "title": "Service Category Code"
+          },
+          "service_kind": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "doctor",
+                  "resource"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Service Kind"
+          },
+          "queue_tag": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 32,
+                "pattern": "^[a-z][a-z0-9_]*$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Queue Tag"
           }
         },
         "type": "object",
@@ -93867,6 +95910,20 @@
               }
             ],
             "title": "Rotated At"
+          },
+          "cabinets": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cabinets"
           }
         },
         "type": "object",
@@ -94141,36 +96198,169 @@
         "type": "object",
         "title": "DisplayBoardUpdate"
       },
-      "DisplayTestRequest": {
+      "DisplayProfileStats": {
         "properties": {
-          "test_type": {
-            "type": "string",
-            "maxLength": 50,
-            "title": "Test Type",
-            "description": "Test type: call, announcement, etc.",
-            "default": "call"
-          },
-          "board_ids": {
+          "calls": {
             "anyOf": [
               {
-                "items": {
-                  "type": "integer"
-                },
-                "type": "array",
-                "maxItems": 50
+                "type": "integer"
               },
               {
                 "type": "null"
               }
             ],
-            "title": "Board Ids",
-            "description": "Specific board IDs to test"
+            "title": "Calls"
+          },
+          "announcements": {
+            "type": "integer",
+            "title": "Announcements"
+          },
+          "uptime": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Uptime"
           }
         },
-        "additionalProperties": true,
         "type": "object",
+        "required": [
+          "calls",
+          "announcements",
+          "uptime"
+        ],
+        "title": "DisplayProfileStats"
+      },
+      "DisplayStatsResponse": {
+        "properties": {
+          "total_boards": {
+            "type": "integer",
+            "title": "Total Boards"
+          },
+          "active_boards": {
+            "type": "integer",
+            "title": "Active Boards"
+          },
+          "total_calls_today": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total Calls Today"
+          },
+          "total_announcements": {
+            "type": "integer",
+            "title": "Total Announcements"
+          },
+          "total_banners": {
+            "type": "integer",
+            "title": "Total Banners"
+          },
+          "uptime_percentage": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Uptime Percentage"
+          },
+          "by_board": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/DisplayProfileStats"
+            },
+            "type": "object",
+            "title": "By Board"
+          }
+        },
+        "type": "object",
+        "required": [
+          "total_boards",
+          "active_boards",
+          "total_calls_today",
+          "total_announcements",
+          "total_banners",
+          "uptime_percentage",
+          "by_board"
+        ],
+        "title": "DisplayStatsResponse"
+      },
+      "DisplayTestRequest": {
+        "properties": {
+          "device_id": {
+            "type": "integer",
+            "exclusiveMinimum": 0.0,
+            "title": "Device Id"
+          },
+          "test_type": {
+            "type": "string",
+            "enum": [
+              "call",
+              "announcement"
+            ],
+            "title": "Test Type",
+            "default": "call"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "device_id"
+        ],
         "title": "DisplayTestRequest",
         "description": "Request body for POST /display/boards/{board_id}/test."
+      },
+      "DisplayTestResponse": {
+        "properties": {
+          "test_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Test Id"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "displayed",
+              "busy",
+              "unconfirmed",
+              "dispatch_failed"
+            ],
+            "title": "Status"
+          },
+          "audio_status": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "started",
+                  "blocked",
+                  "disabled",
+                  "unavailable"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Audio Status"
+          }
+        },
+        "type": "object",
+        "required": [
+          "test_id",
+          "status"
+        ],
+        "title": "DisplayTestResponse"
       },
       "DoctorContext": {
         "properties": {
@@ -94963,6 +97153,19 @@
             "type": "boolean",
             "title": "Can Complete"
           },
+          "completion_policy": {
+            "type": "string",
+            "enum": [
+              "optional",
+              "saved",
+              "signed"
+            ],
+            "title": "Completion Policy"
+          },
+          "emr_requirement_met": {
+            "type": "boolean",
+            "title": "Emr Requirement Met"
+          },
           "can_notify_diagnostics_return": {
             "type": "boolean",
             "title": "Can Notify Diagnostics Return"
@@ -94994,6 +97197,8 @@
           "can_no_show",
           "can_send_to_diagnostics",
           "can_complete",
+          "completion_policy",
+          "emr_requirement_met",
           "can_notify_diagnostics_return",
           "can_mark_incomplete",
           "can_restore_next"
@@ -103897,6 +106102,24 @@
         ],
         "title": "LabCriticalFindingOut"
       },
+      "LabGrantResponse": {
+        "properties": {
+          "permission_id": {
+            "type": "integer",
+            "title": "Permission Id"
+          },
+          "override_id": {
+            "type": "integer",
+            "title": "Override Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "permission_id",
+          "override_id"
+        ],
+        "title": "LabGrantResponse"
+      },
       "LabImportBatch": {
         "properties": {
           "source": {
@@ -104690,6 +106913,36 @@
           "reason"
         ],
         "title": "LabOrderedTestCancellation"
+      },
+      "LabPhysicianOption": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "username": {
+            "type": "string",
+            "title": "Username"
+          },
+          "full_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Full Name"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "username",
+          "full_name"
+        ],
+        "title": "LabPhysicianOption"
       },
       "LabQCEvidenceOut": {
         "properties": {
@@ -110992,6 +113245,32 @@
         "title": "MobileTelegramSelfTestResponse",
         "description": "Concrete response contract for the mobile self-test endpoint."
       },
+      "MonitorRooms": {
+        "properties": {
+          "cabinets": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "maxItems": 100,
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cabinets"
+          }
+        },
+        "type": "object",
+        "required": [
+          "cabinets"
+        ],
+        "title": "MonitorRooms",
+        "description": "Explicit null opts into the whole hall. An empty selection is invalid."
+      },
       "MonitoringThresholds": {
         "properties": {
           "cpu_usage": {
@@ -111213,6 +113492,39 @@
           "qr_code_base64"
         ],
         "title": "MorningPosterResponse"
+      },
+      "NameCandidate": {
+        "properties": {
+          "doctor_id": {
+            "type": "integer",
+            "title": "Doctor Id"
+          },
+          "user_id": {
+            "type": "integer",
+            "title": "User Id"
+          },
+          "username": {
+            "type": "string",
+            "title": "Username"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "specialty": {
+            "type": "string",
+            "title": "Specialty"
+          }
+        },
+        "type": "object",
+        "required": [
+          "doctor_id",
+          "user_id",
+          "username",
+          "name",
+          "specialty"
+        ],
+        "title": "NameCandidate"
       },
       "NonDoctorUserCreateRequest": {
         "properties": {
@@ -112132,6 +114444,30 @@
           "by_severity"
         ],
         "title": "NotificationUnreadCountResponse"
+      },
+      "NurseInactiveQueueDetail": {
+        "properties": {
+          "detail": {
+            "type": "string",
+            "title": "Detail"
+          },
+          "code": {
+            "type": "string",
+            "const": "station_queue_inactive",
+            "title": "Code",
+            "default": "station_queue_inactive"
+          },
+          "queue_resource_id": {
+            "type": "integer",
+            "title": "Queue Resource Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "detail",
+          "queue_resource_id"
+        ],
+        "title": "NurseInactiveQueueDetail"
       },
       "NurseServingCallNextResponse": {
         "properties": {
@@ -113784,12 +116120,45 @@
         ],
         "title": "OnboardingSearchResponse"
       },
+      "Order": {
+        "properties": {
+          "source_visit_id": {
+            "type": "integer",
+            "exclusiveMinimum": 0.0,
+            "title": "Source Visit Id"
+          },
+          "service_id": {
+            "type": "integer",
+            "exclusiveMinimum": 0.0,
+            "title": "Service Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "source_visit_id",
+          "service_id"
+        ],
+        "title": "Order"
+      },
       "PWAConfirmRequest": {
         "properties": {
           "token": {
             "type": "string",
             "minLength": 10,
             "title": "Token"
+          },
+          "receipt_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-f0-9]{32}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Receipt Id"
           },
           "patient_phone": {
             "anyOf": [
@@ -113906,6 +116275,48 @@
           "pages"
         ],
         "title": "PaginatedResponse[PaymentHistoryItem]"
+      },
+      "PairingCode": {
+        "properties": {
+          "verification_code": {
+            "type": "string",
+            "title": "Verification Code"
+          },
+          "expires_in": {
+            "type": "integer",
+            "title": "Expires In"
+          }
+        },
+        "type": "object",
+        "required": [
+          "verification_code",
+          "expires_in"
+        ],
+        "title": "PairingCode"
+      },
+      "PairingStatus": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "board_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Board Name"
+          }
+        },
+        "type": "object",
+        "required": [
+          "status"
+        ],
+        "title": "PairingStatus"
       },
       "PasswordChangeRequest": {
         "properties": {
@@ -116500,6 +118911,11 @@
       },
       "PaymentHistoryItem": {
         "properties": {
+          "refund_requires_selection": {
+            "type": "boolean",
+            "title": "Refund Requires Selection",
+            "default": false
+          },
           "id": {
             "type": "integer",
             "title": "Id"
@@ -116523,9 +118939,27 @@
             ],
             "title": "Visit Id"
           },
+          "services_names": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Services Names",
+            "description": "Наименования услуг визита в порядке добавления, без распределения суммы платежа."
+          },
           "amount": {
             "type": "string",
             "title": "Amount"
+          },
+          "refunded_amount": {
+            "type": "string",
+            "title": "Refunded Amount",
+            "default": "0"
+          },
+          "refundable_amount": {
+            "type": "string",
+            "title": "Refundable Amount",
+            "default": "0"
           },
           "currency": {
             "anyOf": [
@@ -117351,6 +119785,101 @@
         "title": "PaymentStatusResponse",
         "description": "Ответ на запрос статуса платежа"
       },
+      "Pending": {
+        "properties": {
+          "source_visit_id": {
+            "type": "integer",
+            "exclusiveMinimum": 0.0,
+            "title": "Source Visit Id"
+          },
+          "service_id": {
+            "type": "integer",
+            "exclusiveMinimum": 0.0,
+            "title": "Service Id"
+          },
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "repeat_of_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Repeat Of Id"
+          },
+          "patient_id": {
+            "type": "integer",
+            "title": "Patient Id"
+          },
+          "patient_name": {
+            "type": "string",
+            "title": "Patient Name"
+          },
+          "service_name": {
+            "type": "string",
+            "title": "Service Name"
+          },
+          "queue_tag": {
+            "type": "string",
+            "title": "Queue Tag"
+          },
+          "price": {
+            "type": "string",
+            "title": "Price"
+          },
+          "currency": {
+            "type": "string",
+            "title": "Currency"
+          },
+          "visit_date": {
+            "type": "string",
+            "format": "date",
+            "title": "Visit Date"
+          },
+          "queue_resource_id": {
+            "type": "integer",
+            "title": "Queue Resource Id"
+          },
+          "unavailable_reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "service",
+                  "room",
+                  "release",
+                  "active_ticket"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unavailable Reason"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "source_visit_id",
+          "service_id",
+          "id",
+          "patient_id",
+          "patient_name",
+          "service_name",
+          "queue_tag",
+          "price",
+          "currency",
+          "visit_date",
+          "queue_resource_id"
+        ],
+        "title": "Pending"
+      },
       "PermissionOverrideRequest": {
         "properties": {
           "user_id": {
@@ -117448,6 +119977,24 @@
           "is_active"
         ],
         "title": "PermissionResponse"
+      },
+      "Person": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "name"
+        ],
+        "title": "Person"
       },
       "PhoneResetErrorResponse": {
         "properties": {
@@ -125864,6 +128411,109 @@
         "title": "QuickTicketRequest",
         "description": "Схема для быстрой печати талона"
       },
+      "Readiness": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "title": "Key"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "doctor",
+              "resource",
+              "unresolved"
+            ],
+            "title": "Kind"
+          },
+          "active": {
+            "type": "boolean",
+            "title": "Active"
+          },
+          "doctors": {
+            "type": "integer",
+            "title": "Doctors"
+          },
+          "resources": {
+            "type": "integer",
+            "title": "Resources"
+          },
+          "nurses": {
+            "type": "integer",
+            "title": "Nurses"
+          },
+          "services": {
+            "type": "integer",
+            "title": "Services"
+          },
+          "bookable": {
+            "type": "integer",
+            "title": "Bookable"
+          },
+          "registration_ready": {
+            "type": "boolean",
+            "title": "Registration Ready"
+          },
+          "service_ready": {
+            "type": "boolean",
+            "title": "Service Ready"
+          },
+          "result_ready": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Result Ready"
+          },
+          "qr_ready": {
+            "type": "boolean",
+            "title": "Qr Ready"
+          },
+          "issues": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Issues"
+          },
+          "service_issues": {
+            "additionalProperties": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "type": "object",
+            "title": "Service Issues"
+          }
+        },
+        "type": "object",
+        "required": [
+          "key",
+          "title",
+          "kind",
+          "active",
+          "doctors",
+          "resources",
+          "nurses",
+          "services",
+          "bookable",
+          "registration_ready",
+          "service_ready",
+          "result_ready",
+          "qr_ready",
+          "issues"
+        ],
+        "title": "Readiness"
+      },
       "ReadinessResponse": {
         "properties": {
           "ready": {
@@ -126047,6 +128697,28 @@
         ],
         "title": "RedeemPointsRequest"
       },
+      "Referral": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "confirmed"
+            ],
+            "title": "Status"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "status"
+        ],
+        "title": "Referral"
+      },
       "RefreshTokenRequest": {
         "properties": {
           "refresh_token": {
@@ -126091,8 +128763,84 @@
         "title": "RefreshTokenResponse",
         "description": "Схема для ответа обновления токена"
       },
+      "RefundLine": {
+        "properties": {
+          "visit_service_id": {
+            "type": "integer",
+            "title": "Visit Service Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "line_total": {
+            "type": "string",
+            "title": "Line Total"
+          },
+          "refundable_amount": {
+            "type": "string",
+            "title": "Refundable Amount"
+          }
+        },
+        "type": "object",
+        "required": [
+          "visit_service_id",
+          "name",
+          "line_total",
+          "refundable_amount"
+        ],
+        "title": "RefundLine"
+      },
+      "RefundOptions": {
+        "properties": {
+          "payment_id": {
+            "type": "integer",
+            "title": "Payment Id"
+          },
+          "remaining_amount": {
+            "type": "string",
+            "title": "Remaining Amount"
+          },
+          "requires_selection": {
+            "type": "boolean",
+            "title": "Requires Selection"
+          },
+          "lines": {
+            "items": {
+              "$ref": "#/components/schemas/RefundLine"
+            },
+            "type": "array",
+            "title": "Lines"
+          }
+        },
+        "type": "object",
+        "required": [
+          "payment_id",
+          "remaining_amount",
+          "requires_selection",
+          "lines"
+        ],
+        "title": "RefundOptions"
+      },
       "RefundRequest": {
         "properties": {
+          "visit_service_id": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Visit Service Id"
+          },
+          "whole_remaining": {
+            "type": "boolean",
+            "title": "Whole Remaining",
+            "default": false
+          },
           "amount": {
             "anyOf": [
               {
@@ -126268,6 +129016,22 @@
       },
       "RefundResponse": {
         "properties": {
+          "visit_service_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Visit Service Id"
+          },
+          "whole_remaining": {
+            "type": "boolean",
+            "title": "Whole Remaining",
+            "default": false
+          },
           "id": {
             "type": "integer",
             "title": "Id"
@@ -127631,6 +130395,83 @@
         ],
         "title": "RepeatEligibilityPreviewResponse"
       },
+      "RepeatOrder": {
+        "properties": {
+          "source_visit_id": {
+            "type": "integer",
+            "exclusiveMinimum": 0.0,
+            "title": "Source Visit Id"
+          },
+          "patient_id": {
+            "type": "integer",
+            "exclusiveMinimum": 0.0,
+            "title": "Patient Id"
+          },
+          "expected_version": {
+            "type": "integer",
+            "exclusiveMinimum": 0.0,
+            "title": "Expected Version"
+          },
+          "repeat_reason": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Repeat Reason"
+          },
+          "request_id": {
+            "type": "string",
+            "format": "uuid4",
+            "title": "Request Id"
+          },
+          "confirm": {
+            "type": "boolean",
+            "title": "Confirm"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "source_visit_id",
+          "patient_id",
+          "expected_version",
+          "repeat_reason",
+          "request_id",
+          "confirm"
+        ],
+        "title": "RepeatOrder"
+      },
+      "RepeatReferral": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "confirmed"
+            ],
+            "title": "Status"
+          },
+          "repeat_of_id": {
+            "type": "integer",
+            "title": "Repeat Of Id"
+          },
+          "repeat_version": {
+            "type": "integer",
+            "title": "Repeat Version"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "status",
+          "repeat_of_id",
+          "repeat_version"
+        ],
+        "title": "RepeatReferral"
+      },
       "ReportResponse": {
         "properties": {
           "success": {
@@ -127957,6 +130798,189 @@
         "title": "RestoreToNextRequest",
         "description": "Запрос на восстановление пациента следующим в очереди"
       },
+      "Result": {
+        "properties": {
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          },
+          "visit_id": {
+            "type": "integer",
+            "title": "Visit Id"
+          },
+          "patient_id": {
+            "type": "integer",
+            "title": "Patient Id"
+          },
+          "patient_name": {
+            "type": "string",
+            "title": "Patient Name"
+          },
+          "service_name": {
+            "type": "string",
+            "title": "Service Name"
+          },
+          "version": {
+            "type": "integer",
+            "title": "Version"
+          },
+          "conclusion": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Conclusion"
+          },
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "source_visit_id": {
+            "type": "integer",
+            "title": "Source Visit Id"
+          },
+          "repeat_of_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Repeat Of Id"
+          },
+          "repeat_version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Repeat Version"
+          },
+          "repeat_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Repeat Reason"
+          },
+          "next_referral_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Referral Id"
+          },
+          "can_repeat": {
+            "type": "boolean",
+            "title": "Can Repeat",
+            "default": false
+          },
+          "signed_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Signed At"
+          },
+          "acknowledged": {
+            "type": "boolean",
+            "title": "Acknowledged"
+          },
+          "execution_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Execution Id"
+          },
+          "signed_by": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Signed By"
+          },
+          "signed_by_user_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Signed By User Id"
+          },
+          "lab_order_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lab Order Id"
+          },
+          "lab_report_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lab Report Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "visit_id",
+          "patient_id",
+          "patient_name",
+          "service_name",
+          "version",
+          "conclusion",
+          "id",
+          "source_visit_id",
+          "signed_at",
+          "acknowledged",
+          "execution_id",
+          "signed_by"
+        ],
+        "title": "Result"
+      },
       "ReviewedPrescriptionText": {
         "properties": {
           "expected_token": {
@@ -128161,6 +131185,32 @@
         "type": "object",
         "title": "RoleUpdate",
         "description": "Schema for updating a role"
+      },
+      "Room": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "doctor_ids": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array",
+            "title": "Doctor Ids"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "doctor_ids"
+        ],
+        "title": "Room"
       },
       "SMSProviderInfo": {
         "properties": {
@@ -128878,6 +131928,26 @@
         ],
         "title": "SecurityStatsResponse",
         "description": "Статистика безопасности"
+      },
+      "Selection": {
+        "properties": {
+          "selected": {
+            "items": {
+              "type": "string",
+              "maxLength": 128,
+              "minLength": 1
+            },
+            "type": "array",
+            "maxItems": 500,
+            "title": "Selected"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "selected"
+        ],
+        "title": "Selection"
       },
       "SendAppointmentReminderIntegrationRequest": {
         "properties": {
@@ -131586,6 +134656,28 @@
         ],
         "title": "SetupStatusOut"
       },
+      "Sign": {
+        "properties": {
+          "expected_version": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Expected Version"
+          },
+          "conclusion": {
+            "type": "string",
+            "maxLength": 20000,
+            "minLength": 1,
+            "title": "Conclusion"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "expected_version",
+          "conclusion"
+        ],
+        "title": "Sign"
+      },
       "SimulatorCheckOut": {
         "properties": {
           "version_id": {
@@ -131628,6 +134720,16 @@
       },
       "SpecialtyCatalogCreateIn": {
         "properties": {
+          "completion_policy": {
+            "type": "string",
+            "enum": [
+              "optional",
+              "saved",
+              "signed"
+            ],
+            "title": "Completion Policy",
+            "default": "saved"
+          },
           "code": {
             "type": "string",
             "maxLength": 100,
@@ -131681,6 +134783,165 @@
           "title_ru"
         ],
         "title": "SpecialtyCatalogCreateIn"
+      },
+      "SpecialtyCatalogItem": {
+        "properties": {
+          "code": {
+            "type": "string",
+            "title": "Code"
+          },
+          "title_ru": {
+            "type": "string",
+            "title": "Title Ru"
+          },
+          "title_uz": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title Uz"
+          },
+          "title_en": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title En"
+          },
+          "active": {
+            "type": "boolean",
+            "title": "Active"
+          },
+          "sort_order": {
+            "type": "integer",
+            "title": "Sort Order"
+          },
+          "completion_policy": {
+            "type": "string",
+            "enum": [
+              "optional",
+              "saved",
+              "signed"
+            ],
+            "title": "Completion Policy"
+          },
+          "policy_version": {
+            "type": "integer",
+            "title": "Policy Version"
+          }
+        },
+        "type": "object",
+        "required": [
+          "code",
+          "title_ru",
+          "active",
+          "sort_order",
+          "completion_policy",
+          "policy_version"
+        ],
+        "title": "SpecialtyCatalogItem"
+      },
+      "SpecialtyCatalogUpdateIn": {
+        "properties": {
+          "completion_policy": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "optional",
+                  "saved",
+                  "signed"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Completion Policy"
+          },
+          "policy_version": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Policy Version"
+          },
+          "title_ru": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title Ru"
+          },
+          "title_uz": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title Uz"
+          },
+          "title_en": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title En"
+          },
+          "active": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Active"
+          },
+          "sort_order": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sort Order"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "SpecialtyCatalogUpdateIn"
       },
       "SpecialtyVocabularyItem": {
         "properties": {
@@ -131934,6 +135195,100 @@
         ],
         "title": "StructuredErrorResponse",
         "description": "Structured error response for batch operations.\n\nReturned as HTTP 400 detail when error_code is present (e.g.\nambiguous_entry_id, entry_not_found). When error_code is None,\nthe detail is a plain string for backward compatibility."
+      },
+      "Study": {
+        "properties": {
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          },
+          "visit_id": {
+            "type": "integer",
+            "title": "Visit Id"
+          },
+          "patient_id": {
+            "type": "integer",
+            "title": "Patient Id"
+          },
+          "patient_name": {
+            "type": "string",
+            "title": "Patient Name"
+          },
+          "service_name": {
+            "type": "string",
+            "title": "Service Name"
+          },
+          "version": {
+            "type": "integer",
+            "title": "Version"
+          },
+          "conclusion": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Conclusion"
+          },
+          "execution_id": {
+            "type": "integer",
+            "title": "Execution Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "visit_id",
+          "patient_id",
+          "patient_name",
+          "service_name",
+          "version",
+          "conclusion",
+          "execution_id"
+        ],
+        "title": "Study"
+      },
+      "StudyService": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "queue_tag": {
+            "type": "string",
+            "title": "Queue Tag"
+          },
+          "price": {
+            "type": "string",
+            "title": "Price"
+          },
+          "currency": {
+            "type": "string",
+            "title": "Currency"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "queue_tag",
+          "price",
+          "currency"
+        ],
+        "title": "StudyService"
       },
       "SuggestICD10IntegrationRequest": {
         "properties": {
@@ -136085,6 +139440,13 @@
       },
       "UserPermissionsResponse": {
         "properties": {
+          "lab_grants": {
+            "items": {
+              "$ref": "#/components/schemas/LabGrantResponse"
+            },
+            "type": "array",
+            "title": "Lab Grants"
+          },
           "user_id": {
             "type": "integer",
             "title": "User Id"
@@ -137569,6 +140931,19 @@
       },
       "UserUpdateRequest": {
         "properties": {
+          "repair_doctor_name": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Repair Doctor Name",
+            "description": "Only fill a blank account name for this private Doctor from the reviewed profile."
+          },
           "username": {
             "anyOf": [
               {
@@ -137743,6 +141118,21 @@
           "method"
         ],
         "title": "VerificationMethodRequest"
+      },
+      "Version": {
+        "properties": {
+          "version": {
+            "type": "integer",
+            "exclusiveMinimum": 0.0,
+            "title": "Version"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "version"
+        ],
+        "title": "Version"
       },
       "VisitCreate": {
         "properties": {
@@ -140544,6 +143934,11 @@
             "type": "array",
             "maxItems": 7,
             "title": "Schedules"
+          },
+          "only_if_empty": {
+            "type": "boolean",
+            "title": "Only If Empty",
+            "default": false
           }
         },
         "type": "object",
@@ -140552,6 +143947,80 @@
         ],
         "title": "WeeklyScheduleUpdate",
         "description": "Обновление расписания на всю неделю"
+      },
+      "WizardPreview": {
+        "properties": {
+          "ready": {
+            "type": "boolean",
+            "title": "Ready"
+          },
+          "profiles": {
+            "items": {
+              "$ref": "#/components/schemas/Readiness"
+            },
+            "type": "array",
+            "title": "Profiles"
+          },
+          "service_count": {
+            "type": "integer",
+            "title": "Service Count"
+          },
+          "bookable_count": {
+            "type": "integer",
+            "title": "Bookable Count"
+          }
+        },
+        "type": "object",
+        "required": [
+          "ready",
+          "profiles",
+          "service_count",
+          "bookable_count"
+        ],
+        "title": "WizardPreview"
+      },
+      "WizardSave": {
+        "properties": {
+          "selected": {
+            "items": {
+              "type": "string",
+              "maxLength": 128,
+              "minLength": 1
+            },
+            "type": "array",
+            "maxItems": 500,
+            "title": "Selected"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "new",
+              "existing",
+              "add"
+            ],
+            "title": "Mode"
+          },
+          "step": {
+            "type": "integer",
+            "maximum": 6.0,
+            "minimum": 1.0,
+            "title": "Step"
+          },
+          "expected_version": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Expected Version"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "selected",
+          "mode",
+          "step",
+          "expected_version"
+        ],
+        "title": "WizardSave"
       },
       "WizardSettingsRequest": {
         "properties": {
@@ -140564,6 +144033,82 @@
         },
         "type": "object",
         "title": "WizardSettingsRequest"
+      },
+      "WizardState": {
+        "properties": {
+          "selected": {
+            "items": {
+              "type": "string",
+              "maxLength": 128,
+              "minLength": 1
+            },
+            "type": "array",
+            "maxItems": 500,
+            "title": "Selected"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "new",
+              "existing",
+              "add"
+            ],
+            "title": "Mode"
+          },
+          "step": {
+            "type": "integer",
+            "maximum": 6.0,
+            "minimum": 1.0,
+            "title": "Step"
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Version"
+          },
+          "names": {
+            "items": {
+              "$ref": "#/components/schemas/NameCandidate"
+            },
+            "type": "array",
+            "title": "Names"
+          },
+          "profiles": {
+            "items": {
+              "$ref": "#/components/schemas/Readiness"
+            },
+            "type": "array",
+            "title": "Profiles"
+          },
+          "clinic": {
+            "$ref": "#/components/schemas/ClinicInfo"
+          },
+          "tabs_mode": {
+            "type": "string",
+            "title": "Tabs Mode"
+          },
+          "checks": {
+            "items": {
+              "$ref": "#/components/schemas/Check"
+            },
+            "type": "array",
+            "title": "Checks"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "selected",
+          "mode",
+          "step",
+          "version",
+          "names",
+          "profiles",
+          "clinic",
+          "tabs_mode",
+          "checks"
+        ],
+        "title": "WizardState"
       },
       "WorkspaceExecution": {
         "properties": {

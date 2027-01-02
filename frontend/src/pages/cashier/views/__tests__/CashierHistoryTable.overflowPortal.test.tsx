@@ -88,6 +88,17 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+it('only offers confirmation on a row with the corresponding server action', () => {
+  const { getAllByRole } = renderTable([
+    { ...mkRow(1), available_actions: ['print_receipt'] },
+    mkRow(2),
+    { ...mkRow(3), available_actions: [] },
+  ]);
+  const buttons = getAllByRole('button', { name: 'cashier.confirm_payment_aria' });
+  expect(buttons).toHaveLength(1);
+  expect(buttons[0].closest('tr')).toBe(getAllByRole('row')[2]);
+});
+
 describe('CSH-FE-046 — overflow menu renders OUTSIDE the scroll container', () => {
   it('opening the LAST row menu portals the popover to document.body', async () => {
     const { container } = renderTable();
@@ -130,6 +141,17 @@ describe('CSH-FE-046 — overflow menu renders OUTSIDE the scroll container', ()
     expect(onPrint).toHaveBeenCalledExactlyOnceWith(8);
   });
 
+  it('closes the menu before presenting the refund dialog and lets the same row reopen', async () => {
+    const { container } = renderTable();
+    const trigger = container.querySelector('.cashier-overflow-menu summary') as Element;
+    fireEvent.click(trigger);
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'cashier.refund_aria' }));
+    expect(screen.queryByRole('menu')).toBeNull();
+    expect(trigger.closest('details')).not.toHaveAttribute('open');
+    fireEvent.click(trigger);
+    expect(await screen.findByRole('menuitem', { name: 'cashier.refund_aria' })).toBeEnabled();
+  });
+
   it('menu carries exactly the three backend-gated actions', async () => {
     const { container } = renderTable();
     fireEvent.click(container.querySelector('.cashier-overflow-menu summary') as Element);
@@ -155,4 +177,15 @@ describe('CSH-FE-047 — actions td stays a native table cell', () => {
       expect(div.closest('td')).not.toBeNull();
     });
   });
+});
+
+it('shows the grouped service names and translates the manual payment method', () => {
+  renderTable([
+    { ...mkRow(4), service: 'SYNTHETIC-A', services_names: ['SYNTHETIC-A', 'SYNTHETIC-B'] },
+    { ...mkRow(5), method: 'card', service: undefined, services_names: [] },
+  ]);
+  expect(screen.getByText('SYNTHETIC-A, SYNTHETIC-B')).toBeInTheDocument();
+  expect(screen.getByText('cashier.method_cash')).toBeInTheDocument();
+  expect(screen.getByText('cashier.method_card')).toBeInTheDocument();
+  expect(screen.getByText('cashier.payment_id_label:{"id":5}')).toBeInTheDocument();
 });

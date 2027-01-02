@@ -7,6 +7,7 @@ from uuid import UUID
 from sqlalchemy import or_, select, text
 from sqlalchemy.orm import Session, joinedload, selectinload
 
+from app.models.clinic import ClinicSettings
 from app.models.lab import (
     FINAL_INSTANCE_STATUSES,
     LabCatalogAnalyte,
@@ -305,7 +306,10 @@ class LabReportingApiRepository:
             select(LabReportInstance)
             .options(
                 joinedload(LabReportInstance.template),
-                joinedload(LabReportInstance.template_version)
+                # Values and instance state stay in one snapshot. Load the
+                # shared template tree once instead of multiplying every
+                # instance's values by every field in its version.
+                selectinload(LabReportInstance.template_version)
                 .joinedload(LabReportTemplateVersion.sections)
                 .joinedload(LabReportSection.fields),
                 joinedload(LabReportInstance.values),
@@ -437,6 +441,19 @@ class LabReportingApiRepository:
         stmt = select(Setting).where(Setting.category == category)
         rows = self.db.execute(stmt).scalars().all()
         return {row.key: row.value or "" for row in rows}
+
+    def get_clinic_branding(self) -> dict[str, str]:
+        keys = (
+            "clinic_name", "clinic_address", "clinic_phone", "clinic_logo_url",
+            "address", "phone", "logo_url",
+        )
+        stmt = select(ClinicSettings.key, ClinicSettings.value).where(
+            ClinicSettings.category == "clinic", ClinicSettings.key.in_(keys)
+        )
+        return {
+            key: value if isinstance(value, str) else ""
+            for key, value in self.db.execute(stmt)
+        }
 
     def commit(self) -> None:
         self.db.commit()

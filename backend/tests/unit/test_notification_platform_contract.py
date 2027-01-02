@@ -6,7 +6,9 @@ from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import HTTPException
+from sqlalchemy.orm import sessionmaker
 
+from app.api.v1.endpoints import notification_websocket
 from app.api.v1.endpoints.notifications import _validate_recipient_scope
 from app.models.notification import NotificationDelivery, NotificationEvent
 from app.schemas.notification import NotificationInboxResponse
@@ -678,6 +680,137 @@ async def test_record_delivery_for_user_allows_critical_breakthrough_even_if_set
     assert db_session.query(NotificationDelivery).count() == 1
     assert db_session.query(NotificationEvent).count() == 1
     assert service.ws_manager.send_json.await_count == 1
+
+
+def test_legacy_tied_inbox_cursors_keep_every_item_at_page_boundary(
+    db_session, client, admin_user, registrar_user, admin_auth_headers, monkeypatch
+):
+    service = NotificationPlatformService(db_session)
+    # The oldest three deliveries historically raced for sequence 1.
+    for index in range(51):
+        item = NotificationDelivery(
+            event=NotificationEvent(
+                event_type="patient_registered",
+                source_module="patients",
+                title="SYNTHETIC-inbox",
+                message="SYNTHETIC-registration",
+                dedup_key=f"SYNTHETIC-event-{index}",
+            ),
+            recipient_type="user",
+            recipient_id=admin_user.id,
+            role="admin",
+            channel="in_app_inbox",
+            dedup_key=f"SYNTHETIC-delivery-{index}",
+            sequence_id=max(1, index - 1),
+        )
+        db_session.add(item)
+    db_session.commit()
+
+    def page(limit, cursor=None):
+        return service.get_inbox(current_user=admin_user, limit=limit, cursor=cursor)
+
+    first = page(50)
+    boundary = int(first["next_cursor"])
+    assert boundary < 0
+    last = page(50, boundary)
+    assert len(last["items"]) == 1 and last["next_cursor"] is None
+    seen = [item["delivery_id"] for item in first["items"] + last["items"]]
+    assert len(seen) == len(set(seen)) == 51
+    # A tie may also span three consecutive one-item pages.
+    cursor = 2
+    tied = []
+    for _ in range(3):
+        one = page(1, cursor)
+        tied.append(one["items"][0]["delivery_id"])
+        cursor = int(one["next_cursor"]) if one["next_cursor"] else None
+    assert cursor is None and tied == seen[-3:]
+    assert not service.get_inbox(current_user=registrar_user, cursor=boundary)["items"]
+    assert not page(1, -(2**63))["items"]
+
+    # Both HTTP and WebSocket clients pass the opaque next_cursor back
+    # verbatim. Use signed test credentials and isolate only the WS transport.
+    path = "/api/v1/notifications/inbox"
+    http = client.get(path, params={"limit": 50}, headers=admin_auth_headers)
+    assert http.status_code == 200
+    anchor = http.json()["next_cursor"]
+    assert anchor == str(boundary)
+    response = client.get(path, params={"cursor": anchor}, headers=admin_auth_headers)
+    assert response.status_code == 200
+    assert [item["delivery_id"] for item in response.json()["items"]] == seen[-1:]
+
+    async def connect(socket, user_id):
+        await socket.accept()
+
+    manager = SimpleNamespace(connect=connect, disconnect=lambda *_: None)
+    sessions = sessionmaker(
+        bind=db_session.connection(), join_transaction_mode="create_savepoint"
+    )
+    monkeypatch.setattr(notification_websocket, "SessionLocal", sessions)
+    monkeypatch.setattr(notification_websocket, "get_notification_ws_manager", lambda: manager)
+    with client.websocket_connect(
+        "/api/v1/ws/notifications/connect", headers=admin_auth_headers
+    ) as socket:
+        assert socket.receive_json()["type"] == "connection_established"
+        socket.send_json({"type": "notification_sync", "limit": 50})
+        assert socket.receive_json()["next_cursor"] == anchor
+        socket.send_json({"type": "notification_sync", "cursor": anchor})
+        synced = socket.receive_json()
+        assert synced["type"] == "notification_sync_response"
+        assert [item["delivery_id"] for item in synced["items"]] == seen[-1:]
+
+
+@pytest.mark.asyncio
+async def test_fanout_batches_cursor_reads_and_reuses_only_matching_recipients(
+    db_session, monkeypatch
+):
+    from sqlalchemy import event
+
+    service = NotificationPlatformService(db_session)
+    monkeypatch.setattr(service, "_broadcast_delivery_with_policy", AsyncMock())
+    people = [
+        SimpleNamespace(id=i, role="patient", is_superuser=False, profile=None)
+        for i in range(91011, 91016)
+    ]
+    counters = []
+
+    def count_cursor_reads(conn, cursor, statement, parameters, context, executemany):
+        if "max(notification_deliveries.sequence_id)" in statement.lower():
+            counters.append(1)
+
+    async def send(users, key):
+        return await service.record_delivery_for_users(
+            users=users,
+            title="SYNTHETIC-queue",
+            message="SYNTHETIC-update",
+            event_type="queue_update",
+            entity_type="visit",
+            entity_id=key,
+        )
+
+    first = await send(people[:2], "SYNTHETIC-first")
+    first_ids = [row.delivery_id for row in first]
+    engine = db_session.get_bind()
+    event.listen(engine, "before_cursor_execute", count_cursor_reads)
+    try:
+        recipients = [*reversed(people), people[-1]]
+        mixed = await send(recipients, "SYNTHETIC-first")
+        assert [row.recipient_id for row in mixed] == [user.id for user in recipients]
+        assert mixed[0] is mixed[-1]
+        assert [row.delivery_id for row in mixed[3:5]] == first_ids[::-1]
+        assert [row.sequence_id for row in mixed] == [1] * 6
+        assert len(counters) == 1
+
+        again = await send(people, "SYNTHETIC-first")
+        assert [row.delivery_id for row in again] == [
+            row.delivery_id for row in reversed(mixed[:-1])
+        ]
+        assert len(counters) == 1
+        second = await send(people, "SYNTHETIC-second")
+        assert [row.sequence_id for row in second] == [2] * 5
+        assert len(counters) == 2
+        assert db_session.query(NotificationDelivery).count() == 10
+    finally:
+        event.remove(engine, "before_cursor_execute", count_cursor_reads)
 
 
 @pytest.mark.asyncio

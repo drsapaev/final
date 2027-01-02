@@ -1,6 +1,4 @@
-# =======================
-# Frontend image (Vite)
-# =======================
+# Development only. The production frontend/Dockerfile serves static assets.
 FROM node:20.19.6-slim AS base
 
 ENV NODE_ENV=development \
@@ -8,14 +6,17 @@ ENV NODE_ENV=development \
 
 WORKDIR /app
 
-# Install deps (no lockfile in repo — install from package.json)
-COPY frontend/package.json /app/package.json
-RUN npm install --legacy-peer-deps
+COPY --chown=node:node frontend/package.json frontend/package-lock.json /app/
+RUN npm ci --legacy-peer-deps --include=dev \
+    && chown node:node /app/node_modules
 
-# Copy sources (will be overridden by bind mount in docker-compose)
-COPY frontend/ /app/
+# Never copy host node_modules or local environment files over the clean install.
+COPY --chown=node:node frontend/src /app/src
+COPY --chown=node:node frontend/public /app/public
+COPY --chown=node:node frontend/types /app/types
+COPY --chown=node:node frontend/index.html frontend/sw.template.js frontend/vite.config.ts frontend/nitro.config.ts frontend/tsconfig*.json /app/
 
-EXPOSE 3000
-
-# HTTP server; listen on 0.0.0.0 inside container
+# Vite writes its development cache under node_modules.
+USER node
+EXPOSE 5173
 CMD ["npm", "run", "dev"]

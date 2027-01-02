@@ -16,9 +16,13 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const forceRefreshTokenMock = vi.hoisted(() => vi.fn(async () => 'fresh-token'));
 const fetchMock = vi.hoisted(() => vi.fn());
+const csrfMock = vi.hoisted(() => vi.fn<() => Promise<string | null>>());
+const sessionMock = vi.hoisted(() => vi.fn(() => 1));
 
 vi.mock('../client', () => ({
   forceRefreshToken: forceRefreshTokenMock,
+  ensureCSRFToken: csrfMock,
+  getAuthSessionGeneration: sessionMock,
 }));
 vi.mock('../runtime', () => ({
   getApiBaseUrl: () => 'http://synthetic.test/api/v1',
@@ -29,6 +33,9 @@ vi.mock('../../utils/tokenManager', () => ({
 
 import tokenManager from '../../utils/tokenManager';
 import { labReportingApi } from '../labReporting';
+import { labOperationsApi } from '../labOperations';
+import { labSpecimensApi } from '../labSpecimens';
+import { INITIAL_LAB_WORKLIST_QUERY } from '../../types/features/labWorkspace';
 
 const mockedToken = vi.mocked(tokenManager.getAccessToken);
 
@@ -46,6 +53,8 @@ beforeEach(() => {
   vi.clearAllMocks();
   vi.stubGlobal('fetch', fetchMock);
   fetchMock.mockReset();
+  csrfMock.mockReset().mockResolvedValue('synthetic-csrf');
+  sessionMock.mockReturnValue(1);
   mockedToken.mockReturnValue('expired-token');
 });
 
@@ -98,6 +107,11 @@ describe('LABR-FE-001 — the lab transport converges on the canonical auth refr
   });
 
   it('retries a known-rejected 401 mutation once with the same Idempotency-Key', async () => {
+    csrfMock.mockResolvedValueOnce('csrf-before-refresh').mockResolvedValueOnce('csrf-after-refresh');
+    forceRefreshTokenMock.mockImplementation(async () => {
+      mockedToken.mockReturnValue('fresh-token');
+      return 'fresh-token';
+    });
     const seenKeys: Array<string | undefined> = [];
     fetchMock.mockImplementation(async (url: unknown, init?: RequestInit) => {
       seenKeys.push((init?.headers as Record<string, string>)?.['Idempotency-Key']);
@@ -119,6 +133,9 @@ describe('LABR-FE-001 — the lab transport converges on the canonical auth refr
     // a rejected command cannot commit twice.
     expect(seenKeys[0]).toBe('op-synthetic-1');
     expect(seenKeys[1]).toBe('op-synthetic-1');
+    expect(fetchMock.mock.calls.map(([, init]) => init.headers['X-CSRF-Token'])).toEqual([
+      'csrf-before-refresh', 'csrf-after-refresh',
+    ]);
   });
 
   it('does NOT retry transport errors (ambiguous POST outcome stays surfaced)', async () => {
@@ -156,5 +173,77 @@ describe('LABR-FE-001 — the lab transport converges on the canonical auth refr
 
     const pdf = await labReportingApi.downloadPdf(92);
     expect(pdf).toBeInstanceOf(Blob);
+  });
+});
+
+describe('laboratory double-submit CSRF', () => {
+  it('protects worklist, bodyless critical acknowledgement, review, edits and specimens', async () => {
+    fetchMock.mockResolvedValue(jsonResponse(200, {}));
+    await labReportingApi.listWorklist(INITIAL_LAB_WORKLIST_QUERY);
+    await labOperationsApi.updateCritical(1, 'acknowledge');
+    await labReportingApi.submitReview(91, 'synthetic-version');
+    await labReportingApi.review(91, 'synthetic-version');
+    await labReportingApi.updateInstance(91, {});
+    await labSpecimensApi.scan(1, 'SYNTHETIC');
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+      '/worklist/search', '/critical-communications/1/acknowledge',
+      '/report-instances/91/submit-review', '/report-instances/91/review',
+      '/report-instances/91', '/specimens/scan',
+    ].map(path => 'http://synthetic.test/api/v1/lab' + path));
+    for (const [, init] of fetchMock.mock.calls) {
+      expect(init.credentials).toBe('include');
+      expect(init.headers['X-CSRF-Token']).toBe('synthetic-csrf');
+      expect(init.headers.Authorization).toBe('Bearer expired-token');
+    }
+    expect(fetchMock.mock.calls[1][1].body).toBeUndefined();
+    expect(fetchMock.mock.calls[4][1].method).toBe('PUT');
+  });
+
+  it('does not send a mutation without the CSRF token in strict mode', async () => {
+    vi.stubEnv('VITE_CSRF_STRICT', '1');
+    try {
+      csrfMock.mockResolvedValueOnce(null);
+      await expect(labOperationsApi.updateCritical(1, 'acknowledge')).rejects.toThrow('CSRF');
+      expect(fetchMock).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('does not retry a denied review as an expired login', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse(403, { detail: 'Forbidden' }));
+    await expect(labReportingApi.review(91, 'synthetic-version')).rejects.toMatchObject({ status: 403 });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(forceRefreshTokenMock).not.toHaveBeenCalled();
+  });
+
+  it('does not bootstrap or forward CSRF for reads', async () => {
+    fetchMock.mockResolvedValue(jsonResponse(200, {}));
+    await labReportingApi.listQueueToday(null, {});
+    expect(csrfMock).not.toHaveBeenCalled();
+    expect(fetchMock.mock.calls[0][1].headers['X-CSRF-Token']).toBeUndefined();
+  });
+
+  it('cancels a pending review when login changes during CSRF bootstrap', async () => {
+    csrfMock.mockImplementationOnce(async () => {
+      sessionMock.mockReturnValue(2);
+      return 'new-session-csrf';
+    });
+    fetchMock.mockResolvedValue(jsonResponse(200, {}));
+    await expect(labReportingApi.review(91, 'synthetic-version')).rejects.toThrow();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('does not send a worklist search aborted during CSRF bootstrap', async () => {
+    const controller = new AbortController();
+    csrfMock.mockImplementationOnce(async () => {
+      controller.abort();
+      return 'synthetic-csrf';
+    });
+    fetchMock.mockResolvedValue(jsonResponse(200, {}));
+    await expect(labReportingApi.listWorklist(INITIAL_LAB_WORKLIST_QUERY, {
+      signal: controller.signal,
+    })).rejects.toMatchObject({ name: 'AbortError' });
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });

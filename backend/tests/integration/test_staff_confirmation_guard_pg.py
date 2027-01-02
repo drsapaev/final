@@ -102,7 +102,12 @@ def isolated_staff_guard_postgres(url, monkeypatch):
     runtime_engine = None
     try:
         import app.db.base  # noqa: F401
-        Base.metadata.create_all(engine)
+        # These 0181 foreign keys require the 0107 composite index that this
+        # fixture recreates. Build their tables immediately after that migration.
+        later_tables = {"diagnostic_referrals", "diagnostic_results", "diagnostic_acknowledgements"}
+        Base.metadata.create_all(engine, tables=[
+            table for name, table in Base.metadata.tables.items() if name not in later_tables
+        ])
         with engine.begin() as conn:
             # Apply the actual migration rather than an ORM-only facsimile.
             conn.execute(sa.text("ALTER TABLE visits DROP COLUMN confirmation_context_epoch"))
@@ -119,6 +124,7 @@ def isolated_staff_guard_postgres(url, monkeypatch):
             migration = _module(root / "backend/alembic/versions/0107_all_free_requests.py")
             migration.op = Operations(MigrationContext.configure(conn, opts=opts))
             migration.upgrade()
+            Base.metadata.create_all(conn, tables=[Base.metadata.tables[n] for n in sorted(later_tables)])
             bootstrap = _module(root / "backend/alembic/versions/0112_doctor_price_context.py")
             bootstrap.op = Operations(MigrationContext.configure(conn, opts=opts))
             bootstrap._bootstrap_capability_namespace(schema)

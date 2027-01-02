@@ -12,8 +12,7 @@
 
 import { useMemo } from 'react';
 import { AlertCircle, X } from 'lucide-react';
-import { Button, Tooltip,
-  Checkbox } from '../ui/macos';
+import { Button, Tooltip } from '../ui/macos';
 import { normalizeCategoryCode, parseServiceCode } from '../../utils/serviceCodeUtils';
 import { MIXED_REPEAT_WARNING, collectDoctorAssignmentGaps, filterDoctorsForService, getWizardDoctorDisplayName, queueTagToWizardCategory, type DoctorsRequestStatus } from './wizardUtils';
 // UX Audit R-3.3: largest inline style blocks migrated to CSS classes.
@@ -26,7 +25,7 @@ import React from "react";
 // the child receives data + callbacks. Service / doctor / cart shapes are
 // dynamic (backend-driven), so they ride along via index signatures.
 
-const CATALOG_CATEGORIES = new Set(['specialists', 'laboratory', 'procedures', 'other']);
+const CATALOG_CATEGORIES = new Set(['specialists', 'laboratory', 'procedures', 'other', 'xray', 'ultrasound', 'physiotherapy']);
 
 export interface CartItem {
   id?: string | number;
@@ -105,6 +104,9 @@ export interface CartStepV2Props {
   onRemoveFromCart: (itemId: string | number | undefined) => void;
   /** All available services (filtered + grouped internally). */
   servicesData: CartService[];
+  plannedVisitCount?: number;
+  servicesStatus?: 'loading' | 'loaded' | 'error';
+  onReloadServices?: () => void;
   /** Doctor lookup (array or map keyed by id). */
   doctorsData: CartDoctor[] | Record<string, CartDoctor>;
   /** Inline validation errors keyed by field. */
@@ -151,6 +153,9 @@ const CartStepV2 = ({
   onAddToCart,
   onRemoveFromCart,
   servicesData,
+  plannedVisitCount = 0,
+  servicesStatus = 'loaded',
+  onReloadServices,
   doctorsData,
   errors,
   // New props from parent
@@ -235,6 +240,10 @@ const CartStepV2 = ({
           return normalizedCategory === 'laboratory' && !doctorPerformed;
         case 'procedures':
           return normalizedCategory === 'procedures' && !doctorPerformed;
+        case 'xray':
+        case 'ultrasound':
+        case 'physiotherapy':
+          return false; // Only an explicit room tag can direct a service here.
         case 'other':
           // Неклассифицированные услуги (категория не распознана) остаются
           // видимыми явно на «Прочем» — не исчезают.
@@ -315,6 +324,12 @@ const CartStepV2 = ({
   const doctorServices = displayedServices.filter(isDoctorPerformed);
   const regularServices = displayedServices.filter((service) => !isDoctorPerformed(service));
   const doctorQuery = searchQuery.trim().toLowerCase();
+  const specialtyLabel = (value?: string) => {
+    if (!value) return '';
+    const key = 'clinicWizard.' + value;
+    const label = t(key);
+    return label && label !== key ? label : value;
+  };
   const showDoctorCards = Boolean(doctorQuery) || doctorServices.length > 0 || activeCategory === 'specialists';
   const doctorGroups = (showDoctorCards ? normalizedDoctorsData : [])
     .filter((doctor) => lockedDoctorId === undefined ||
@@ -323,6 +338,7 @@ const CartStepV2 = ({
       const doctorName = getWizardDoctorDisplayName(doctor);
       const matchesDoctor = Boolean(doctorQuery && (
         doctorName.toLowerCase().includes(doctorQuery) ||
+        specialtyLabel(doctor.specialty).toLowerCase().includes(doctorQuery) ||
         String(doctor.specialty || '').toLowerCase().includes(doctorQuery)
       ));
       const candidateServices = matchesDoctor ? servicesData.filter(isDoctorPerformed) : doctorServices;
@@ -333,7 +349,15 @@ const CartStepV2 = ({
         services: candidateServices.filter((service) => filterDoctorsForService([doctor], service).length > 0),
       };
     })
-    .filter((group) => !doctorQuery || group.matchesDoctor || group.services.length > 0);
+    .filter((group) => {
+      if (group.services.length || group.matchesDoctor) return true;
+      if (doctorQuery) return false;
+      // A room signatory with no personal consultation is booked via the
+      // shared queue. Keep other empty cards so missing assignments stay visible.
+      const tag = String(group.doctor.specialty ?? '').trim().toLowerCase();
+      return !queueTagToWizardCategory(tag) || !servicesData.some(service =>
+        String(service.queue_tag || '').trim().toLowerCase() === tag && !isDoctorPerformed(service));
+    });
 
   // Workstream A (Task 3): услуги с явным назначением (Service.doctor_id),
   // которые не может предложить НИ одна карточка — назначенный врач
@@ -380,6 +404,16 @@ const CartStepV2 = ({
 
       {/* Основная область: Сетка услуг (Скролл внутри) */}
       <div className="cart-step-v2__services-area">
+        {servicesStatus === 'loading' && <p role="status">{t('common.loading')}</p>}
+        {servicesStatus === 'error' &&
+        <div className="cart-step-v2__empty-services" role="alert">
+          <p>{t('misc.aw_services_list_update_failed')}</p>
+          {onReloadServices &&
+          <Button type="button" onClick={onReloadServices}>
+            {t('misc.aw_refresh_services_title')}
+          </Button>}
+        </div>}
+        {servicesStatus === 'loaded' && <>
         {searchQuery &&
         <div className="cart-step-v2__search-info">
             {t('misc.aw_service_search_results', { count: new Set([...regularServices, ...doctorGroups.flatMap((group) => group.services)].map((service) => service.id)).size })}
@@ -416,7 +450,7 @@ const CartStepV2 = ({
               <div className="cart-step-v2__doctor-header">
                 <strong className="cart-step-v2__doctor-name">{doctorName}</strong>
                 <span className="cart-step-v2__doctor-meta">
-                  {[doctor.specialty, doctor.cabinet != null && t('misc.aw_doctor_cabinet', { cabinet: doctor.cabinet })]
+                  {[specialtyLabel(doctor.specialty), doctor.cabinet != null && t('misc.aw_doctor_cabinet', { cabinet: doctor.cabinet })]
                     .filter(Boolean).join(' · ')}
                 </span>
               </div>
@@ -467,7 +501,7 @@ const CartStepV2 = ({
                 key={service.id}
                 className={`compact-service-card ${isInCart ? 'selected' : ''}`}>
 
-                <Checkbox aria-label={`Select as SelectRaw service ${service.name || service.service_code || service.id}`} checked={isInCart} onChange={() => handleServiceToggle(service)}
+                <input type="checkbox" aria-label={service.name} checked={isInCart} onChange={() => handleServiceToggle(service)}
                   className="cart-step-v2__service-checkbox" />
 
                 <div className="cart-step-v2__service-info">
@@ -500,6 +534,7 @@ const CartStepV2 = ({
             </div>
           }
         </div>
+        </>}
       </div>
 
       {/* Нижняя панель: Корзина */}
@@ -589,26 +624,8 @@ const CartStepV2 = ({
           </div>
         }
 
-        {/* UX Audit Registrar #10: Группировка корзины по специалистам.
-            Показывает сколько визитов будет создано, когда услуги у разных врачей.
-            Раньше был плоский список без визуальной группировки. */}
-        {(() => {
-          const items: CartItem[] = Array.isArray(cart?.items) ? cart.items as CartItem[] : [];
-          if (items.length === 0) return null as React.ReactNode;
-          const doctorGroups = new Map<string | number, { id: string | number; name: string; items: CartItem[] }>();
-          items.forEach((item) => {
-            const docId = item.doctor_id || 'no_doctor';
-            const doctor = normalizedDoctorsData.find((candidate) => String(candidate.id) === String(item.doctor_id));
-            const docName = doctor ? getWizardDoctorDisplayName(doctor) :
-              item.doctor_name || (item.doctor_id ? t('misc.csv_vrach_item_doctor_id', { doctor_id: item.doctor_id }) : t('misc.csv_bez_vracha'));
-            if (!doctorGroups.has(docId)) {
-              doctorGroups.set(docId, { id: docId, name: docName, items: [] as CartItem[] });
-            }
-            doctorGroups.get(docId)?.items.push(item);
-          });
-          const groupCount = doctorGroups.size;
-          if (groupCount <= 1) return null as React.ReactNode;
-          return (
+        {/* Считаем визиты тем же способом, что и при оформлении корзины. */}
+        {plannedVisitCount > 1 && (
             <div style={{
               marginBottom: 'var(--mac-spacing-2)',
               padding: '6px 10px',
@@ -619,10 +636,9 @@ const CartStepV2 = ({
               fontWeight: 'var(--mac-font-weight-semibold)',
               color: 'var(--mac-accent-blue, #007aff)',
             }}>
-              Будет создано визитов: {groupCount} · Услуг: {items.length}
+              Будет создано визитов: {plannedVisitCount} · Услуг: {cart.items?.length}
             </div>
-          );
-        })() as React.JSX.Element | null}
+        )}
 
         {/* Горизонтальный скролл корзины */}
         {(() => { const ci = cart?.items; return Boolean(Array.isArray(ci) && ci.length > 0) as boolean; })() ? (

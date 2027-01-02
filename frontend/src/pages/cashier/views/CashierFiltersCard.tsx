@@ -1,16 +1,4 @@
-/**
- * PR-UI-14-5: cashier filters card (verbatim JSX move from CashierPanel).
- *
- * Search input (UX Audit #2.4 hint), status filter (history tab only —
- * law of Hickson: redundant on the pending tab), date mode segmented
- * control + date fields + quick presets (UX Audit #1.4).
- */
-
-import { Calendar, Search } from 'lucide-react';
-
-import { Card } from '../../../components/ui/macos';
-import SegmentedControl from '../../../components/ui/macos/SegmentedControl';
-import Input from '../../../components/ui/macos/Input';
+import { Search } from 'lucide-react';
 import type { CashierTranslationFn } from '../cashierPaymentContracts';
 
 export interface CashierDatePreset {
@@ -37,6 +25,7 @@ interface CashierFiltersCardProps {
   dateTo: string;
   onDateToChange: (value: string) => void;
   datePresets: CashierDatePreset[];
+  onPreset: (id: string) => void;
   tI18n: CashierTranslationFn;
 }
 
@@ -48,22 +37,14 @@ const CashierFiltersCard = ({
   selectedDate, onSelectedDateChange,
   dateFrom, onDateFromChange,
   dateTo, onDateToChange,
-  datePresets,
+  datePresets, onPreset,
   tI18n,
 }: CashierFiltersCardProps) => (
-  <Card
-    variant="default"
-    padding="default"
-    className="cashier-mb-4">
-
-    <div className="cashier-filter-row">
-      {/* Поиск */}
-      {/* UX Audit #2.4: улучшенный placeholder + раскрывающаяся подсказка
-          с примерами синтаксиса (patient:ID). Раньше placeholder был обрезан
-          и не раскрывал скрытые возможности поиска. */}
+  <div className="cashier-filter-row">
       <div className="cashier-search-wrap">
-        <Search className="cashier-search-icon" />
+        <Search className="cashier-search-icon" aria-hidden="true" />
         <input
+          type="search"
           id="cashier-search-input"
           aria-label={tI18n('cashier.search_aria')}
           value={query}
@@ -101,82 +82,37 @@ const CashierFiltersCard = ({
         </select>
       )}
 
-      {/* Переключатель режима даты */}
       <div className="cashier-date-mode">
-        <Calendar className="cashier-date-icon" />
-        <SegmentedControl
-          options={[
-          { label: tI18n('cashier.single_date'), value: 'single' },
-          { label: tI18n('cashier.date_mode_range'), value: 'range' }]
-          }
-          value={dateMode}
-          onChange={(v: unknown) => onDateModeChange(String(v))}
-          size="default" />
-
+        <button type="button" aria-pressed={dateMode === 'single'} onClick={() => onDateModeChange('single')}>
+          {tI18n('cashier.single_date')}
+        </button>
+        <button type="button" aria-pressed={dateMode === 'range'} onClick={() => onDateModeChange('range')}>
+          {tI18n('cashier.date_mode_range')}
+        </button>
       </div>
 
-      {/* Поля даты */}
-      {dateMode === 'single' ?
-      <>
-          <Input
-          type="date"
-          value={selectedDate}
-          onChange={(e) => onSelectedDateChange(e.target.value)}
-          /* AXE-EXP-5: form controls need an accessible name (axe `label`
-           * rule — the date input had none; same latent class for the
-           * range pair below). */
-          aria-label={tI18n('cashier.filter_date_single_aria')}
-          className="cashier-min-w-160" />
+      {dateMode === 'single' ? (
+        <input type="date" value={selectedDate} onChange={e => onSelectedDateChange(e.target.value)}
+          aria-label={tI18n('cashier.filter_date_single_aria')} />
+      ) : (
+        <div className="cashier-date-range">
+          <input type="date" value={dateFrom} onChange={e => onDateFromChange(e.target.value)}
+            aria-label={tI18n('cashier.filter_date_from_aria')} />
+          <span aria-hidden="true">—</span>
+          <input type="date" value={dateTo} onChange={e => onDateToChange(e.target.value)}
+            aria-label={tI18n('cashier.filter_date_to_aria')} />
+        </div>
+      )}
 
-          {/* UX Audit #1.4: Quick date presets replace single "Сегодня" button.
-              Reduces 2-3 clicks (open date picker → navigate to yesterday) to 1 click. */}
-          <SegmentedControl
-            options={datePresets.map((p) => ({ label: p.label, value: p.id }))}
-            value="__none__"
-            onChange={(id: string | number) => {
-              const preset = datePresets.find((p) => p.id === id);
-              if (!preset) return;
-              onSelectedDateChange(preset.getRange().to);
-            }}
-            size="default"
-            aria-label={tI18n('cashier.date_preset_aria')}
-          />
-        </> :
-
-      <>
-          <Input
-          type="date"
-          value={dateFrom}
-          onChange={(e) => onDateFromChange(e.target.value)}
-          aria-label={tI18n('cashier.filter_date_from_aria')}
-          className="cashier-min-w-140" />
-
-          <span className="cashier-date-sep">—</span>
-
-          <Input
-          type="date"
-          value={dateTo}
-          onChange={(e) => onDateToChange(e.target.value)}
-          aria-label={tI18n('cashier.filter_date_to_aria')}
-          className="cashier-min-w-140" />
-
-          <SegmentedControl
-            options={datePresets.map((p) => ({ label: p.label, value: p.id }))}
-            value="__none__"
-            onChange={(id: string | number) => {
-              const preset = datePresets.find((p) => p.id === id);
-              if (!preset) return;
-              const { from, to } = preset.getRange();
-              onDateFromChange(from);
-              onDateToChange(to);
-            }}
-            size="default"
-            aria-label={tI18n('cashier.date_range_preset_aria')}
-          />
-        </>
-      }
-    </div>
-  </Card>
+      <div className="cashier-presets" role="group"
+        aria-label={tI18n(dateMode === 'single' ? 'cashier.date_preset_aria' : 'cashier.date_range_preset_aria')}>
+        {datePresets.map(preset => (
+          <button type="button" key={preset.id} onClick={() => onPreset(preset.id)}>
+            {preset.label}
+          </button>
+        ))}
+      </div>
+  </div>
 );
 
 export default CashierFiltersCard;

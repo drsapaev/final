@@ -709,6 +709,60 @@ class TestExecutions:
 
 
 class TestCompletion:
+    @pytest.mark.parametrize(
+        "tag,mixed,should_close",
+        [
+            ("procedures", False, True),
+            ("physiotherapy", False, True),
+            ("procedures", True, False),
+            ("ultrasound", False, False),
+            ("xray", False, False),
+            ("laboratory", False, False),
+        ],
+    )
+    def test_only_final_nurse_service_completes_standalone_visit(
+        self,
+        db_session: Session,
+        tag: str,
+        mixed: bool,
+        should_close: bool,
+    ):
+        db = db_session
+        nurse = _nurse(db, "nurse_closer")
+        resource = _resource(db, code=tag, tag=tag)
+        _assignment(db, nurse, resource)
+        queue = _station_queue(db, resource)
+        patient = _patient(db, "SYNTHETIC")
+        visit = _visit(db, patient, department="general")
+        entry = _entry(db, queue, 1, patient=patient, visit=visit)
+        services = [
+            _visit_service(db, visit, _service(db, code, queue_tag=tag))
+            for code in ("ONE", "TWO")
+        ]
+        if mixed:
+            _visit_service(
+                db,
+                visit,
+                _service(db, "OTHER", queue_tag="cardiology", requires_doctor=True),
+            )
+        api = NurseServingApiService(db)
+        api.call_next(nurse.id, resource.id)
+        api.start_entry(nurse.id, resource.id, entry.id)
+        for i, line in enumerate(services):
+            attempt = api.create_execution(
+                nurse.id, resource.id, queue_entry_id=entry.id, visit_service_id=line.id
+            )
+            finished = api.complete_execution(nurse.id, attempt["id"])
+            assert finished["entry_served"] is bool(i)
+            db.refresh(visit)
+            if not i or not should_close:
+                assert visit.status == "in_progress"
+                assert visit.completed_by_user_id is None
+            else:
+                assert visit.status == "completed"
+                assert visit.completed_by_user_id == nurse.id
+                assert api.complete_execution(nurse.id, attempt["id"])["entry_served"]
+
     def _multi_service_world(self, db: Session, station_count: int = 2):
         nurse = _nurse(db, "n23_completer")
         resource = _resource(db)

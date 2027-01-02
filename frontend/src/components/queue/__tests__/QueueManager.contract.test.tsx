@@ -45,8 +45,10 @@ describe('Queue manager command contract', () => {
     const tableSource = read('components/queue/QueueTable.tsx');
 
     expect(calendarSource).toContain('Выбор врача остаётся явным: URL-параметр или ручной выбор в очереди');
-    // Decomp 6a: selectedDoctor prop moved to QueueView.jsx
-    expect(queueViewSource).toContain('selectedDoctor={searchParams.get(\'doctor\') || \'\'}');
+    // An explicitly cleared doctor wins over any stale worklist alias.
+    expect(queueViewSource).toContain(
+      "selectedDoctor={searchParams.get('doctor') ?? searchParams.get('doctor_id') ?? ''}",
+    );
 
     expect(managerSource).toContain('const [internalDoctor, setInternalDoctor] = useState(\'\')');
     // #3856 review follow-up: controlled vs uncontrolled must be separated —

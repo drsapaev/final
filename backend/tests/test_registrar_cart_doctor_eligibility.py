@@ -17,14 +17,22 @@ advisory-замков: отклонённая корзина не оставля
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, timedelta
 from uuid import uuid4
 
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
+from sqlalchemy import event
 from sqlalchemy.orm import Session
 
+from app.api.v1.endpoints.registrar_wizard._helpers import (
+    VisitRequest,
+    _assert_cart_doctor_eligibility,
+    _revalidate_cart_doctor_eligibility_locked,
+)
 from app.models.clinic import Doctor
+from app.models.online_queue import DailyQueue, QueueResource
 from app.models.payment_invoice import PaymentInvoice, PaymentInvoiceVisit
 from app.models.service import Service
 from app.models.user import User
@@ -115,6 +123,64 @@ def _make_doctor(db_session: Session, *, specialty: str, active: bool = True) ->
     db_session.commit()
     db_session.refresh(doctor)
     return doctor
+
+
+def test_cart_batches_owner_and_route_reads_but_rechecks_each_phase(db_session):
+    doctor = _make_doctor(db_session, specialty="cardiology")
+    services = [
+        _make_service(db_session, code=f"SYNTH-ELIG-{i}", name=f"SYNTHETIC {i}")
+        for i in range(4)
+    ]
+    catalog = {service.id: service for service in services}
+    visits = [
+        VisitRequest(**_visit(service.id, doctor_id=doctor.id))
+        for service in services
+    ]
+    db_session.expunge(doctor)
+
+    statements = []
+
+    def observe(_conn, _cursor, statement, _params, _ctx, _many):
+        statements.append(" ".join(statement.split()))
+
+    engine = db_session.get_bind()
+    event.listen(engine, "before_cursor_execute", observe)
+    try:
+        _assert_cart_doctor_eligibility(db_session, visits, service_map=catalog)
+        assert sum("FROM queue_resources" in sql for sql in statements) == 1
+        assert sum("FROM daily_queues" in sql for sql in statements) == 1
+        assert not any("FROM users" in sql for sql in statements)
+
+        locked = _revalidate_cart_doctor_eligibility_locked(db_session, visits)
+        statements.clear()
+        _assert_cart_doctor_eligibility(
+            db_session, visits, doctor_map=locked, service_map=catalog
+        )
+        assert not any(
+            "FROM doctors" in sql or "FROM users" in sql for sql in statements
+        )
+    finally:
+        event.remove(engine, "before_cursor_execute", observe)
+
+    # The registry is inactive, but the existing room queue for TOMORROW
+    # must reject a doctor booking on that date only. Re-read on each check.
+    tag = services[-1].queue_tag
+    resource = QueueResource(
+        code=tag, queue_tag=tag, display_name="SYNTHETIC room", active=False
+    )
+    db_session.add(resource)
+    db_session.flush()
+    tomorrow = date.today() + timedelta(days=1)
+    db_session.add(DailyQueue(day=tomorrow, queue_tag=tag, queue_resource_id=resource.id))
+    db_session.flush()
+    _assert_cart_doctor_eligibility(db_session, visits, doctor_map=locked, service_map=catalog)
+    visits[-1].visit_date = tomorrow
+    with pytest.raises(HTTPException) as rejected:
+        _assert_cart_doctor_eligibility(
+            db_session, visits, doctor_map=locked, service_map=catalog
+        )
+    assert rejected.value.status_code == 409
+    assert "ресурсная" in rejected.value.detail
 
 
 # ── отклонения ────────────────────────────────────────────────────────────

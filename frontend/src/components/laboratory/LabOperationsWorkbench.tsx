@@ -59,26 +59,59 @@ function prepareManualEntries(rows: ManualRow[], previousMessageIds: ReadonlyMap
 }
 
 function CriticalDesk({ labels, communicationId }: { labels: Labels; communicationId: number | null }) {
+  const { t } = useTranslation();
   const [rows, setRows] = useState<LabCriticalTask[]>([]);
+  const [before, setBefore] = useState<number | null>(null);
+  const more = useRef<AbortController | null>(null);
   const [refresh, setRefresh] = useState(0);
   const [error, setError] = useState(false);
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     const request = new AbortController();
+    setBusy(true);
     const focusedTask = communicationId == null
       ? Promise.resolve(null)
       : labOperationsApi.getCriticalTask(communicationId, request.signal);
     void Promise.all([labOperationsApi.listCritical(undefined, request.signal), focusedTask]).then(([openTasks, focused]) => {
       if (!request.signal.aborted) {
+        setBefore(openTasks.length === 50 ? openTasks[49].id : null);
         setRows(focused ? [focused, ...openTasks.filter(row => row.id !== focused.id)] : openTasks);
         setError(false);
       }
     }).catch(() => {
       if (!request.signal.aborted) setError(true);
+    }).finally(() => {
+      if (!request.signal.aborted) setBusy(false);
     });
-    return () => request.abort();
+    return () => {
+      request.abort();
+      more.current?.abort();
+    };
   }, [refresh, communicationId]);
+
+  async function loadMore() {
+    if (!before || busy || more.current) return;
+    const request = new AbortController();
+    more.current = request;
+    setBusy(true);
+    setError(false);
+    try {
+      const page = await labOperationsApi.listCritical(undefined, request.signal, before);
+      if (request.signal.aborted) return;
+      if (page.some(row => !Number.isSafeInteger(row.id) || row.id <= 0 || row.id >= before)) {
+        throw new Error('invalid task page');
+      }
+      // A deep-linked task may also be present on this page.
+      setRows(current => [...current, ...page.filter(row => row.id !== communicationId)]);
+      setBefore(page.length === 50 ? page[49].id : null);
+    } catch {
+      if (!request.signal.aborted) setError(true);
+    } finally {
+      more.current = null;
+      if (!request.signal.aborted) setBusy(false);
+    }
+  }
 
   async function update(id: number, action: 'assign' | 'escalate') {
     setBusy(true);
@@ -95,9 +128,9 @@ function CriticalDesk({ labels, communicationId }: { labels: Labels; communicati
 
   return (
     <section aria-label={labels.critical}>
-      <Button variant="outline" onClick={() => setRefresh((current) => current + 1)}>{labels.refresh}</Button>
+      <Button variant="outline" disabled={busy} onClick={() => setRefresh((current) => current + 1)}>{labels.refresh}</Button>
       {error && <p role="alert">{labels.requestError}</p>}
-      {!error && rows.length === 0 && <p>{labels.emptyCritical}</p>}
+      {!error && !busy && rows.length === 0 && <p>{labels.emptyCritical}</p>}
       {rows.length > 0 && (
         <ul className="lab-operations__results">
           {rows.map((row) => (
@@ -119,6 +152,9 @@ function CriticalDesk({ labels, communicationId }: { labels: Labels; communicati
           ))}
         </ul>
       )}
+      {before != null && <Button disabled={busy} variant="outline" onClick={() => void loadMore()}>
+        {t('doctor.diagnostic_more')}
+      </Button>}
     </section>
   );
 }

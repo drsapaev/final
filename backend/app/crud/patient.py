@@ -77,15 +77,21 @@ class CRUDPatient(CRUDBase[Patient, PatientCreate, PatientUpdate]):
         # Приоритет 2: Общий поиск
         if search_query:
             search_term = f"%{search_query}%"
-            query = query.filter(
-                or_(
-                    self.model.first_name.ilike(search_term),
-                    self.model.last_name.ilike(search_term),
-                    self.model.middle_name.ilike(search_term),
-                    self.model.phone.ilike(search_term),
-                    self.model.doc_number.ilike(search_term),
-                )
+            matches = or_(
+                self.model.first_name.ilike(search_term),
+                self.model.last_name.ilike(search_term),
+                self.model.middle_name.ilike(search_term),
+                self.model.phone.ilike(search_term),
+                self.model.doc_number.ilike(search_term),
             )
+            # В мастере регистрации одно поле для фамилии, имени и отчества.
+            # Не ищем склеенное ФИО при каждом вводе одной фамилии или номера.
+            parts = search_query.split()
+            if len(parts) > 1:
+                matches = or_(
+                    matches, self.model.full_name.icontains(" ".join(parts), autoescape=True)
+                )
+            query = query.filter(matches)
 
         return query.offset(skip).limit(limit).all()
 

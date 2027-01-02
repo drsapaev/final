@@ -25,9 +25,9 @@ from fastapi import (  # noqa: F401
     Response,
     status,
 )
-from pydantic import BaseModel, Field  # noqa: F401
+from pydantic import BaseModel, Field, PositiveInt, model_validator  # noqa: F401
 from sqlalchemy import String, literal  # noqa: F401
-from sqlalchemy.orm import Session  # noqa: F401
+from sqlalchemy.orm import Session, joinedload
 
 from app.api.deps import get_db, require_roles  # noqa: F401
 from app.crud import clinic as crud_clinic  # noqa: F401
@@ -55,6 +55,7 @@ from app.services.registrar_doctor_eligibility import (  # noqa: F401
 )
 from app.services.registrar_doctor_eligibility import (
     assert_doctor_eligible_for_service,
+    resource_routed_tags_for_day,
     service_has_explicit_doctor_assignment,
     service_requires_doctor_selection,
 )
@@ -127,6 +128,20 @@ class VisitRequest(BaseModel):
 
 
 class CartRequest(BaseModel):
+    diagnostic_referral_id: int | None = Field(default=None, gt=0)
+    additional_diagnostic_referral_ids: list[PositiveInt] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def validate_referral_group(self):
+        extra = self.additional_diagnostic_referral_ids
+        if extra and (
+            self.diagnostic_referral_id is None
+            or self.diagnostic_referral_id in extra
+            or len(extra) != len(set(extra))
+        ):
+            raise ValueError("A unique primary referral and distinct additions are required")
+        return self
+
     patient_id: int
     visits: list[VisitRequest]
     today_only: bool = Field(
@@ -394,7 +409,11 @@ class CartQuoteResponse(BaseModel):
 
 
 def _assert_cart_doctor_eligibility(
-    db: Session, visits: list[Any], *, doctor_map: dict[int, Doctor] | None = None
+    db: Session,
+    visits: list[Any],
+    *,
+    doctor_map: dict[int, Doctor] | None = None,
+    service_map: dict[int, Service] | None = None,
 ) -> None:
     """RQ-05.a: серверная валидация допустимости врача при записи в корзину.
 
@@ -417,20 +436,34 @@ def _assert_cart_doctor_eligibility(
     ревалидацией P1-2 ниже); отсутствие id в мапе трактуется как 404 —
     между первой проверкой и ревалидацией строка могла быть удалена.
     """
-    service_ids = sorted(
-        {item.service_id for visit in visits for item in visit.services}
-    )
-    if not service_ids:
+    if service_map is None:
+        # The intermediate recheck follows acquisition of the doctor locks.
+        # Refresh instead of consulting the earlier routing snapshot.
+        service_ids = sorted(
+            {item.service_id for visit in visits for item in visit.services}
+        )
+        services = (
+            db.query(Service).filter(Service.id.in_(service_ids)).populate_existing().all()
+        )
+        service_map = {service.id: service for service in services}
+    if not service_map:
         return
-    services = db.query(Service).filter(Service.id.in_(service_ids)).all()
-    service_map = {service.id: service for service in services}
 
     doctor_ids = sorted({visit.doctor_id for visit in visits if visit.doctor_id})
     resolved_map: dict[int, Doctor] = doctor_map or {}
     if doctor_ids and doctor_map is None:
-        doctors = db.query(Doctor).filter(Doctor.id.in_(doctor_ids)).all()
+        doctors = (
+            db.query(Doctor)
+            .options(joinedload(Doctor.user))
+            .filter(Doctor.id.in_(doctor_ids))
+            .all()
+        )
         resolved_map = {doctor.id: doctor for doctor in doctors}
 
+    # Batch only WITHIN this check. After prelocks or a catalog refresh,
+    # a new check must see freshly committed routing and registry changes.
+    tags_by_day: dict[date, set[str]] = {}
+    checks: list[tuple[VisitRequest, Service]] = []
     for visit in visits:
         # PR #3511 review P1 (round 5): the pre-filter feeds the canonical
         # guard, so it must mirror the guard's own entry condition — a
@@ -445,21 +478,32 @@ def _assert_cart_doctor_eligibility(
                 or service_has_explicit_doctor_assignment(service)
             )
         ]
-        if not required:
-            continue
         for service in required:
-            assert_doctor_eligible_for_service(
-                db,
-                service,
-                visit.doctor_id,
-                doctor_map=resolved_map,
-                target_date=visit.visit_date,
-            )
+            checks.append((visit, service))
+            tag = service.queue_tag or ""
+            if not service.is_consultation:
+                tag = tag.strip()
+            if tag:
+                tags_by_day.setdefault(visit.visit_date, set()).add(tag)
+
+    routed = {
+        day: resource_routed_tags_for_day(db, day, queue_tags=tags)
+        for day, tags in tags_by_day.items()
+    }
+    for visit, service in checks:
+        assert_doctor_eligible_for_service(
+            db,
+            service,
+            visit.doctor_id,
+            doctor_map=resolved_map,
+            target_date=visit.visit_date,
+            resource_routed_tags=routed.get(visit.visit_date),
+        )
 
 
 def _revalidate_cart_doctor_eligibility_locked(
     db: Session, visits: list[Any], *, max_attempts: int = 3
-) -> None:
+) -> dict[int, Doctor]:
     """PR #3438 review P1-2 (+ round-2 P1): атомарная eligibility врача.
 
     Первый вызов ``_assert_cart_doctor_eligibility`` читает Doctor/User
@@ -503,7 +547,7 @@ def _revalidate_cart_doctor_eligibility_locked(
     """
     doctor_ids = sorted({visit.doctor_id for visit in visits if visit.doctor_id})
     if not doctor_ids:
-        return
+        return {}
 
     for attempt in range(1, max_attempts + 1):
         # Phase 1 — unlocked pre-read of the owner linkage (tuple columns:
@@ -575,7 +619,10 @@ def _revalidate_cart_doctor_eligibility_locked(
                 doctor.user = owners[doctor.user_id]
         locked_map = {doctor.id: doctor for doctor in doctors}
         _assert_cart_doctor_eligibility(db, visits, doctor_map=locked_map)
-        return
+        # Hold strong references through the final catalog check. Re-querying
+        # here could admit a doctor that was absent from the lock result.
+        return locked_map
+    raise ValueError("At least one doctor lock attempt is required")
 
 
 def _check_repeat_visit_eligibility(

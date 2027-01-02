@@ -31,6 +31,10 @@ const bloodTabSource = fs.readFileSync(
 );
 
 describe('Cardiology screen simplification contract', () => {
+  it('opens the diagnostic inbox on the queue screen without requiring a selected visit', () => {
+    expect(panelSource).toContain("{activeTab === 'queue' && <DoctorDiagnostics />}");
+  });
+
   it('removes the floating settings menu from the panel', () => {
     expect(panelSource).not.toContain('cardio-settings-fab');
     expect(panelSource).not.toContain('settingsOpen');

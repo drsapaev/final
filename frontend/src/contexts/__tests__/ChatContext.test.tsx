@@ -279,6 +279,28 @@ describe('ChatContext', () => {
     vi.useRealTimers();
   });
 
+  it('waits out the chat limit even after open and cancels retries on unmount', async () => {
+    const view = renderChat();
+    await waitFor(() => expect(MockWebSocket.instances).toHaveLength(1));
+    vi.useFakeTimers();
+    const limited = async (socket: MockWebSocketInstance) => {
+      await act(async () => {
+        socket.triggerOpen();
+        socket.readyState = MockWebSocket.CLOSED;
+        socket.onclose?.({ code: 4008 });
+      });
+    };
+    await limited(MockWebSocket.instances[0]);
+    await act(async () => { await vi.advanceTimersByTimeAsync(59_999); });
+    expect(MockWebSocket.instances).toHaveLength(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_001); });
+    expect(MockWebSocket.instances).toHaveLength(2);
+    await limited(MockWebSocket.instances[1]);
+    view.unmount();
+    await vi.advanceTimersByTimeAsync(70_000);
+    expect(MockWebSocket.instances).toHaveLength(2);
+  });
+
   it('ignores a retired socket close without changing the current connection or its renewed retry', async () => {
     const random = vi.spyOn(Math, 'random').mockReturnValue(0);
     const view = renderChat();

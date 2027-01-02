@@ -193,6 +193,7 @@ export const worklistDataReducer = (
 
 export const useRegistrarWorklistData = ({
   searchParams,
+  clinicDay,
   activeTab,
   showCalendar,
   historyDate,
@@ -203,6 +204,7 @@ export const useRegistrarWorklistData = ({
   tI18n,
 }: {
   searchParams: URLSearchParams;
+  clinicDay?: string;
   activeTab: string | null;
   showCalendar: boolean;
   historyDate: string;
@@ -219,8 +221,9 @@ export const useRegistrarWorklistData = ({
   const urlDate = searchParams.get('date');
   const calendarDate = showCalendar && historyDate ? historyDate : urlDate;
   // A "today" request resolves the clinic clock at request time (including across midnight).
-  const selectedDate = calendarDate || getLocalDateString();
-  const previousCalendarDate = useRef(calendarDate);
+  const selectedDate = calendarDate || clinicDay || getLocalDateString();
+  const dateKey = calendarDate ?? clinicDay;
+  const previousCalendarDate = useRef(dateKey);
 
   // In-flight / cooldown / freshness guards (ports of panel refs).
   const initialLoadRef = useRef(false);
@@ -292,7 +295,7 @@ export const useRegistrarWorklistData = ({
       }
 
       // Используем новый эндпоинт для получения очередей на указанную дату
-      let dateParam = calendarDate || getLocalDateString();
+      let dateParam = calendarDate || clinicDay || getLocalDateString();
 
       const response = await api.get('/registrar/queues/today', { params: { target_date: calendarDate || undefined } }) as import('axios').AxiosResponse<Record<string, unknown>>;
 
@@ -417,7 +420,7 @@ export const useRegistrarWorklistData = ({
           autoRefreshCooldownLoggedRef.current = false;
           logger.warn('⏳ Регистраторская очередь ограничена по частоте, включаем cooldown на 60с', {
             source: callSource,
-            dateParam: calendarDate || getLocalDateString()
+            dateParam: calendarDate || clinicDay || getLocalDateString()
           });
           // REG-FE-007 (audit ledger 3803): 429 — явный сбой загрузки, а не
           // молчаливое «ничего»: primary → error + retry, refresh → строки
@@ -475,18 +478,18 @@ export const useRegistrarWorklistData = ({
     // the original RegistrarPanel closure semantics exactly (adding it would
     // change effect re-run behavior on language switch, e.g. an extra
     // calendar-date reload while the calendar is open on a non-today date).
-  }, [enrichAppointmentsWithPatientData, calendarDate, activeTab, appointmentsCount]);
+  }, [enrichAppointmentsWithPatientData, calendarDate, clinicDay, activeTab, appointmentsCount]);
 
   useEffect(() => {
     let day = getLocalDateString();
     const refresh = () => { void loadAppointments({ source: 'clinic_day_refresh' }); };
-    const timer = window.setInterval(() => {
+    const timer = clinicDay ? undefined : window.setInterval(() => {
       const next = getLocalDateString();
       if (day !== next) { day = next; refresh(); }
     }, 15000);
     window.addEventListener('online', refresh);
     return () => { window.clearInterval(timer); window.removeEventListener('online', refresh); };
-  }, [loadAppointments]);
+  }, [loadAppointments, clinicDay]);
 
   // Слушаем обновления отделений от админ-панели
   useEffect(() => {
@@ -568,10 +571,10 @@ export const useRegistrarWorklistData = ({
   // Back/forward, archive selection and returning to today all refresh.
   // Visibility and unrelated query/filter changes keep the same sample.
   useEffect(() => {
-    if (previousCalendarDate.current === calendarDate) return;
-    previousCalendarDate.current = calendarDate;
+    if (previousCalendarDate.current === dateKey) return;
+    previousCalendarDate.current = dateKey;
     void loadAppointments({ silent: false, source: 'calendar_date_change' });
-  }, [calendarDate, loadAppointments]);
+  }, [dateKey, loadAppointments]);
 
   // Автообновление очереди с возможностью паузы (в тихом режиме)
   const autoRefresh = true; // Новые состояния для интеграции с админ панелью

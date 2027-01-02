@@ -20,7 +20,7 @@ import i18n from '@/i18n';
 
 const listInstancesMock = vi.hoisted(() => vi.fn());
 const createOrderMock = vi.hoisted(() => vi.fn());
-const listTemplatesMock = vi.hoisted(() => vi.fn());
+const resolveChoices = vi.hoisted(() => vi.fn());
 const confirmMock = vi.hoisted(() => vi.fn());
 const successMock = vi.hoisted(() => vi.fn());
 const errorMock = vi.hoisted(() => vi.fn());
@@ -30,7 +30,7 @@ vi.mock('../../../../hooks/useLabReporting', () => ({
     listInstances: listInstancesMock,
     createOrder: createOrderMock,
     downloadPdf: vi.fn(),
-    listTemplates: listTemplatesMock,
+    resolveTemplateOptions: resolveChoices,
     getInstance: vi.fn(),
     createInstance: vi.fn(),
     updateInstance: vi.fn(),
@@ -62,6 +62,10 @@ const publishedTemplate = {
   published_version_id: 901,
 };
 
+const resolution = {
+  patient_id: 1, visit_id: 5, matched_service_codes: ['L01'], allowed_templates: [publishedTemplate],
+};
+
 async function flush(times = 8) {
   for (let i = 0; i < times; i += 1) await Promise.resolve();
 }
@@ -74,13 +78,13 @@ beforeEach(async () => {
 
 async function openOrderModal() {
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: /Заказать анализы/ })); });
-  await waitFor(() => expect(listTemplatesMock).toHaveBeenCalled());
+  await waitFor(() => expect(resolveChoices).toHaveBeenCalled());
   await act(async () => { await flush(); });
 }
 
 describe('EMRORDER-FE-001: order intent is bound to its patient/visit context', () => {
   it('a confirm resolved after the switch to patient B creates NO order and NO success toast', async () => {
-    listTemplatesMock.mockResolvedValue([publishedTemplate]);
+    resolveChoices.mockResolvedValue(resolution);
     let resolveConfirm: ((v: boolean) => void) | null = null;
     confirmMock.mockImplementation(() => new Promise<boolean>((resolve) => { resolveConfirm = resolve; }));
 
@@ -115,7 +119,7 @@ describe('EMRORDER-FE-001: order intent is bound to its patient/visit context', 
   });
 
   it('control: an unchanged context still creates exactly one order with the right ids', async () => {
-    listTemplatesMock.mockResolvedValue([publishedTemplate]);
+    resolveChoices.mockResolvedValue(resolution);
     confirmMock.mockResolvedValue(true);
     createOrderMock.mockResolvedValue({ id: 123 });
 
@@ -142,7 +146,7 @@ describe('EMRORDER-FE-001: order intent is bound to its patient/visit context', 
 
   it('a template list started under A does not render after the switch to B', async () => {
     let resolveTemplates: ((v: unknown) => void) | null = null;
-    listTemplatesMock.mockImplementation(() => new Promise((resolve) => { resolveTemplates = resolve; }));
+    resolveChoices.mockImplementation(() => new Promise((resolve) => { resolveTemplates = resolve; }));
 
     const view = render(
       <ThemeProvider>
@@ -151,7 +155,7 @@ describe('EMRORDER-FE-001: order intent is bound to its patient/visit context', 
     );
     await waitFor(() => expect(screen.getByRole('button', { name: /Заказать анализы/ })).toBeInTheDocument());
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: /Заказать анализы/ })); });
-    await waitFor(() => expect(listTemplatesMock).toHaveBeenCalled());
+    await waitFor(() => expect(resolveChoices).toHaveBeenCalled());
 
     // Switch to B while A's template fetch is in flight.
     view.rerender(
@@ -161,13 +165,13 @@ describe('EMRORDER-FE-001: order intent is bound to its patient/visit context', 
     );
 
     // A's template list resolves late.
-    await act(async () => { resolveTemplates?.([publishedTemplate]); await flush(); });
+    await act(async () => { resolveTemplates?.(resolution); await flush(); });
     expect(screen.queryByText('Гематология')).toBeNull();
     expect(screen.queryByRole('button', { name: /Общий анализ крови/ })).toBeNull();
   });
 
   it('backend rejection surfaces an error, never a success', async () => {
-    listTemplatesMock.mockResolvedValue([publishedTemplate]);
+    resolveChoices.mockResolvedValue(resolution);
     confirmMock.mockResolvedValue(true);
     createOrderMock.mockRejectedValue(new Error('boom'));
 
@@ -183,5 +187,45 @@ describe('EMRORDER-FE-001: order intent is bound to its patient/visit context', 
 
     expect(errorMock).toHaveBeenCalled();
     expect(successMock).not.toHaveBeenCalled();
+  });
+});
+
+describe('Visit-bound laboratory choices', () => {
+  const show = () => render(<ThemeProvider><LabResultsSection patientId={1} visitId={5} /></ThemeProvider>);
+
+  it('does not offer a published template outside an eligible service', async () => {
+    resolveChoices.mockResolvedValue({ ...resolution, matched_service_codes: [], allowed_templates: [] });
+    show();
+    await openOrderModal();
+    expect(resolveChoices).toHaveBeenCalledExactlyOnceWith({ patient_id: 1, visit_id: 5 });
+    expect(screen.getByText(/анализ добавлен именно в этот визит/)).toBeVisible();
+    expect(screen.queryByRole('button', { name: /Общий анализ крови/ })).toBeNull();
+    expect(createOrderMock).not.toHaveBeenCalled();
+  });
+
+  it('selects a service on a mixed visit and intersects published versions with the visit', async () => {
+    const glucose = { ...publishedTemplate, id: 81, name: 'SYNTHETIC-Glucose', published_version_id: 905 };
+    resolveChoices.mockResolvedValueOnce({
+      ...resolution, matched_service_codes: ['L01', 'L02'], allowed_templates: [publishedTemplate, glucose],
+    }).mockResolvedValueOnce({
+      matched_service_codes: ['L02'],
+      allowed_templates: [glucose, { ...publishedTemplate, published_version_id: 902 },
+        { ...publishedTemplate, id: 99, published_version_id: null }],
+    });
+    show();
+    await openOrderModal();
+    expect(screen.queryByRole('button', { name: /Общий анализ крови/ })).toBeNull();
+    fireEvent.change(screen.getByLabelText(/Выберите код лабораторной услуги/), { target: { value: 'L02' } });
+    expect(await screen.findByRole('button', { name: /SYNTHETIC-Glucose/ })).toBeVisible();
+    expect(resolveChoices).toHaveBeenLastCalledWith({ service_codes: ['L02'] });
+    expect(screen.queryByRole('button', { name: /Общий анализ крови/ })).toBeNull();
+  });
+
+  it.each([{ visit_id: 6 }, { patient_id: 2 }])('rejects a mismatched response %o', async changed => {
+    resolveChoices.mockResolvedValue({ ...resolution, ...changed });
+    show();
+    await openOrderModal();
+    expect(screen.queryByRole('button', { name: /Общий анализ крови/ })).toBeNull();
+    expect(createOrderMock).not.toHaveBeenCalled();
   });
 });

@@ -2,12 +2,12 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections import Counter
+from collections import Counter, defaultdict
 from decimal import ROUND_HALF_EVEN, Context, Decimal, localcontext
 from typing import Any
 
 from fastapi import Request
-from sqlalchemy import insert, tuple_
+from sqlalchemy import Row, insert, tuple_
 from sqlalchemy.exc import DBAPIError
 
 from app.api.trusted_financial_auth import financial_admin, financial_reviewer
@@ -19,6 +19,7 @@ from app.api.v1.endpoints.registrar_wizard._helpers import (
     _resolve_effective_discount_mode,
     _revalidate_cart_doctor_eligibility_locked,
 )  # noqa: F401
+from app.core.i18n import t
 from app.core.roles import normalize_role_value
 from app.crud.clinic import clinic_today
 from app.crud.queue_owner_policy import QueueOwnerConfigurationError
@@ -92,8 +93,7 @@ def _single_queue_ticket_price(
 
 
 def _issued_ticket_prices(
-    db: Session,
-    visit: Visit,
+    entries: list[Row],
     assignments: list[dict[str, Any]],
     service_rows: list[tuple[VisitService, str | None]],
     invoice_visit_amount: Decimal,
@@ -108,19 +108,6 @@ def _issued_ticket_prices(
         return None
     if any(not q or not n for q, n in keys):
         return None
-    entries = (
-        db.query(
-            OnlineQueueEntry.queue_id,
-            OnlineQueueEntry.number,
-            OnlineQueueEntry.services,
-        )
-        .filter(
-            OnlineQueueEntry.visit_id == visit.id,
-            OnlineQueueEntry.patient_id == visit.patient_id,
-            tuple_(OnlineQueueEntry.queue_id, OnlineQueueEntry.number).in_(keys),
-        )
-        .all()
-    )
     entry_services = {
         (entry.queue_id, entry.number): entry.services for entry in entries
     }
@@ -187,19 +174,48 @@ def _attach_issued_ticket_prices(
     ):
         amounts.setdefault(visit_id, []).append(amount)
 
+    # Read the issued rows once, before commit. Do not reprice from a
+    # later catalog or the provisional total after the locks are released.
+    lines_by_visit: dict[int, list[tuple[VisitService, str | None]]] = defaultdict(list)
+    for line, tag in (
+        db.query(VisitService, Service.queue_tag)
+        .outerjoin(Service, Service.id == VisitService.service_id)
+        .filter(VisitService.visit_id.in_(queue_numbers))
+    ):
+        lines_by_visit[line.visit_id].append((line, tag))
+
+    issued = [
+        (visit.id, visit.patient_id, ticket.get("queue_id"), ticket.get("number"))
+        for visit in visits
+        for ticket in queue_numbers.get(visit.id, [])
+    ]
+    entries: dict[int, list[Row]] = defaultdict(list)
+    for entry in (
+        db.query(
+            OnlineQueueEntry.visit_id,
+            OnlineQueueEntry.queue_id,
+            OnlineQueueEntry.number,
+            OnlineQueueEntry.services,
+        )
+        .filter(
+            tuple_(
+                OnlineQueueEntry.visit_id,
+                OnlineQueueEntry.patient_id,
+                OnlineQueueEntry.queue_id,
+                OnlineQueueEntry.number,
+            ).in_(issued)
+        )
+    ):
+        entries[entry.visit_id].append(entry)
+
     for visit in visits:
         assignments = queue_numbers.get(visit.id, [])
         allocated = amounts.get(visit.id, [])
         if not assignments or len(allocated) != 1:
             continue
-        rows = (
-            db.query(VisitService, Service.queue_tag)
-            .outerjoin(Service, Service.id == VisitService.service_id)
-            .filter(VisitService.visit_id == visit.id)
-            .all()
-        )
+        rows = lines_by_visit[visit.id]
         total = allocated[0]
-        prices = _issued_ticket_prices(db, visit, assignments, rows, total)
+        prices = _issued_ticket_prices(entries[visit.id], assignments, rows, total)
         if prices is None:
             single = _single_queue_ticket_price(assignments, rows, total)
             if single is not None:
@@ -265,9 +281,6 @@ def create_cart_appointments(
                     status_code=exc.status_code, detail=exc.detail
                 ) from None
 
-        # Получаем настройки очереди
-        # manual-review: variable intentionally kept for debugging/future use
-        queue_settings = crud_clinic.get_queue_settings(db)  # noqa: F841
         # RQ-05.a (server-side doctor eligibility): requires_doctor=true
         # услуги не должны сохраняться без врача, с неактивным врачом или
         # врачом чужой специальности (E-023: на пути корзины проверки НЕ
@@ -275,10 +288,14 @@ def create_cart_appointments(
         # отклонённая корзина не оставляет частичного состояния. Семантика
         # специальности зеркалирует фронтовый filterDoctorsForService
         # (SSOT: DOCTOR_QUEUE_SPECIALTY_VARIANTS).
-        _assert_cart_doctor_eligibility(db, cart_data.visits)
         requested_ids = sorted(
             {item.service_id for visit in cart_data.visits for item in visit.services}
         )
+        initial_catalog = {
+            service.id: service
+            for service in db.query(Service).filter(Service.id.in_(requested_ids)).all()
+        }
+        _assert_cart_doctor_eligibility(db, cart_data.visits, service_map=initial_catalog)
         routing_before = {
             service.id: (
                 service.queue_tag,
@@ -287,7 +304,7 @@ def create_cart_appointments(
                 service.is_consultation,
                 service.doctor_id,
             )
-            for service in db.query(Service).filter(Service.id.in_(requested_ids)).all()
+            for service in initial_catalog.values()
         }
 
         # QD-2E review P1 (cart/GQL lock ordering): every (day, tag) claim
@@ -317,11 +334,13 @@ def create_cart_appointments(
                     status_code=409,
                     detail="Дата клиники изменилась. Откройте корзину заново",
                 )
-        RegistrarWizardQueueAssignmentService.assert_unique_same_day_resource_queue_visits(
-            db,
-            cart_data.visits,
-            target_day=today,
-        )
+        # Only separate visits can compete for the same resource queue.
+        if len(cart_data.visits) > 1:
+            RegistrarWizardQueueAssignmentService.assert_unique_same_day_resource_queue_visits(
+                db,
+                cart_data.visits,
+                target_day=today,
+            )
         RegistrarWizardQueueAssignmentService.prelock_cart_tag_claim_scopes(
             db,
             cart_data.visits,
@@ -340,7 +359,7 @@ def create_cart_appointments(
         # row locks until the commit below, so an eligibility-changing
         # UPDATE either blocks (revalidated snapshot stays valid) or is
         # already visible here (cart rejected before any write).
-        _revalidate_cart_doctor_eligibility_locked(db, cart_data.visits)
+        locked_doctors = _revalidate_cart_doctor_eligibility_locked(db, cart_data.visits)
         # A quote never reserves its patient. Lock every PostgreSQL cart in
         # the existing order, after queue and doctor locks and before writes.
         if db.get_bind().dialect.name != "sqlite":
@@ -354,7 +373,9 @@ def create_cart_appointments(
             try:
                 # SQLite's FOR SHARE is a no-op; reread the doctor linkage
                 # after reserving its writer through the Patient capability.
-                _revalidate_cart_doctor_eligibility_locked(db, cart_data.visits)
+                locked_doctors = _revalidate_cart_doctor_eligibility_locked(
+                    db, cart_data.visits
+                )
                 clinic_date = crud_clinic.clinic_today(db)
                 for index, requested in enumerate(cart_data.visits):
                     if requested.doctor_id is None:
@@ -396,6 +417,7 @@ def create_cart_appointments(
             if requested_ids
             else []
         )
+        service_map = {service.id: service for service in services}
         validated_settings = (
             _assert_quote_token_matches(
                 db,
@@ -413,12 +435,12 @@ def create_cart_appointments(
                 pricing_mode="cart",
                 quote_token=cart_data.quote_token,
                 locked_settings=initial_settings,
+                locked_cart_services=service_map,
             )
             if cart_data.quote_token
             else None
         )
         registration_settings = validated_settings or initial_settings
-        service_map = {service.id: service for service in services}
         if not requested_ids or len(service_map) != len(requested_ids):
             raise HTTPException(status_code=404, detail="Некоторые услуги недоступны")
         if any(
@@ -436,7 +458,9 @@ def create_cart_appointments(
                 status_code=409,
                 detail="Маршрутизация услуги изменилась, повторите оформление",
             )
-        _assert_cart_doctor_eligibility(db, cart_data.visits)
+        _assert_cart_doctor_eligibility(
+            db, cart_data.visits, doctor_map=locked_doctors, service_map=service_map
+        )
 
         currencies: dict[int, str] = {}
         for service in services:
@@ -602,7 +626,9 @@ def create_cart_appointments(
                         "service_id": service.id,
                         # ⭐ SSOT: используем canonical service_code helper
                         "code": service.service_code
-                        or get_service_code(service.id, db),
+                        or get_service_code(
+                            {"code": service.code, "category_code": service.category_code}
+                        ),
                         "name": service.name,
                         "qty": service_item.quantity,
                         "price": item_price,
@@ -623,6 +649,7 @@ def create_cart_appointments(
                 notes=visit_req.notes,
                 discount_mode=effective_discount_mode,
                 services=services_data,
+                locked_cart_services=service_map,
                 trusted_currency_by_service={
                     item.service_id: currencies[item.service_id]
                     for item in visit_req.services
@@ -803,6 +830,10 @@ def create_cart_appointments(
                 ):
                     raise FinancialFenceError("Состав счёта изменился")
 
+        if cart_data.diagnostic_referral_id is not None:
+            from app.services.diagnostic_study import confirm_in_cart
+
+            confirm_in_cart(db, current_user, cart_data, created_visits)
         _attach_issued_ticket_prices(db, invoice_id, created_visits, queue_numbers)
         # A failed response releases the idempotency claim. Make the first
         # disclosure atomic with registration so a retry cannot double-book.
@@ -815,6 +846,7 @@ def create_cart_appointments(
         )
         if all_free_bearer is not None:
             check_bearer_expiry(all_free_bearer)
+        issued_ids = [visit.id for visit in created_visits]
         db.commit()
         logger.info("REGISTRATION: Транзакция зафиксирована в базе данных")
 
@@ -847,61 +879,35 @@ def create_cart_appointments(
         # Формируем информацию о созданных визитах
         created_visits_info = []
         try:
-            for visit in created_visits:
-                # Получаем данные пациента
-                patient = (
-                    db.query(Patient).filter(Patient.id == visit.patient_id).first()
+            # Re-read only this cart after commit. Preserve cart order even if
+            # the database returns the rows in a different order.
+            details = {
+                visit.id: (visit, patient, full_name or username or "Без врача")
+                for visit, patient, full_name, username in (
+                    db.query(Visit, Patient, User.full_name, User.username)
+                    .select_from(Visit)
+                    .outerjoin(Patient, Patient.id == Visit.patient_id)
+                    .outerjoin(Doctor, Doctor.id == Visit.doctor_id)
+                    .outerjoin(User, User.id == Doctor.user_id)
+                    .filter(Visit.id.in_(issued_ids), Visit.patient_id == cart_data.patient_id)
+                    .all()
                 )
+            }
+            lines = defaultdict(list)
+            for line in (
+                db.query(VisitService)
+                .filter(VisitService.visit_id.in_(list(details)))
+                .order_by(VisitService.id)
+                .all()
+            ):
+                lines[line.visit_id].append(line)
+            for visit_id in issued_ids:
+                visit, patient, doctor_name = details[visit_id]
                 patient_name = (
                     patient.short_name() if patient else "Неизвестный пациент"
                 )
-
-                # Получаем данные врача
-                doctor = (
-                    db.query(Doctor).filter(Doctor.id == visit.doctor_id).first()
-                    if visit.doctor_id
-                    else None
-                )
-                # [OK] ИСПРАВЛЕНО: User имеет full_name, а не first_name/last_name
-                if doctor and doctor.user_id:
-                    user = db.query(User).filter(User.id == doctor.user_id).first()
-                    doctor_name = (
-                        (user.full_name or user.username) if user else "Без врача"
-                    )
-                else:
-                    doctor_name = "Без врача"
-
-                # Получаем услуги визита
-                service_rows = (
-                    db.query(VisitService, Service.queue_tag)
-                    .outerjoin(Service, Service.id == VisitService.service_id)
-                    .filter(VisitService.visit_id == visit.id)
-                    .all()
-                )
-                assignments = queue_numbers.get(visit.id, [])
-                if assignments:
-                    ticket_prices = _issued_ticket_prices(
-                        db,
-                        visit,
-                        assignments,
-                        service_rows,
-                        created_visit_amounts[visit.id],
-                    )
-                    if ticket_prices is None:
-                        ticket_price = _single_queue_ticket_price(
-                            assignments, service_rows, created_visit_amounts[visit.id]
-                        )
-                        if ticket_price is not None:
-                            ticket_prices = [ticket_price]
-                    if ticket_prices is not None:
-                        assignments[:] = [
-                            {**assignment, "service_price": amount}
-                            for assignment, amount in zip(
-                                assignments, ticket_prices, strict=True
-                            )
-                        ]
                 services_info = []
-                for vs, _ in service_rows:
+                for vs in lines[visit_id]:
                     services_info.append(
                         {
                             "name": vs.name,
@@ -954,7 +960,7 @@ def create_cart_appointments(
         logger.info(
             "REGISTRATION: Корзина создана успешно. Создано визитов: %d, ID визитов: %s, Invoice ID: %d, Total amount: %s",
             len(created_visits),
-            [v.id for v in created_visits],
+            issued_ids,
             invoice_id,
             total_invoice_amount,
         )
@@ -963,7 +969,7 @@ def create_cart_appointments(
             success=True,
             message=message,
             invoice_id=invoice_id,
-            visit_ids=[v.id for v in created_visits],
+            visit_ids=issued_ids,
             total_amount=total_invoice_amount,
             queue_numbers=queue_numbers,
             print_tickets=print_tickets,
@@ -1284,6 +1290,8 @@ def _quote_core(
     lock_pricing_rows: bool = False,
     registration_settings: dict[str, Any] | None = None,
     expected_entry_updated_at: dict[int, str] | None = None,
+    *,
+    locked_cart_services: dict[int, Service] | None = None,
 ) -> CartQuoteResponse:
     """Shared pricing core for /registrar/cart/quote AND the save-time
     revalidation of the confirmed quote (Codex R3 #3095 P1). Raises the same
@@ -1380,21 +1388,19 @@ def _quote_core(
     # cycle. Behavior (prices, 404s, token) is unchanged — this only fixes HOW
     # the locks are taken.
     service_row_map: dict[int, Service] = {}
-    if lock_pricing_rows:
-        _lock_ids = sorted({int(item_req.service_id) for item_req in quote_req.items})
-        if _lock_ids:
-            # One FOR UPDATE scan in sorted id order = deterministic lock
-            # acquisition; the returned rows fill the identity map reused by
-            # the item loop (no second read, same transaction snapshot).
-            for _svc in (
-                db.query(Service)
-                .filter(Service.id.in_(_lock_ids))
-                .order_by(Service.id)
-                .with_for_update()
-                .populate_existing()
-                .all()
-            ):
-                service_row_map[int(_svc.id)] = _svc
+    service_ids = sorted({int(item.service_id) for item in quote_req.items})
+    if locked_cart_services is not None:
+        # Cart creation acquired these exact rows with ordered FOR UPDATE
+        # NOWAIT immediately before token validation. Other writers still
+        # acquire their own locks here, including edit and QR saves.
+        if not lock_pricing_rows or quote_req.pricing_mode != "cart":
+            raise RuntimeError("Unexpected locked catalog outside cart save")
+        service_row_map = locked_cart_services
+    elif service_ids:
+        catalog = db.query(Service).filter(Service.id.in_(service_ids)).order_by(Service.id)
+        if lock_pricing_rows:
+            catalog = catalog.with_for_update().populate_existing()
+        service_row_map = {service.id: service for service in catalog.all()}
 
     # Edit saves already hold the patient/Visit locks. Complete their queue
     # snapshot only after catalog locks, before version checks or routing.
@@ -1474,16 +1480,7 @@ def _quote_core(
     _edit_delta_covered: dict[tuple[int, int | None], int] = {}
 
     for item_req in quote_req.items:
-        if int(item_req.service_id) in service_row_map:
-            service: Service | None = service_row_map[int(item_req.service_id)]
-        else:
-            # Codex R4 #3095 (P1): the save path holds the row locks to the end
-            # of its transaction, so a concurrent price change cannot slip in
-            # between token revalidation and invoice calculation. (Quote paths
-            # without lock_pricing_rows read without FOR UPDATE.)
-            service = (
-                db.query(Service).filter(Service.id == item_req.service_id).first()
-            )
+        service = service_row_map.get(int(item_req.service_id))
         if not service:
             raise HTTPException(
                 status_code=404,
@@ -1749,6 +1746,7 @@ def _assert_quote_token_matches(
     preferred_entry_ids: list[int] | None = None,
     expected_entry_updated_at: dict[int, str] | None = None,
     locked_settings: dict[str, Any] | None = None,
+    locked_cart_services: dict[int, Service] | None = None,
 ) -> dict[str, Any] | None:
     """Save-command revalidation shared by /registrar/cart, edit-delta and
     full-update (Codex R4 #3095 P1). Recomputes the quote on the CURRENT
@@ -1800,6 +1798,7 @@ def _assert_quote_token_matches(
         lock_pricing_rows=True,
         registration_settings=settings_snapshot,
         expected_entry_updated_at=expected_entry_updated_at,
+        locked_cart_services=locked_cart_services,
     )
     if quote_token and fresh_quote.quote_token != quote_token:
         logger.warning(

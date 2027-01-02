@@ -30,6 +30,14 @@ describe('Shared physician identity', () => {
     expect(screen.getByRole('button')).toHaveAttribute('aria-expanded', 'false');
   });
 
+  it.each(['neurology', 'endocrinology', 'pediatrics', 'ent', 'gynecology'])(
+    'keeps the real consultation specialty when %s uses a general chart', specialty => {
+      render(<VisitIdentity {...context} specialty={specialty} />);
+      expect(screen.getByText(`clinicWizard.${specialty}`)).toBeVisible();
+      expect(screen.queryByText('emr_workspace.specialty_general')).toBeNull();
+    },
+  );
+
   it('recognizes the closed visit status from the visit API', () => {
     render(<VisitIdentity {...context} visitStatus="closed" />);
     expect(screen.getByText('emr_workspace.visit_closed')).toBeVisible();

@@ -17,6 +17,7 @@ from typing import Any
 from urllib.parse import quote, urlsplit
 
 from fastapi import HTTPException
+from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
 from app.core.config import settings
@@ -58,6 +59,7 @@ from app.services.queue_claim_service import (
 )
 from app.services.queue_service import queue_service
 from app.services.telegram_token_store import resolve_patient_bot_token
+from app.services.visit_confirmation_receipt import freeze_receipt, publish_receipt
 
 logger = logging.getLogger(__name__)
 
@@ -842,6 +844,8 @@ class VisitConfirmationService:
         patient_phone: str | None,
         source_ip: str | None,
         user_agent: str | None,
+        browser: str | None = None,
+        receipt_id: str | None = None,
     ) -> dict[str, Any]:
         try:
             self._require_full_subject_visibility()
@@ -908,6 +912,8 @@ class VisitConfirmationService:
                 confirmed_by=f"pwa_{source_ip or 'unknown'}",
                 channel="pwa",
                 confirmation_phone=patient_phone,
+                browser=browser,
+                receipt_id=receipt_id,
             )
             self.security_service.record_confirmation_attempt(
                 visit_id=result["visit_id"], success=True, channel="pwa"
@@ -1166,7 +1172,12 @@ class VisitConfirmationService:
         channel: str,
         confirmation_phone: str | None = None,
         confirmation_telegram_id: str | None = None,
+        browser: str | None = None,
+        receipt_id: str | None = None,
     ) -> dict[str, Any]:
+        # The optional Telegram QR can replace the invitation during ticket
+        # allocation. Bind recovery to the original invitation and deadline.
+        invitation, expires = visit.confirmation_token, visit.confirmation_expires_at
         # The patient may view an unknown currency, but must not confirm an
         # ambiguous financial amount. Group and subject locks are held here.
         try:
@@ -1249,8 +1260,16 @@ class VisitConfirmationService:
             "queue_numbers": queue_numbers,
             "print_tickets": print_tickets,
         }
-        # Step 3: caller commits ONCE (preserves original atomicity).
+        prepared = None
+        if channel == "pwa" and browser and receipt_id and invitation and expires:
+            prepared = freeze_receipt(
+                self.repository.db, browser=browser, receipt_id=receipt_id,
+                token=invitation, invitation_expires=expires, visit=visit,
+                patient=patient, queue_numbers=queue_numbers,
+            )
+        # Only a successful commit authorizes recovery in the issuing browser.
         self.repository.commit()
+        publish_receipt(prepared)
         return result
 
     def assign_queue_numbers_on_confirmation(
@@ -1632,10 +1651,33 @@ class VisitConfirmationService:
         return f"https://t.me/{bot_username}?start={token}"
 
     def _resolve_telegram_bot_username(self) -> str | None:
+        db = self.repository.db
+        if db.get_bind().dialect.name != "postgresql":
+            return self._configured_bot_username()
+
+        # QR enrichment is optional. The limited web login may confirm a
+        # visit without reading Telegram credentials. Do not try that SELECT
+        # under this role. A concurrent REVOKE must roll back only the QR
+        # lookup, never leave the visit transaction in aborted state.
+        try:
+            with db.begin_nested():
+                if not db.scalar(text(
+                    "SELECT pg_catalog.has_table_privilege("
+                    "pg_catalog.to_regclass('telegram_configs'), 'SELECT')"
+                )):
+                    return None
+                return self._configured_bot_username()
+        except DBAPIError:
+            logger.warning("Ticket QR configuration unavailable")
+            return None
+
+    def _configured_bot_username(self) -> str | None:
         candidates: list[Any] = []
         try:
             config = crud_telegram.get_telegram_config(self.repository.db)
             candidates.append(getattr(config, "bot_username", None))
+        except DBAPIError:
+            raise
         except Exception as exc:
             logger.warning(
                 "Failed to read Telegram config for ticket QR payload error_type=%s",
@@ -1648,6 +1690,8 @@ class VisitConfirmationService:
                 "bot_username",
             )
             candidates.append(getattr(clinic_setting, "value", None))
+        except DBAPIError:
+            raise
         except Exception as exc:
             logger.warning(
                 "Failed to read clinic Telegram username setting error_type=%s",

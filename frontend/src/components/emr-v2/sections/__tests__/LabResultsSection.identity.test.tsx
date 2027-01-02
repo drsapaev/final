@@ -91,7 +91,9 @@ function report(id: number, name: string, supersedes: number | null = null): Wor
 }
 
 beforeEach(async () => {
-  listInstancesMock.mockReset();
+  vi.clearAllMocks();
+  // Per-test deferred responses must never leak into the next chart.
+  listInstancesMock.mockReset().mockResolvedValue([]);
   reviewLabVersionMock.mockReset();
   getWorkspaceLabsMock.mockReset().mockResolvedValue(noWorkspaceLabs);
   downloadPdfMock.mockReset();
@@ -436,7 +438,8 @@ describe('Lab results refresh within the same encounter', () => {
     listInstancesMock.mockResolvedValue([]);
     fireEvent.click(screen.getByRole('button', { name: i18n.t('emr_workspace.retry') }));
     fireEvent.click(screen.getByRole('button', { name: /Результаты анализов/ }));
-    expect(await screen.findByText(i18n.t('empty.no_lab_results'))).toBeVisible();
+    expect(await screen.findByText(i18n.t('empty.no_visit_lab_reports'))).toBeVisible();
+    expect(screen.queryByText(i18n.t('empty.no_lab_results'))).toBeNull();
 
     const original = report(11, 'SYNTHETIC original');
     getWorkspaceLabsMock.mockResolvedValue(workspaceLabs([original]));
@@ -563,6 +566,22 @@ describe('critical communications in the physician workspace', () => {
     await waitFor(() => expect(reviewLabVersionMock).toHaveBeenCalledExactlyOnceWith(5, 1, 12, ''));
     expect(updateCriticalMock).toHaveBeenCalledTimes(1);
   });
+
+  it('finds an older critical receipt beyond a full first page of other reports', async () => {
+    const selected = report(15, 'SYNTHETIC result');
+    getWorkspaceLabsMock.mockResolvedValue(workspaceLabs([selected]));
+    listInstancesMock.mockResolvedValue([
+      { ...finalized(15, selected.template_name), patient_id: 1, visit_id: 5, managed_release: true },
+    ]);
+    listCriticalMock.mockResolvedValueOnce(Array.from({ length: 50 }, (_, index) => task(51 - index, 99 + index)))
+      .mockResolvedValueOnce([task(1, 15)]);
+    render(<ThemeProvider><LabResultsSection patientId={1} visitId={5} reviewerId={19} /></ThemeProvider>);
+    fireEvent.click(screen.getByRole('button', { name: /Результаты анализов/ }));
+    expect(await screen.findByText(/Отчёт #15/)).toBeVisible();
+    expect(listCriticalMock).toHaveBeenNthCalledWith(2, 5, expect.any(AbortSignal), 2);
+    expect(screen.queryByText(/Отчёт #99/)).toBeNull();
+  });
+
 
   async function openResults() {
     // Flush the initial resolved requests without settling the deferred responses under test.

@@ -1,5 +1,6 @@
 import { useCallback, useState } from 'react';
 import { api } from '../api/client';
+import { getErrorStatus } from '../utils/error-utils';
 import { getErrorMessage } from '../utils/errorHandler';
 import logger from '../utils/logger';
 import type { AsyncState } from '../types/async-state';
@@ -39,10 +40,13 @@ interface PaymentListResult {
 // wrapper with a different shape (`data` field) — keeping it under a
 // distinct name satisfies the `no-domain-type-duplication` lint rule.
 interface PaymentOperationResult {
+  outcomeUnknown?: boolean;
   success: boolean;
   data?: unknown;
   error?: string;
 }
+
+type ExportParams = Pick<PaymentListParams, 'date_from' | 'date_to' | 'status' | 'search'>;
 
 interface DateRangeParams {
   date_from?: string;
@@ -66,7 +70,7 @@ export interface UsePaymentsReturn {
   cancelPayment: (paymentId: string | number, reason: string) => Promise<PaymentOperationResult>;
   confirmPayment: (paymentId: string | number) => Promise<PaymentOperationResult>;
   getStats: (params?: DateRangeParams) => Promise<PaymentOperationResult>;
-  exportPayments: (params?: DateRangeParams) => Promise<{ success: boolean; error?: string }>;
+  exportPayments: (params?: ExportParams) => Promise<{ success: boolean; error?: string }>;
   refundPayment: (paymentId: string | number, params: RefundParams) => Promise<PaymentOperationResult>;
   getReceipt: (paymentId: string | number, options?: { preview?: boolean }) => Promise<{ success: boolean; delivery?: 'preview' | 'download'; error?: string }>;
   getHourlyStats: (params?: HourlyStatsParams) => Promise<PaymentOperationResult>;
@@ -203,7 +207,8 @@ export const usePayments = (): UsePaymentsReturn => {
         );
         setRequestState(errorState<unknown>(String(errorMessage)));
 
-        return { success: false, error: errorMessage };
+        const status = getErrorStatus(err);
+        return { success: false, error: errorMessage, outcomeUnknown: !status || status >= 500 || status === 408 };
       }
     },
     [],
@@ -327,11 +332,13 @@ export const usePayments = (): UsePaymentsReturn => {
   );
 
   const exportPayments = useCallback(
-    async ({ date_from, date_to }: DateRangeParams = {}): Promise<{ success: boolean; error?: string }> => {
+    async ({ date_from, date_to, status, search }: ExportParams = {}): Promise<{ success: boolean; error?: string }> => {
       try {
         const params: Record<string, unknown> = {
           ...(date_from && { date_from }),
           ...(date_to && { date_to }),
+          ...(status && { status }),
+          ...(search && { search }),
         };
 
         const response = await api.get('/cashier/payments/export', {

@@ -8,6 +8,7 @@ import { useRegistrarRowActions } from '../../../pages/registrar/useRegistrarRow
 import AppointmentContextMenu from '../../tables/AppointmentContextMenu';
 
 const mocks = vi.hoisted(() => ({
+  catalog: vi.fn(),
   get: vi.fn(),
   post: vi.fn(),
   createCart: vi.fn(),
@@ -19,20 +20,23 @@ const mocks = vi.hoisted(() => ({
   openPayment: vi.fn(),
   openPrint: vi.fn(),
   notifyInfo: vi.fn(),
+  wizardSuccess: vi.fn(),
+  notifySuccess: vi.fn(),
   reload: vi.fn(),
   reloadIntegrated: vi.fn(),
   role: 'Admin',
 }));
 
+vi.mock('react-toastify', () => ({
+  toast: { success: mocks.wizardSuccess, error: vi.fn(), info: vi.fn(), warning: vi.fn() },
+}));
 vi.mock('../../../services/notify', () => ({
-  default: { success: vi.fn(), info: mocks.notifyInfo },
+  default: { success: mocks.notifySuccess, info: mocks.notifyInfo },
 }));
 vi.mock('../../../api/client', () => ({ api: { get: mocks.get, post: mocks.post } }));
 vi.mock('../../../api/registrar', () => ({
   fetchRegistrarDoctors: async () => ({ doctors: [] }),
-  fetchRegistrarServices: async () => ({ services_by_group: {
-    lab: [{ id: 4, name: 'Synthetic laboratory test', price: 120, service_code: 'L04', queue_tag: 'lab' }],
-  } }),
+  fetchRegistrarServices: mocks.catalog,
 }));
 vi.mock('../../../hooks/usePatientsApi', () => ({
   usePatientsApi: () => ({
@@ -50,8 +54,13 @@ vi.mock('../../common/RoleGuard', () => ({
   useRoleAccess: () => ({ hasRole: (roles: string[]) => roles.includes(mocks.role) }),
 }));
 vi.mock('../../common/ConfirmDialog', () => ({ useConfirm: () => [mocks.confirm, null] }));
-vi.mock('../../../i18n/useTranslation', () => {
-  const t = (key: string, options?: Record<string, unknown>) => options?.invoice ? `${key} ${options.invoice}` : key;
+vi.mock('../../../i18n/useTranslation', async () => {
+  const { default: ru } = await import('../../../i18n/locales/ru');
+  const t = (key: string, options?: Record<string, unknown>) => {
+    if (key === 'misc.aw_summary_total') return ru.misc.aw_summary_total.replace('{amount}', String(options?.amount));
+    if (key === 'misc.aw_currency_sum') return ru.misc.aw_currency_sum;
+    return options?.invoice ? `${key} ${options.invoice}` : key;
+  };
   return { useTranslation: () => ({ t }) };
 });
 vi.mock('../PatientStepV2', () => ({
@@ -109,6 +118,7 @@ function WizardHarness() {
     <AppointmentWizardV2
       isOpen={open}
       onClose={() => setOpen(false)}
+      completionNoticeOwner="caller"
       onComplete={flow.handleWizardComplete}
       isProcessing={flow.isProcessing}
       setIsProcessing={flow.setIsProcessing}
@@ -188,6 +198,9 @@ describe('registrar benefit review and payment handoff', () => {
     vi.resetAllMocks();
     mocks.role = 'Admin';
     mocks.confirm.mockResolvedValue(true);
+    mocks.catalog.mockResolvedValue({ services_by_group: {
+      lab: [{ id: 4, name: 'Synthetic laboratory test', price: 120, service_code: 'L04', queue_tag: 'lab' }],
+    } });
     mocks.getPatient.mockResolvedValue({ id: 18, sex: 'M' });
     mocks.createCart.mockResolvedValue(savedCart);
     mocks.get.mockResolvedValue({ data: { patient_benefits: [
@@ -197,12 +210,83 @@ describe('registrar benefit review and payment handoff', () => {
     mocks.post.mockImplementation(postWithoutDecision);
   });
 
+  it('waits for the server total without submitting or leaving a stale error', async () => {
+    mocks.role = 'Registrar';
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    mocks.post.mockImplementation(async (url: string) => {
+      if (url === quotePath) await held;
+      return postWithoutDecision(url);
+    });
+    await prepareCart();
+    const finish = screen.getByRole('button', { name: 'misc.aw_finish' });
+    expect(finish).toBeDisabled();
+    fireEvent.click(finish);
+    expect(mocks.confirm).not.toHaveBeenCalled();
+    expect(mocks.createCart).not.toHaveBeenCalled();
+    await act(async () => { release(); await held; });
+    await waitFor(() => expect(finish).toBeEnabled());
+    expect(screen.queryByText('misc.aw_quote_calculating')).not.toBeInTheDocument();
+    expect(mocks.createCart).not.toHaveBeenCalled();
+  });
+
+  it('waits for the clinic clock and submits new visits on the same date as the catalog', async () => {
+    mocks.role = 'Registrar';
+    const day = '2030-01-01';
+    const { rerender } = render(<AppointmentWizardV2 isOpen clinicDay={null} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Select test patient' }));
+    fireEvent.click(screen.getByRole('button', { name: 'misc.aw_next' }));
+    expect(mocks.catalog).not.toHaveBeenCalled();
+    const add = screen.getByRole('button', { name: 'Add service through catalog' });
+    expect(add).toBeDisabled();
+    rerender(<AppointmentWizardV2 isOpen clinicDay={day} />);
+    await waitFor(() => expect(add).toBeEnabled());
+    expect(mocks.catalog).toHaveBeenCalledWith(day);
+    fireEvent.click(add);
+    const finish = screen.getByRole('button', { name: 'misc.aw_finish' });
+    await waitFor(() => expect(finish).toBeEnabled());
+    await act(async () => { fireEvent.click(finish); });
+    expect(mocks.createCart).toHaveBeenCalledWith(expect.objectContaining({
+      patient_id: 18, visits: [expect.objectContaining({ visit_date: day })],
+    }), expect.anything());
+  });
+
+  it('refuses stale new lines after a clinic midnight without submitting a previous-day visit', async () => {
+    mocks.role = 'Registrar';
+    const { rerender } = render(<AppointmentWizardV2 isOpen clinicDay="2030-01-01" />);
+    fireEvent.click(screen.getByRole('button', { name: 'Select test patient' }));
+    fireEvent.click(screen.getByRole('button', { name: 'misc.aw_next' }));
+    const add = screen.getByRole('button', { name: 'Add service through catalog' });
+    await waitFor(() => expect(add).toBeEnabled());
+    fireEvent.click(add);
+    const finish = screen.getByRole('button', { name: 'misc.aw_finish' });
+    await waitFor(() => expect(finish).toBeEnabled());
+    rerender(<AppointmentWizardV2 isOpen clinicDay="2030-01-02" />);
+    await waitFor(() => expect(mocks.catalog).toHaveBeenLastCalledWith('2030-01-02'));
+    expect(screen.getByText(/misc.aw_services_unprocessable_readd/)).toBeVisible();
+    expect(finish).toBeDisabled();
+    fireEvent.keyDown(document, { key: 'Enter', ctrlKey: true });
+    expect(mocks.confirm).not.toHaveBeenCalled();
+    expect(mocks.createCart).not.toHaveBeenCalled();
+  });
+
+  it('keeps a future edit on its own date even when the clinic clock changes', async () => {
+    const initialData = { ...historicalQr, record_date: '2030-02-02', patient_id: 18 };
+    const { rerender } = render(
+      <AppointmentWizardV2 isOpen editMode initialData={initialData} clinicDay="2030-01-01" />,
+    );
+    await waitFor(() => expect(mocks.catalog).toHaveBeenCalledWith('2030-02-02'));
+    rerender(<AppointmentWizardV2 isOpen editMode initialData={initialData} clinicDay="2030-01-02" />);
+    expect(mocks.catalog).toHaveBeenCalledTimes(1);
+  });
+
   it('retries the add-today cart for the linked QR patient with the same idempotency key', async () => {
     mocks.role = 'Registrar';
     mocks.createCart.mockRejectedValueOnce(new Error('Synthetic response loss'));
     render(
       <AppointmentWizardV2
         isOpen
+        clinicDay="2030-01-02"
         initialData={{ add_service_today: true, patient_id: 18, patient_fio: 'SYNTHETIC-4317' }}
       />,
     );
@@ -222,10 +306,12 @@ describe('registrar benefit review and payment handoff', () => {
     expect(body).toMatchObject({
       patient_id: 18,
       today_only: true,
-      visits: [{ visit_date: getLocalDateString(), services: [{ service_id: 4, quantity: 1 }] }],
+      visits: [{ visit_date: '2030-01-02', services: [{ service_id: 4, quantity: 1 }] }],
     });
     expect(options).toEqual({ idempotencyKey: expect.any(String) });
     expect(mocks.createCart.mock.calls[1]).toEqual([body, options]);
+    expect(mocks.wizardSuccess).toHaveBeenCalledTimes(1);
+    expect(mocks.wizardSuccess).toHaveBeenCalledWith('misc.aw_record_created_success');
     expect(mocks.getPatient).not.toHaveBeenCalled();
   });
 
@@ -450,6 +536,20 @@ describe('registrar benefit review and payment handoff', () => {
     expect(mocks.post).not.toHaveBeenCalledWith(decisionPath, expect.anything());
   });
 
+  it('shows one currency on each line and one notice even if opening payment fails', async () => {
+    mocks.role = 'Registrar';
+    mocks.openPayment.mockImplementationOnce(() => { throw new Error('SYNTHETIC payment dialog'); });
+    await prepareCart();
+    fireEvent.click(screen.getByRole('button', { name: 'misc.aw_finish' }));
+    await waitFor(() => expect(mocks.openPayment).toHaveBeenCalledTimes(1));
+    const lines = mocks.confirm.mock.calls[0][0].description.split('\n');
+    expect(lines).toContain('• Synthetic laboratory test — 120 сум');
+    expect(lines).toContain('Итого: 120 сум');
+    expect(mocks.notifySuccess).toHaveBeenCalledTimes(1);
+    expect(mocks.notifySuccess).toHaveBeenCalledWith('registrarPanel.rp_notify_appointment_created');
+    expect(mocks.wizardSuccess).not.toHaveBeenCalled();
+  });
+
   it.each(['pending', 'approved'] as const)('respects the saved %s All Free decision', async (status) => {
     mocks.role = 'Registrar';
     const pending = status === 'pending';
@@ -477,6 +577,8 @@ describe('registrar benefit review and payment handoff', () => {
       expect.objectContaining({ idempotencyKey: expect.any(String) }),
     );
     expect(mocks.openPayment).not.toHaveBeenCalled();
+    expect(mocks.wizardSuccess).not.toHaveBeenCalled();
+    expect(mocks.notifySuccess).toHaveBeenCalledTimes(pending ? 0 : 1);
     if (pending) {
       expect(mocks.openPrint).not.toHaveBeenCalled();
       expect(mocks.notifyInfo).toHaveBeenCalledWith('admin2.af_status_pending');

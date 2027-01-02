@@ -270,11 +270,8 @@ export default function HeaderNew() {
   // Навигация по ролям (как в исходном хедере)
   const navItems = useMemo(() => {
     const items: Array<{ to: string; label: string; icon: LucideIcon }> = [];
-    if (roleNormalized !== 'admin') {
-      // PR-UI-04b: cashier home button removed from header — now in canonical Sidebar
-      // via SIDEBAR_PRESETS.cashier. Cross-role navigation (registrar → cashier)
-      // is still available here for roles that don't have their own sidebar.
-      if (roleNormalized === 'registrar' && hasRouteAccess(user, '/cashier')) items.push({ to: getRoleHomeRoute('cashier'), label: t('legacy.hn_nav_cashier_role'), icon: CreditCard });
+    if (roleNormalized === 'registrar' && hasRouteAccess(user, '/cashier')) {
+      items.push({ to: getRoleHomeRoute('cashier'), label: t('legacy.hn_nav_cashier_role'), icon: CreditCard });
     }
     return items;
   }, [roleNormalized, user, t]);

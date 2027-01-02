@@ -54,12 +54,14 @@ describe('CashierPanel payment action contract', () => {
   it('renders all payment history commands from backend-provided actions or can flags', () => {
     const actionCellBlock = extractSourceBlock(
       readCashierHistoryTableSource(),
-      'onClick={() => confirmPayment(row.id)}',
+      '<div className="cashier-cell-actions">',
       '<td colSpan={7}',
     );
 
-    // UX Audit #4.5: disabled теперь также учитывает processingAction (anti-double-click),
-    // но hasBackendPaymentAction(row, '<action>') остаётся обязательной частью условия.
+    expect(actionCellBlock).toContain('onClick={() => confirmPayment(row.id)}');
+    expect(actionCellBlock).toContain('disabled={loadFailed || processingAction?.id === row.id}');
+    expect(actionCellBlock).toContain("disabled: loadFailed || !hasBackendPaymentAction(row, 'refund')");
+    expect(actionCellBlock).toContain("disabled: loadFailed || !hasBackendPaymentAction(row, 'cancel')");
     expect(actionCellBlock).toContain('hasBackendPaymentAction(row, \'confirm\')');
     expect(actionCellBlock).toContain('hasBackendPaymentAction(row, \'cancel\')');
     expect(actionCellBlock).toContain('hasBackendPaymentAction(row, \'refund\')');
@@ -122,7 +124,7 @@ describe('CashierPanel payment action contract', () => {
       'amount={Number((paymentWidget.selectedItem as unknown as Appointment).remaining_amount',
     );
 
-    expect(onlineActionBlock).toContain('disabled={!canCreateDirectCashierPayment(appointment) || isBackendGroupedCashierPayment(appointment)}');
+    expect(onlineActionBlock).toContain('disabled={loadFailed || !canCreateDirectCashierPayment(appointment) || isBackendGroupedCashierPayment(appointment)}');
     expect(paymentWidgetBlock).toContain('canCreateDirectCashierPayment(paymentWidget.selectedItem as unknown as Appointment)');
     expect(paymentWidgetBlock).not.toContain('can_create_grouped_payment');
   });

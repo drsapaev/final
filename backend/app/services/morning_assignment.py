@@ -596,20 +596,14 @@ class MorningAssignmentService:
 
     def _get_visit_queue_tags(self, visit: Visit) -> set:
         """Получает все queue_tag для услуг визита"""
-        # ✅ ИСПРАВЛЕНО: Явный импорт для избежания проблем с циклическими зависимостями
-        from app.models.visit import VisitService
-
-        visit_services = (
-            self.db.query(VisitService).filter(VisitService.visit_id == visit.id).all()
+        rows = (
+            self.db.query(Service.queue_tag)
+            .select_from(VisitService)
+            .join(Service, Service.id == VisitService.service_id)
+            .filter(VisitService.visit_id == visit.id)
+            .all()
         )
-
-        queue_tags = set()
-        for vs in visit_services:
-            service = self.db.query(Service).filter(Service.id == vs.service_id).first()
-            if service and service.queue_tag:
-                queue_tags.add(service.queue_tag)
-
-        return queue_tags
+        return {tag for (tag,) in rows if tag}
 
     def _assign_queues_for_visit(
         self,
@@ -1086,69 +1080,40 @@ class MorningAssignmentService:
         timezone = ZoneInfo(queue_settings.get("timezone", "Asia/Tashkent"))
         queue_time = datetime.now(timezone)
 
-        # ⭐ ИСПРАВЛЕНО: Получаем услуги визита для данного queue_tag
-        visit_services = (
-            self.db.query(VisitService).filter(VisitService.visit_id == visit.id).all()
+        # Fetch the visit lines in one read. Keep duplicates and the price
+        # charged on each line, including when the catalog price changes.
+        rows = (
+            self.db.query(VisitService, Service)
+            .join(Service, Service.id == VisitService.service_id)
+            .filter(VisitService.visit_id == visit.id)
+            .order_by(VisitService.id)
+            .all()
         )
-
-        # Фильтруем услуги по queue_tag и формируем services/service_codes
+        all_services = []
         services_for_entry = []
-        service_codes_for_entry = []
-
-        for vs in visit_services:
-            service = self.db.query(Service).filter(Service.id == vs.service_id).first()
-            # Единая врачебная запись: doctor-axis услуги визита входят в
-            # запись врача ЦЕЛИКОМ (собственный тег/код каждой услуги
-            # сохраняется в payload для отчётности), а не только совпадающие
-            # с routing-тегом записи. Услуги ресурсных тегов визита
-            # исключаются — им создаются собственные записи ресурсных очередей.
-            if entry_service_tags is not None:
-                if service and (
-                    not service.queue_tag or service.queue_tag in entry_service_tags
-                ):
-                    code = service.service_code or get_service_code(service.id, self.db)
-                    if code:
-                        service_codes_for_entry.append(code.upper() if code else None)
-                        services_for_entry.append(
-                            {
-                                "id": service.id,
-                                "code": code.upper() if code else None,
-                                "name": service.name,
-                                "price": float(vs.price) if vs.price else 0,
-                            }
-                        )
+        for line, service in rows:
+            code = service.service_code or get_service_code(
+                {"code": service.code, "category_code": service.category_code}
+            )
+            if not code:
                 continue
-            if service and service.queue_tag == queue_tag:
-                code = service.service_code or get_service_code(service.id, self.db)
-                if code:
-                    service_codes_for_entry.append(code.upper() if code else None)
-                    services_for_entry.append(
-                        {
-                            "id": service.id,
-                            "code": code.upper() if code else None,
-                            "name": service.name,
-                            "price": float(vs.price) if vs.price else 0,
-                        }
-                    )
-
-        # Если не нашли услуги с matching queue_tag, добавляем все услуги визита
-        if not services_for_entry:
-            for vs in visit_services:
-                service = (
-                    self.db.query(Service).filter(Service.id == vs.service_id).first()
-                )
-                if service:
-                    code = service.service_code or get_service_code(service.id, self.db)
-                    if code:
-                        service_codes_for_entry.append(code.upper() if code else None)
-                        services_for_entry.append(
-                            {
-                                "id": service.id,
-                                "code": code.upper() if code else None,
-                                "name": service.name,
-                                "price": float(vs.price) if vs.price else 0,
-                            }
-                        )
+            item = {
+                "id": service.id,
+                "code": code.upper(),
+                "name": service.name,
+                "price": float(line.price) if line.price else 0,
+            }
+            all_services.append(item)
+            # Doctor entries also include untagged lines. Resource entries
+            # select just the requested tag. Preserve the legacy fallback.
+            if entry_service_tags is not None:
+                matches = not service.queue_tag or service.queue_tag in entry_service_tags
+            else:
+                matches = service.queue_tag == queue_tag
+            if matches:
+                services_for_entry.append(item)
+        services_for_entry = services_for_entry or all_services
+        service_codes_for_entry = [item["code"] for item in services_for_entry]
 
         # ✅ ИСПРАВЛЕНО: Используем SSOT метод для создания записи С услугами
         return MorningAssignmentPreparedQueueAssignment(

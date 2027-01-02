@@ -644,7 +644,8 @@ async def sign_emr(
             logger.info(f"Learned templates from EMR sign: visit_id={visit_id}, doctor_id={current_user.id}")
         except Exception as learn_error:
             # Don't fail signing if learning fails
-            logger.warning(f"Failed to learn templates from EMR: {learn_error}")
+            db.rollback()
+            logger.warning("Failed to learn templates from EMR (%s)", type(learn_error).__name__)
 
         return emr
     except EMRNotFoundException:

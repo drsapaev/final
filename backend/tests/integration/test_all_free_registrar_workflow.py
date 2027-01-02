@@ -339,6 +339,21 @@ def test_cart_rolls_back_every_visit_when_a_request_cannot_be_staged(
     notification.assert_not_awaited()
 
 
+@pytest.mark.parametrize("action", ["approve", "reject"])
+def test_missing_visit_decision_returns_not_found_to_admin_only(
+    client, db_session, admin_user, registrar_user, action
+):
+    url = "/api/v1/admin/all-free-approve"
+    body = {"visit_id": 999_999, "action": action}
+    assert db_session.get(Visit, body["visit_id"]) is None
+    assert (
+        client.post(url, headers=_headers(registrar_user), json=body).status_code == 403
+    )
+    decision = client.post(url, headers=_headers(admin_user), json=body)
+    assert decision.status_code == 404, decision.text
+    assert decision.json()["detail"] == "Визит не найден"
+
+
 def test_legacy_rejection_without_a_baseline_requires_reconciliation(
     client,
     db_session,

@@ -1,4 +1,3 @@
-import React from 'react';
 import '@testing-library/jest-dom';
 import { act, fireEvent, render, renderHook, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -600,4 +599,17 @@ describe('useDirtyTransitionGuard (PR5)', () => {
     expect(result.current.hasDirtySources()).toBe(false);
     expect(result.current.isDialogOpen).toBe(false);
   });
+});
+
+it('does not offer save for a dirty source without server-side draft support', () => {
+  const { result } = renderHook(() => useDirtyTransitionGuard());
+  act(() => {
+    result.current.registerDirtySource({ id: 'study', isDirty: () => true, save: null });
+    result.current.guardTransition(vi.fn());
+  });
+  render(<ThemeProvider>{result.current.guardDialog}</ThemeProvider>);
+  expect(screen.queryByText(i18n.t('confirm.unsaved_save_and_continue'))).toBeNull();
+  expect(screen.getByText(i18n.t('confirm.unsaved_discard_and_continue'))).toBeVisible();
+  expect(screen.getByText(i18n.t('confirm.unsaved_stay'))).toBeVisible();
+  expect(screen.getByText(i18n.t('confirm.unsaved_exit_message'))).toBeVisible();
 });

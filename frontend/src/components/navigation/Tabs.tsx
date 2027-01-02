@@ -1,8 +1,7 @@
 import React, { type CSSProperties, useCallback, useEffect, useId, useRef, useState } from 'react';
 import { Heart, Activity, UserCheck, Smile, FlaskConical, Syringe, Calendar, Clock, AlertCircle,
   TrendingUp, Package, Stethoscope, TestTube, Scissors, FolderTree, Sparkles, Users } from 'lucide-react';
-import { getRegistrarTabs } from '../../api/registrarTabs';
-import type { RegistrarTabsLayout } from '../../api/registrarTabs';
+import { getRegistrarTabs, registrarTabIdentity, type RegistrarTabsLayout } from '../../api/registrarTabs';
 import logger from '../../utils/logger';
 import './Tabs.css';
 import { useTranslation } from '../../i18n/useTranslation';
@@ -23,6 +22,7 @@ interface TabItem {
   parent_profile_id: number | null; queue_tags: string[]; icon: IconComponent; color: string; gradient: string;
 }
 interface TabsProps {
+  quickSelect?: boolean;
   activeTab?: string | null; activeDoctorId?: number | null;
   onTabChange?: (tab: string | null) => void;
   onDoctorChange?: (doctorId: number | null) => void;
@@ -33,7 +33,7 @@ interface TabsProps {
   doctors?: Doctor[]; language?: string; theme?: string; dynamicDepartments?: unknown[];
 }
 
-const Tabs = ({ activeTab, activeDoctorId = null, onTabChange, onDoctorChange, onProfilesLoaded,
+const Tabs = ({ activeTab, activeDoctorId = null, onTabChange, onDoctorChange, onProfilesLoaded, quickSelect,
   departmentStats = {}, doctorStats = {}, doctorCountLabel, language = 'ru' }: TabsProps) => {
   const { t } = useTranslation();
   const [tabs, setTabs] = useState<TabItem[]>([]);
@@ -140,7 +140,7 @@ const Tabs = ({ activeTab, activeDoctorId = null, onTabChange, onDoctorChange, o
     : activeDoctorId != null
       ? layout === 'two_level' && selectedDoctor?.parent_profile_id === tab.target_id
       : activeTab === tab.key;
-  const selected = tabs.find(isSelected);
+  const selected = selectedDoctor ?? tabs.find(isSelected);
   const isOverview = !activeTab && activeDoctorId == null;
   const hiddenFilter = hasLoaded && !selected && !isOverview;
   const visibleProfileIds = new Set(tabs.filter((tab) => tab.target_kind === 'profile').map((tab) => tab.target_id));
@@ -156,17 +156,29 @@ const Tabs = ({ activeTab, activeDoctorId = null, onTabChange, onDoctorChange, o
   const children = layout === 'two_level' && selectedProfileId != null
     ? tabs.filter((tab) => tab.target_kind === 'doctor' && tab.parent_profile_id === selectedProfileId)
     : [];
-  const secondaryTabs = children.length === 1 ? [] : children;
+  const selectedProfile = tabs.find(tab => tab.target_kind === 'profile' && tab.target_id === selectedProfileId);
+  const canOpenDirectly = (profile: TabItem, doctor: TabItem) => {
+    // One visible doctor does not imply ownership of a shared room's tickets.
+    const stats = departmentStats[profile.key] as { exclusiveDoctorId?: number | null } | undefined;
+    return stats?.exclusiveDoctorId === undefined || stats.exclusiveDoctorId === doctor.target_id;
+  };
+  const directDoctor = children.length === 1 && selectedProfile && canOpenDirectly(selectedProfile, children[0]);
+  const secondaryTabs = directDoctor ? [] : children;
   const searchable = secondaryTabs.length > 5 || narrow;
   const visibleDoctors = searchable ? secondaryTabs.filter(tab =>
     tab.label.toLowerCase().includes(doctorSearch.trim().toLowerCase())) : secondaryTabs;
   useEffect(() => {
-    const button = tabsRef.current?.querySelector<HTMLElement>('.department-tabs [role="tab"][aria-selected="true"]');
-    if (!button || !tabsRef.current) { setIndicatorStyle({ opacity: 0 }); return; }
+    const strip = tabsRef.current?.querySelector<HTMLElement>('.department-tabs');
+    const button = strip?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
+    if (!button || !strip) { setIndicatorStyle({ opacity: 0 }); return; }
     const rect = button.getBoundingClientRect();
-    const container = tabsRef.current.getBoundingClientRect();
-    setIndicatorStyle({ left: rect.left - container.left, width: rect.width, opacity: 1 });
-  }, [activeTab, activeDoctorId, tabs, layout]);
+    const container = strip.getBoundingClientRect();
+    const left = rect.left - container.left + strip.scrollLeft;
+    setIndicatorStyle({ left, width: rect.width, opacity: 1 });
+    if (quickSelect && (rect.left < container.left || rect.right > container.right)) {
+      strip.scrollLeft = left;
+    }
+  }, [activeTab, activeDoctorId, tabs, layout, quickSelect]);
 
   const statsFor = (tab: TabItem) => {
     const doctor = tab.target_kind === 'doctor';
@@ -216,7 +228,6 @@ const Tabs = ({ activeTab, activeDoctorId = null, onTabChange, onDoctorChange, o
     if (activeDoctorId != null) onDoctorChange?.(null); else onTabChange?.(null);
   };
 
-  const selectedProfile = tabs.find(tab => tab.target_kind === 'profile' && tab.target_id === selectedProfileId);
   const renderTabList = (level: 'primary' | 'secondary', items: TabItem[], label: string) => {
     const primary = level === 'primary';
     const needsEntry = primary ? hiddenFilter : !items.some(isSelected);
@@ -239,7 +250,9 @@ const Tabs = ({ activeTab, activeDoctorId = null, onTabChange, onDoctorChange, o
             onClick={() => {
               if (doctor) return onDoctorChange?.(active ? null : tab.target_id);
               const nested = tabs.filter(item => item.target_kind === 'doctor' && item.parent_profile_id === tab.target_id);
-              if (!active && layout === 'two_level' && nested.length === 1) return onDoctorChange?.(nested[0].target_id);
+              if (!active && layout === 'two_level' && nested.length === 1 && canOpenDirectly(tab, nested[0])) {
+                return onDoctorChange?.(nested[0].target_id);
+              }
               onTabChange?.(active ? null : tab.key);
             }}
             className={`tab-button department ${doctor ? 'doctor' : ''} ${active ? 'active' : ''}`}
@@ -265,14 +278,30 @@ const Tabs = ({ activeTab, activeDoctorId = null, onTabChange, onDoctorChange, o
     </div>}
     <div className="tabs-container">
       <button type="button" className={`tab-button all-departments ${isOverview ? 'active' : ''}`}
-        onClick={() => onTabChange?.(null)} aria-label={t('queue.all_departments')}>
+        onClick={clearFilter} aria-label={t('queue.all_departments')}>
         <div className="tab-icon"><TrendingUp size={16} /></div>
         <span className="tab-label">{t('queue.all_departments')}</span>
       </button>
+      {quickSelect && tabs.length > 8 && (
+        <select className="registrar-tab-picker" aria-label={t('registrarPanel.rt_add_target')}
+          value={selected ? registrarTabIdentity(selected) : ''}
+          onChange={(event) => {
+            const tab = tabs.find(item => registrarTabIdentity(item) === event.target.value);
+            if (tab?.target_kind === 'doctor') onDoctorChange?.(tab.target_id);
+            else if (tab) onTabChange?.(tab.key);
+          }}>
+          <option disabled value="">{t('registrarPanel.rt_add_target')} ({tabs.length})</option>
+          {tabs.map(tab => (
+            <option key={registrarTabIdentity(tab)} value={registrarTabIdentity(tab)}>
+              {tab.label}{hasStatusFor(tab) ? ` · ${statusTextFor(tab)}` : ''}
+            </option>
+          ))}
+        </select>
+      )}
       {tabs.length > 0 && <div className="tabs-divider" aria-hidden="true" />}
       <div className={`registrar-tab-groups ${layout === 'two_level' ? 'registrar-tab-groups--two-level' : ''}`} ref={tabsRef}>
         {renderTabList('primary', primaryTabs, t('queue.all_departments'))}
-        {selectedDoctor && children.length === 1 &&
+        {selectedDoctor && directDoctor &&
           <span className="sr-only" id={doctorTabButtonIdFor(selectedDoctor.target_id)}>{selectedDoctor.label}</span>}
         {secondaryTabs.length > 0 && <div className="reg-toolbar">
           <button type="button" onClick={() => onTabChange?.(selectedProfile?.key ?? null)}>

@@ -18,6 +18,7 @@ The code-first source of truth is:
 - `/queue/join/:token`
 - `/queue-board`
 - `/display-board`
+- `/tv` — TV pairing and kiosk view. Build with `VITE_ENABLE_WS=1` for live calls. A TV browser needs cookies. Pairing needs shared Redis 6.2+ (WS_REDIS_URL, REDIS_URL, or ARQ_REDIS_URL). In `/admin/display-settings`, select a profile, enter the code within five minutes, name the monitor and choose rooms or all rooms. After it appears in the test selector, send a synthetic call and check the browser acknowledgement and audio separately. Change rooms by selecting the monitor in the configuration list. Existing devices without a selection keep the whole hall. Never sign in as staff on a TV.
 - `/display-board/:role`
 - `/payment/success`
 - `/payment/cancel`

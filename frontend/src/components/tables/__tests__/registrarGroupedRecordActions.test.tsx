@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ThemeProvider } from '../../../contexts/ThemeContext';
@@ -76,6 +76,8 @@ function Worklist({ rows }: { rows: Record<string, unknown>[] }) {
     <>
       <EnhancedAppointmentsTable data={appointments as AppointmentRow[]} onActionClick={rowActions.handleTableAction} />
       <RegistrarDialogsLayer
+        clinicDay="2030-01-02"
+        retryClinicDay={noop}
         {...dialogs}
         {...rowActions}
         {...actions}
@@ -110,11 +112,21 @@ function WorklistProviders({ children }: { children: ReactNode }) {
 
 const renderWorklist = (rows: Record<string, unknown>[]) =>
   render(<Worklist rows={rows} />, { wrapper: WorklistProviders });
-const action = (name: string) => screen.getByRole('button', { name });
+// The table has many unrelated buttons. Check the named row control directly
+// and keep modal searches inside the currently accessible dialog.
+const rowAction = (name: string) => {
+  const button = screen.getByLabelText(name, { selector: 'button' });
+  expect(button).toHaveRole('button');
+  expect(button).toHaveAccessibleName(name);
+  expect(button).toBeVisible();
+  return button;
+};
+const dialogAction = (name: string | RegExp) =>
+  within(screen.getByRole('dialog')).getByRole('button', { name });
 const fillReason = () => fireEvent.change(screen.getByLabelText('misc.cd_prichina_otmeny_zapisi'), {
   target: { value: reason },
 });
-const rescheduleTomorrow = () => fireEvent.click(screen.getByRole('button', { name: /registrarPanel\.tomorrow/ }));
+const rescheduleTomorrow = () => fireEvent.click(dialogAction(/registrarPanel\.tomorrow/));
 
 describe('Registrar grouped record actions (REGAGG-FE-002)', () => {
   beforeEach(() => {
@@ -128,9 +140,9 @@ describe('Registrar grouped record actions (REGAGG-FE-002)', () => {
       renderWorklist([record(901, 101, first), record(902, 102, second)]);
       expect(screen.getByText('misc.eat_status_mixed')).toBeInTheDocument();
 
-      fireEvent.click(action(cancelLabel));
+      fireEvent.click(rowAction(cancelLabel));
       fillReason();
-      const submit = action('misc.cd_podtverdit_otmenu');
+      const submit = dialogAction('misc.cd_podtverdit_otmenu');
       expect(submit).toBeDisabled();
       fireEvent.change(screen.getByLabelText('registrar.cancel_select_record'), {
         target: { value: 'online_queue:902' },
@@ -142,7 +154,7 @@ describe('Registrar grouped record actions (REGAGG-FE-002)', () => {
       });
       await waitFor(() => expect(screen.queryByLabelText('registrar.cancel_select_record')).toBeNull());
 
-      fireEvent.click(action(rescheduleLabel));
+      fireEvent.click(rowAction(rescheduleLabel));
       rescheduleTomorrow();
       await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
       fireEvent.change(screen.getByLabelText('registrar.reschedule_select_visit_label'), {
@@ -156,18 +168,18 @@ describe('Registrar grouped record actions (REGAGG-FE-002)', () => {
 
   it('shows and submits the waiting record alone when its neighbor is done', async () => {
     renderWorklist([record(901, 101, 'done', false), record(902, 102, 'waiting')]);
-    fireEvent.click(action(cancelLabel));
+    fireEvent.click(rowAction(cancelLabel));
     expect(screen.queryByLabelText('registrar.cancel_select_record')).toBeNull();
     expect(screen.getByText(/#902/)).toBeInTheDocument();
     fillReason();
-    fireEvent.click(action('misc.cd_podtverdit_otmenu'));
+    fireEvent.click(dialogAction('misc.cd_podtverdit_otmenu'));
     await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
     expect(post).toHaveBeenLastCalledWith('/registrar/records/actions', {
       action: 'cancel', reason, records: [{ record_kind: 'online_queue', record_id: 902 }],
     });
     await waitFor(() => expect(screen.queryByLabelText('misc.cd_prichina_otmeny_zapisi')).toBeNull());
 
-    fireEvent.click(action(rescheduleLabel));
+    fireEvent.click(rowAction(rescheduleLabel));
     expect(screen.queryByLabelText('registrar.reschedule_select_visit_label')).toBeNull();
     expect(screen.getByText(/registrar\.reschedule_visit_option 102/)).toBeInTheDocument();
     rescheduleTomorrow();
@@ -185,7 +197,7 @@ describe('Registrar grouped record actions (REGAGG-FE-002)', () => {
   it('keeps the controls available for a uniform eligible group', () => {
     renderWorklist([record(901, 101, 'confirmed'), record(902, 102, 'confirmed')]);
     expect(screen.queryByText('misc.eat_status_mixed')).toBeNull();
-    expect(action(cancelLabel)).toBeInTheDocument();
-    expect(action(rescheduleLabel)).toBeInTheDocument();
+    expect(rowAction(cancelLabel)).toBeInTheDocument();
+    expect(rowAction(rescheduleLabel)).toBeInTheDocument();
   });
 });

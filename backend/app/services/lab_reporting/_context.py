@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
 
-from app.crud.clinic import get_queue_settings
+from app.crud.clinic import get_queue_settings, normalize_clinic_setting_keys
 from app.repositories.lab_specimen_repository import SpecimenRepository
 from app.services.lab_reporting._base import *  # noqa: F401, F403
 from app.services.lab_reporting._base import LabReportingServiceMixinBase
@@ -310,21 +310,50 @@ class ContextMixin(LabReportingServiceMixinBase):
         return {"material_code": material_code}
 
 
+    def _template_branding(self, version: LabReportTemplateVersion) -> dict[str, Any]:
+        """Exclude only the location block of the three unmodified pilot forms."""
+        branding = version.branding_overrides or {}
+        if not version.seed_signature or not branding.get("phone"):
+            return branding
+        code = version.template.code
+        if code not in {"cbc_oak", "biochem_panel", "urinalysis_oam"}:
+            return branding
+        definition = next(
+            (item for item in DEFAULT_LAB_TEMPLATE_DEFINITIONS if item["code"] == code),
+            None,
+        )
+        if (
+            definition is None
+            or branding != definition["initial_version"]["branding_overrides"]
+            or version.seed_signature != self._seed_definition_signature(definition)
+        ):
+            return branding
+        # The subtitle in these seeds is a local landmark, not a test name.
+        # Never mutate the published version or the seed used for versioning.
+        return {
+            key: value
+            for key, value in branding.items()
+            if key not in {"address", "phone", "document_subtitle"}
+        }
+
     def _build_branding_snapshot(
         self,
         version: LabReportTemplateVersion,
         branding_overrides: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        defaults = self.repository.get_clinic_settings_map("clinic")
+        defaults = normalize_clinic_setting_keys(self.repository.get_clinic_settings_map("clinic"))
+        # Setup and the admin UI write clinic_settings. Explicitly cleared
+        # fields must take precedence over the old settings table too.
+        defaults.update(normalize_clinic_setting_keys(self.repository.get_clinic_branding()))
         snapshot = {
             "clinic_name": defaults.get("clinic_name") or "Doktor Laboratoriyasi",
-            "address": defaults.get("address") or "",
-            "phone": defaults.get("phone") or "",
-            "logo_url": defaults.get("logo_url") or "",
+            "address": defaults.get("clinic_address") or "",
+            "phone": defaults.get("clinic_phone") or "",
+            "logo_url": defaults.get("clinic_logo_url") or "",
             "document_title": "",
             "document_subtitle": "",
         }
-        snapshot.update(version.branding_overrides or {})
+        snapshot.update(self._template_branding(version))
         snapshot.update(branding_overrides or {})
         return snapshot
 

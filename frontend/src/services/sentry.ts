@@ -47,7 +47,7 @@ const MEDICAL_PII_KEYS = [
   'medical_history', 'symptoms', 'treatment', 'lab_results', 'blood_type',
   'barcode', 'specimen_barcode', 'specimen_barcodes', 'latest_reason', 'absence_reason',
   // Visit
-  'visit_reason', 'patient_name', 'patient_id', 'doctor_notes',
+  'visit_reason', 'repeat_reason', 'patient_name', 'patient_id', 'doctor_notes',
   // Auth tokens (defence-in-depth: Sentry SDK auto-scrubs these, but the
   // custom scrubber runs first and we want redaction even if SDK behaviour
   // changes in a future release)

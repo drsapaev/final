@@ -32,13 +32,15 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Response, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Response, status
+from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_db, require_active_roles
 from app.core.audit import audit_log_dependency
 from app.models.user import User
 from app.schemas.nurse_serving import (
+    NurseInactiveQueueDetail,
     NurseServingCallNextResponse,
     NurseServingDrainingExecutionListResponse,
     NurseServingEntryActionResponse,
@@ -51,7 +53,9 @@ from app.schemas.nurse_serving import (
     NurseServingStationResponse,
     NurseServingWorkplaceListResponse,
 )
+from app.services.display_websocket import schedule_display_queue_refresh
 from app.services.nurse_serving_api_service import (
+    InactiveStationQueue,
     NurseServingApiDomainError,
     NurseServingApiService,
 )
@@ -120,7 +124,7 @@ def list_my_workplaces(
     response_model=NurseServingStationResponse,
     responses={
         404: {
-            "model": NurseServingErrorDetail,
+            "model": NurseInactiveQueueDetail | NurseServingErrorDetail,
             "description": "QueueResource не найден или очередь станции сегодня не активна",
         },
         **_AUTH_ERROR_RESPONSES,
@@ -145,9 +149,17 @@ def get_station_entries(
     existing rejoin flow (a new ticket for the same visit); the board
     makes the state visible so nothing prescribed is silently stranded.
     """
-    return _run(
-        lambda: _service(db).get_station_state(current_user.id, queue_resource_id)
-    )
+    try:
+        return _service(db).get_station_state(current_user.id, queue_resource_id)
+    except InactiveStationQueue as exc:
+        # Keep the original detail for older tablets and the existing mutation
+        # contract. Only this read has a distinct inactive state.
+        body = NurseInactiveQueueDetail(
+            detail=exc.detail, queue_resource_id=queue_resource_id
+        )
+        return JSONResponse(status_code=exc.status_code, content=body.model_dump())
+    except NurseServingApiDomainError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
 
 @router.get(
@@ -193,6 +205,7 @@ async def call_next_patient(
     db: Session = Depends(get_db),
     current_user: User = Depends(require_active_roles("Nurse")),
     audit_context: dict[str, Any] = Depends(audit_log_dependency),
+    background_tasks: BackgroundTasks = None,
 ):
     """Atomically claim the next waiting patient (§6, idempotent per Nurse).
 
@@ -216,6 +229,12 @@ async def call_next_patient(
         )
     )
 
+    return await notify_station_call(db, result, background_tasks=background_tasks)
+
+
+async def notify_station_call(
+    db: Session, result, *, background_tasks: BackgroundTasks, surface: str = "nurse_serving"
+):
     # --- Notification contract (fresh claims only; best-effort) ---
     if result and result.get("entry") and not result.get("idempotent"):
         entry_id = result["entry"]["id"]
@@ -251,6 +270,11 @@ async def call_next_patient(
             from app.services.display_websocket import get_display_manager
 
             manager = get_display_manager()
+            # A waiting ticket can move from the queue's cabinet to a different
+            # nurse station. Invalidate after the call has been recorded so both
+            # monitors can reconcile without a second invitation.
+            if background_tasks is not None:
+                background_tasks.add_task(manager.invalidate_display_queues)
             if not entry:
                 from app.models.online_queue import OnlineQueueEntry
 
@@ -277,6 +301,7 @@ async def call_next_patient(
                     queue_entry=entry,
                     doctor_name=owner_name,
                     cabinet=cabinet,
+                    preserve_cabinet=True,
                 )
         except Exception as exc:  # noqa: BLE001 — non-fatal by design
             logger.warning(
@@ -307,7 +332,7 @@ async def call_next_patient(
                         data={
                             "action": "call_next",
                             "entry_id": entry_id,
-                            "surface": "nurse_serving",
+                            "surface": surface,
                         },
                     )
         except Exception as exc:  # noqa: BLE001 — non-fatal by design
@@ -341,6 +366,7 @@ def start_serving(
     db: Session = Depends(get_db),
     current_user: User = Depends(require_active_roles("Nurse")),
     audit_context: dict[str, Any] = Depends(audit_log_dependency),
+    background_tasks: BackgroundTasks = None,
 ):
     """Start serving the called patient (called -> in_progress).
 
@@ -352,7 +378,7 @@ def start_serving(
     visit transitions to ``in_progress`` (the doctor-surface BUG-3
     lesson). NOTHING closes the visit here.
     """
-    return _run(
+    result = _run(
         lambda: _service(db).start_entry(
             current_user.id,
             queue_resource_id,
@@ -361,6 +387,8 @@ def start_serving(
             audit_context=audit_context,
         )
     )
+    schedule_display_queue_refresh(background_tasks, entry_id)
+    return result
 
 
 @router.post(
@@ -450,6 +478,7 @@ def complete_service_execution(
     db: Session = Depends(get_db),
     current_user: User = Depends(require_active_roles("Nurse")),
     audit_context: dict[str, Any] = Depends(audit_log_dependency),
+    background_tasks: BackgroundTasks = None,
 ):
     """Complete an in_progress attempt (performed_by = the ACTUAL nurse).
 
@@ -463,7 +492,7 @@ def complete_service_execution(
     Same-nurse repeat = 200 no-op; a different actor on a terminal
     attempt = 409.
     """
-    return _run(
+    result = _run(
         lambda: _service(db).complete_execution(
             current_user.id,
             execution_id,
@@ -471,6 +500,9 @@ def complete_service_execution(
             audit_context=audit_context,
         )
     )
+    if result.get("entry_served") and result.get("queue_entry_id") is not None:
+        schedule_display_queue_refresh(background_tasks, result["queue_entry_id"])
+    return result
 
 
 @router.post(
@@ -542,6 +574,7 @@ def mark_entry_no_show(
     db: Session = Depends(get_db),
     current_user: User = Depends(require_active_roles("Nurse")),
     audit_context: dict[str, Any] = Depends(audit_log_dependency),
+    background_tasks: BackgroundTasks = None,
 ):
     """Mark the patient as no-show (queue-level only).
 
@@ -551,7 +584,7 @@ def mark_entry_no_show(
     continues. The mutation is committed with an actor-attributed
     UserAuditLog row.
     """
-    return _run(
+    result = _run(
         lambda: _service(db).mark_entry_no_show(
             current_user.id,
             queue_resource_id,
@@ -560,6 +593,8 @@ def mark_entry_no_show(
             audit_context=audit_context,
         )
     )
+    schedule_display_queue_refresh(background_tasks, entry_id)
+    return result
 
 
 @router.post(
@@ -588,6 +623,7 @@ def mark_entry_incomplete(
     db: Session = Depends(get_db),
     current_user: User = Depends(require_active_roles("Nurse")),
     audit_context: dict[str, Any] = Depends(audit_log_dependency),
+    background_tasks: BackgroundTasks = None,
 ):
     """Terminate the entry-level serving with a mandatory reason.
 
@@ -596,7 +632,7 @@ def mark_entry_incomplete(
     closed (the §5 forbidden list); entry-level terminal states are
     queue facts.
     """
-    return _run(
+    result = _run(
         lambda: _service(db).mark_entry_incomplete(
             current_user.id,
             queue_resource_id,
@@ -606,3 +642,5 @@ def mark_entry_incomplete(
             audit_context=audit_context,
         )
     )
+    schedule_display_queue_refresh(background_tasks, entry_id)
+    return result

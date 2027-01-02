@@ -214,6 +214,7 @@ function RouteQueryProbe() {
       <output data-testid="cardio-route-query">{location.search}</output>
       <Link to="?tab=patients&patientId=11&visit_id=101&filter=test">Patients A</Link>
       <Link to="?tab=queue&patientId=11&visit_id=101&filter=test">Queue A</Link>
+      <Link to="?tab=patients&filter=test">Patients tab</Link>
       <Link to="?tab=appointments">Synthetic appointments</Link>
       <Link to="?tab=visit">Synthetic visit</Link>
       <Link to="?tab=blood">Synthetic blood</Link>
@@ -525,6 +526,22 @@ describe('DOCFLOW-FE-004 — deferred cardiology completion ACK respects live se
     if (response.unknown === true) {
       expect(vi.mocked(apiClient.get).mock.calls.length).toBe(backgroundGetCalls);
     }
+  });
+
+  it('retires the completed visit without leaving the patients tab on late success', async () => {
+    state.callNext = true;
+    const held = deferred<{ success: boolean }>();
+    vi.mocked(queueService.completeVisit).mockReturnValue(held.promise as never);
+    await mount();
+    fireEvent.click(screen.getByTestId('cardio-complete'));
+    await waitFor(() => expect(queueService.completeVisit).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByText('Patients tab'));
+    await waitFor(() => expect(state.activeTab).toBe('patients'));
+    await act(async () => { held.resolve({ success: true }); await held.promise; });
+    expect(state.currentSelection).toBeNull();
+    expect(state.activeTab).toBe('patients');
+    expect(screen.getByTestId('cardio-route-query').textContent).toBe('?tab=patients&filter=test');
+    expect(queueService.callNextWaiting).not.toHaveBeenCalled();
   });
 
   it('does not reset a newer visit for the same patient and queue entry after a late completion', async () => {

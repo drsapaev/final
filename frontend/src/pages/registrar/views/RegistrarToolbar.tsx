@@ -6,14 +6,15 @@ import { REGISTRAR_STATUS_LABEL_KEYS } from '../registrarHelpers';
 import type { useRegistrarNavigation } from '../useRegistrarNavigation';
 
 type ToolbarOptions = Pick<ReturnType<typeof useRegistrarNavigation>,
-  'currentView' | 'activeDoctorId' | 'searchParams' | 'setSearchParams' | 'searchQuery' | 'statusFilter' | 'navigate' | 'patientPrefillError' | 'retryPatientPrefill'> & {
+  'currentView' | 'activeDoctorId' | 'activeTab' | 'searchParams' | 'setSearchParams' | 'searchQuery' | 'statusFilter' | 'navigate' | 'patientPrefillError' | 'retryPatientPrefill'> & {
     selectedDate: string;
+    isMobile: boolean;
     onNew: () => void;
   };
 
 export function useRegistrarToolbar({
-  currentView, activeDoctorId, searchParams, setSearchParams, searchQuery, statusFilter, selectedDate, navigate, onNew,
-  patientPrefillError, retryPatientPrefill,
+  currentView, activeDoctorId, activeTab, searchParams, setSearchParams, searchQuery, statusFilter, selectedDate, navigate, onNew,
+  patientPrefillError, retryPatientPrefill, isMobile,
 }: ToolbarOptions) {
   const { t: tI18n } = useTranslation();
   const filters = [
@@ -41,20 +42,40 @@ export function useRegistrarToolbar({
       window.removeEventListener('online', sync);
     };
   }, []);
+  // The visible selection can change one render before React Router commits
+  // its URL. A fast second action must stay inside the selected queue.
+  const worklistParams = new URLSearchParams(searchParams);
+  worklistParams.delete('doctor');
+  if (activeDoctorId != null) worklistParams.set('doctor_id', String(activeDoctorId));
+  else worklistParams.delete('doctor_id');
+  if (activeTab && activeDoctorId == null) worklistParams.set('dept', activeTab);
+  else worklistParams.delete('dept');
+
   const changeFilter = (key: string, value: string) => {
-    const params = new URLSearchParams(searchParams);
+    const params = new URLSearchParams(worklistParams);
     if (key === 'q' && linkedId !== null) params.delete('patientId');
     if (value) params.set(key, value); else params.delete(key);
     setSearchParams(params, { replace: true });
   };
 
-  const queueParams = new URLSearchParams(searchParams);
+  const queueParams = new URLSearchParams(worklistParams);
   if (activeDoctorId) queueParams.set('doctor', String(activeDoctorId));
   const tabs = [
     ['/registrar', 'nav.registrar_worklist'], ['/registrar/queue', 'nav.queue'],
-    ['/registrar/booking-requests', 'nav.public_booking_requests'], ['/clinical/search', 'nav.patients'],
-    ['/registrar/welcome', 'nav.overview'],
+    ['/clinical/appointments', 'nav.appointments'], ['/clinical/search', 'nav.patients'],
+    ['/registrar/booking-requests', 'nav.public_booking_requests'],
   ];
+  const navigation = classic ? null : (
+    <>
+      {tabs.map(([path, key]) => <button key={path} type="button"
+        aria-current={path === window.location.pathname ? 'page' : undefined}
+        onClick={() => navigate(path === '/registrar/queue' ? path + '?' + queueParams :
+          path === '/registrar' ? path + '?' + worklistParams : path)}>{tI18n(key)}</button>)}
+      {currentView === 'queue' && <button type="button" className="registrar-local-create" onClick={onNew}>
+        {tI18n('registrarPanel.new_appointment')}
+      </button>}
+    </>
+  );
   const toolbar = (
     <>
       {patientPrefillError && (
@@ -78,16 +99,7 @@ export function useRegistrarToolbar({
       )}
 
       {offline && <div role="alert" className="registrar-stale-banner">{tI18n('registrarPanel.offline')}</div>}
-      {!classic && <nav className="reg-toolbar" aria-label={tI18n('nav.registrar')}>
-        {tabs.map(([path, key]) => <button key={path} type="button"
-          aria-current={path === window.location.pathname ? 'page' : undefined}
-          onClick={() => navigate(path === '/registrar/queue' ? path + '?' + queueParams :
-            path === '/registrar' ? path + '?' + searchParams : path)}>{tI18n(key)}</button>)}
-        {currentView === 'queue' && <button type="button" className="registrar-local-create" onClick={onNew}>
-          {tI18n('registrarPanel.new_appointment')}
-        </button>}
-      </nav>}
-      {!currentView && <div className="reg-toolbar">
+      {!currentView && <div className="reg-toolbar reg-filters">
         {!classic && <>
           <input type="date" value={selectedDate} aria-label={tI18n('misc.mqm_aria_queue_date')}
             onChange={e => changeFilter('date', e.target.value)} />
@@ -97,6 +109,17 @@ export function useRegistrarToolbar({
               setPatientSearch(e.target.value);
               if (linkedId !== null || searchParams.has('q')) changeFilter('q', '');
             }} />
+          {isMobile ? (
+            <select aria-label={tI18n('registrarPanel.rp_field_status')} value={statusFilter || ''}
+              onChange={event => changeFilter('status', event.target.value)}>
+              {statusFilter && !filters.some(([value]) => value === statusFilter) &&
+                <option value={statusFilter}>{statusFilterLabel}</option>}
+              {filters.map(([value, label]) => <option key={value} value={value}>{tI18n(label)}</option>)}
+            </select>
+          ) : <div className="reg-status-filters">
+            {filters.map(([value, label]) => <button key={value} type="button" aria-pressed={(statusFilter || '') === value}
+              onClick={() => changeFilter('status', value)}>{tI18n(label)}</button>)}
+          </div>}
         </>}
         <button type="button" onClick={() => {
           setMode(classic ? 0 : 1);
@@ -105,11 +128,5 @@ export function useRegistrarToolbar({
       </div>}
     </>
   );
-  const statusChips = (
-    !classic && !currentView && <div className="reg-toolbar">
-        {filters.map(([value, label]) => <button key={value} type="button" aria-pressed={(statusFilter || '') === value}
-          onClick={() => changeFilter('status', value)}>{tI18n(label)}</button>)}
-      </div>
-  );
-  return { toolbar, statusChips, statusFilterLabel, appliedSearch, classic, offline };
+  return { navigation, toolbar, statusFilterLabel, appliedSearch, classic, offline };
 }

@@ -1,6 +1,7 @@
 
 import { Button } from '../ui/macos';
 import { useTranslation } from '../../i18n/useTranslation';
+import SessionWarningActions from './SessionWarningActions';
 
 /**
  * SessionWarningModal — shared session expiry warning (Sprint 10).
@@ -9,8 +10,8 @@ import { useTranslation } from '../../i18n/useTranslation';
  * DermatologistPanelUnified. Uses macos tokens + Modal component for
  * consistent styling and dark mode support.
  */
-const SessionWarningModal = ({ visible, onDismiss, onExtend }: { visible: boolean; onDismiss: () => void; onExtend?: () => void }) => {
-  const { t: rawT } = useTranslation(); const t = rawT;
+const SessionWarningModal = ({ visible, onDismiss }: { visible: boolean; onDismiss: () => void }) => {
+  const { t } = useTranslation();
   if (!visible) return null;
 
   return (
@@ -56,25 +57,22 @@ const SessionWarningModal = ({ visible, onDismiss, onExtend }: { visible: boolea
           Ваша сессия истекает. Несохранённые данные могут быть потеряны.
           Сохраните текущий приём или продлите сессию.
         </p>
-        <div style={{
-          display: 'flex',
-          gap: 'var(--mac-spacing-2)',
-          justifyContent: 'flex-end',
-        }}>
-          <Button variant="outline" size="small" onClick={onDismiss}>
-            Позже
-          </Button>
-          <Button
-            variant="primary"
-            size="small"
-            onClick={() => {
-              onDismiss();
-              onExtend?.();
-            }}
-          >
-            Продлить сессию
-          </Button>
-        </div>
+        <SessionWarningActions onRenewed={onDismiss}>
+          {({ pending, extend }) => (
+            <div style={{
+              display: 'flex',
+              gap: 'var(--mac-spacing-2)',
+              justifyContent: 'flex-end',
+            }}>
+              <Button variant="outline" size="small" onClick={onDismiss} disabled={pending}>
+                Позже
+              </Button>
+              <Button variant="primary" size="small" onClick={extend} disabled={pending}>
+                {pending ? t('misc.lp_session_extending') : 'Продлить сессию'}
+              </Button>
+            </div>
+          )}
+        </SessionWarningActions>
       </div>
     </div>
   );
