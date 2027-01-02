@@ -11,6 +11,7 @@
 import { useReducer, useCallback, useEffect, useRef, useState } from 'react';
 import { emrReducer, initialState, emrActions } from '../reducers/emrReducer';
 import { apiClient, getAuthSessionGeneration, type AuthSessionRequestConfig } from '../api/client';
+import { buildEMRReadRequestConfig } from '../api/emrReadConfig';
 import logger from '../utils/logger';
 import { buildInitialEMRData, normalizeEMRData } from '../utils/emrSpecialty';
 import { getState as getAuthState } from '../stores/auth';
@@ -441,17 +442,13 @@ export function useEMR(
         };
         const loadPromise = (async () => {
             try {
-                // Axios's default XHR adapter cannot express Request.cache.
-                // The fetch adapter passes no-store to the browser/SW and
-                // retains the shared client's authorization/session checks.
-                const config: AuthSessionRequestConfig = {
-                    adapter: 'fetch',
-                    fetchOptions: { cache: 'no-store' },
-                    expectedAuthSessionGeneration: cacheSessionGeneration,
-                    silent: true,
-                    validateStatus: (status) => status === 404 || (status >= 200 && status < 300),
-                };
-                const response = await apiClient.get(`/v2/emr/${visitId}`, config);
+                const path = `/v2/emr/${visitId}`;
+                const config: AuthSessionRequestConfig = buildEMRReadRequestConfig(
+                    cacheSessionGeneration,
+                    () => apiClient.getUri({ url: path }),
+                    typeof window === 'undefined' ? undefined : window.location.origin,
+                );
+                const response = await apiClient.get(path, config);
 
                 if (getAuthSessionGeneration() !== cacheSessionGeneration
                     || getCachePrincipal() !== cachePrincipal) return { stale: true };

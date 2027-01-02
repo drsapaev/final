@@ -1,14 +1,16 @@
 /**
  * Real controlled service-worker/Cache Storage transport probe for EMR.
- * No clinic app, database, real user or network endpoint. Serves the actual
- * worker template and lock-installed browser Axios on a disposable loopback
- * server. The two request configurations model the current useEMR fetch
- * adapter and a same-origin explicit no-store directive control. This is
+ * No clinic app, database, real user or network endpoint. Serves the exact archived
+ * worker and lock-installed browser Axios on a disposable loopback
+ * server. The first case uses the same pure request config as production useEMR;
+ * the second is an independent same-origin explicit directive control. This is
  * transport evidence, not a mount of useEMR or a backend RBAC test.
  */
 import { expect, test, type BrowserContext } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
+import { createHash } from 'node:crypto';
+import { buildEMRReadRequestConfig } from '../../src/api/emrReadConfig';
 
 test.describe.configure({ retries: 0 });
 test.use({ trace: 'off', screenshot: 'off', video: 'off' });
@@ -25,15 +27,20 @@ const record = (text: string, rowVersion: number) => ({
 });
 type Observation = { cache: RequestCache; noStoreHeader: boolean };
 
-for (const explicitNoStore of [false, true]) {
-  test(`EMR controlled worker rejects previous-login bytes after denial and upstream failure (${explicitNoStore ? 'explicit directive control' : 'current fetch adapter'})`, async ({ browser }) => {
-    const workerTemplate = readFileSync(new URL('../../sw.template.js', import.meta.url), 'utf8');
+for (const explicitControl of [false, true]) {
+  test(`EMR controlled worker rejects previous-login bytes after denial and upstream failure (${explicitControl ? 'explicit directive control' : 'production EMR read config'})`, async ({ browser }) => {
+    const archivedWorker = readFileSync(new URL('./chat-attachment-legacy-sw.js.txt', import.meta.url));
+    // Exact deployed-before-fix worker tested in the original RED and shared
+    // with the chat regression; do not let later worker routing fix this case.
+    const blob = createHash('sha1').update(`blob ${archivedWorker.length}\0`).update(archivedWorker).digest('hex');
+    expect(blob).toBe('43cb7b679694396dd3f4bc74b8d795b4c23468d9');
+    const workerTemplate = archivedWorker.toString('utf8');
     const axiosScript = readFileSync(new URL('../../node_modules/axios/dist/axios.min.js', import.meta.url));
     const lock = JSON.parse(readFileSync(new URL('../../package-lock.json', import.meta.url), 'utf8')) as {
       packages: Record<string, { version: string }>;
     };
     const expectedAxiosVersion = lock.packages['node_modules/axios'].version;
-    const build = `SYNTHETIC-EMR-${explicitNoStore ? 'header' : 'mode'}`;
+    const build = `SYNTHETIC-EMR-${explicitControl ? 'header' : 'mode'}`;
     const cacheName = `clinic-dynamic-${build}`;
     // Passive observation only. No fetch, respondWith, cache access, or
     // request mutation in this listener; the real handlers are unchanged.
@@ -157,22 +164,35 @@ self.addEventListener('fetch', event => {
       }, recordPath);
       expect(await cachedRecord()).toEqual(staleRecord);
 
-      const read = () => page.evaluate(async ({ path, session, explicitNoStore }) => {
-        // Real lock-installed browser axios, matching the hook's fetch
-        // adapter and cache config. The application interceptor is not
-        // mounted: synthetic credentials are injected only for this request.
+      // Exercise the exact production helper used by useEMR, not a manually
+      // repaired fixture. Keep the independent explicitly configured positive
+      // control so a transport failure can be distinguished from wiring.
+      const config = explicitControl ? {
+        adapter: 'fetch', fetchOptions: { cache: 'no-store' as const },
+        expectedAuthSessionGeneration: 20, silent: true,
+        headers: { 'Cache-Control': 'no-store' },
+        validateStatus: (status: number) => status === 404 || (status >= 200 && status < 300),
+      } : buildEMRReadRequestConfig(20, () => origin + recordPath, origin);
+      const { validateStatus, ...transportConfig } = config;
+      // Functions do not serialize through Playwright; preserve the actual
+      // helper's complete HTTP-status predicate over the protocol range.
+      const acceptedStatuses = Array.from({ length: 500 }, (_, index) => index + 100).filter(validateStatus);
+      expect(transportConfig.headers).toEqual({ 'Cache-Control': 'no-store' });
+      expect(transportConfig.expectedAuthSessionGeneration).toBe(20);
+      const read = () => page.evaluate(async ({ path, session, transportConfig, acceptedStatuses }) => {
+        // Real lock-installed browser axios; synthetic credentials only.
+        // The application interceptor itself is separately covered by the
+        // useEMR context/session tests (not mounted in this transport probe).
         const axios = Reflect.get(window, 'axios') as {
           get: (url: string, config: {
             adapter: string; fetchOptions: { cache: RequestCache }; headers: Record<string, string>;
             validateStatus: (status: number) => boolean;
           }) => Promise<{ status: number; data: unknown }>;
         };
-        const headers: Record<string, string> = { Authorization: `Bearer ${session}` };
-        if (explicitNoStore) headers['Cache-Control'] = 'no-store';
+        const headers = { ...transportConfig.headers, Authorization: `Bearer ${session}` };
         try {
           const response = await axios.get(path, {
-            adapter: 'fetch', fetchOptions: { cache: 'no-store' }, headers,
-            validateStatus: status => status === 404 || (status >= 200 && status < 300),
+            ...transportConfig, headers, validateStatus: status => acceptedStatuses.includes(status),
           });
           return { status: response.status, data: response.data };
         } catch (error) {
@@ -180,18 +200,18 @@ self.addEventListener('fetch', event => {
           if (!response) throw new Error('Synthetic worker must return an HTTP response, not an unclassified transport error');
           return { status: response.status, data: response.data };
         }
-      }, { path: recordPath, session: tokenB, explicitNoStore });
+      }, { path: recordPath, session: tokenB, transportConfig, acceptedStatuses });
 
       expect(await read()).toEqual({ status: 403, data: { detail: 'SYNTHETIC forbidden' } });
       expect(requests).toHaveLength(1);
       expect(requests[0]).toMatchObject({ owner: 'B', phase: 'deny' });
-      if (explicitNoStore) expect(requests[0].noStoreHeader).toBe(true);
+      expect(requests[0].noStoreHeader).toBe(true);
       // Do not force a stale entry to remain: a future safe worker may
       // evict it on denial. It was proven present before the denial above.
       const beforeUnavailable = requests.length;
       phase = 'unavailable';
       const unavailable = await read();
-      console.info('[SYNTHETIC-EMR-worker-observation]', JSON.stringify({ explicitNoStore, observations }));
+      console.info('[SYNTHETIC-EMR-worker-observation]', JSON.stringify({ explicitControl, observations }));
       expect(requests.length).toBeGreaterThan(beforeUnavailable);
       expect(unavailable.status).toBe(503);
       expect(JSON.stringify(unavailable.data)).not.toContain(formerText);
@@ -203,7 +223,7 @@ self.addEventListener('fetch', event => {
       expect(await read()).toEqual({ status: 200, data: record(currentText, 6) });
       expect(await cachedRecord()).not.toEqual(record(currentText, 6));
       expect(requests.every(request => request.owner === 'B')).toBe(true);
-      if (explicitNoStore) expect(requests.every(request => request.noStoreHeader)).toBe(true);
+      expect(requests.every(request => request.noStoreHeader)).toBe(true);
       expect(mutations).toBe(0);
     } finally {
       try {

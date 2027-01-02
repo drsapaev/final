@@ -26,7 +26,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const authState = vi.hoisted(() => ({ profile: { id: 1 } as { id: number } | null, generation: 1 }));
 
 vi.mock('../../api/client', () => ({
-    apiClient: { get: vi.fn(), post: vi.fn() },
+    apiClient: { get: vi.fn(), post: vi.fn(), getUri: vi.fn() },
     setSessionInvalidationListener: vi.fn(),
     getAuthSessionGeneration: () => authState.generation,
 }));
@@ -667,6 +667,32 @@ describe('M13: network-only EMR GET bound to the current login', () => {
         expectedAuthSessionGeneration: generation,
         validateStatus: expect.any(Function),
     });
+
+    it.each(['same-origin', 'cross-port', 'cross-scheme', 'unresolved'] as const)(
+        'uses the explicit worker no-store directive only for a resolved same-origin EMR GET (%s)',
+        async originCase => {
+            const visitId = 4350 + ['same-origin', 'cross-port', 'cross-scheme', 'unresolved'].indexOf(originCase);
+            const path = `/v2/emr/${visitId}`;
+            const resolved = new URL(`/api/v1${path}`, window.location.origin);
+            if (originCase === 'cross-port') resolved.port = resolved.port === '5999' ? '6000' : '5999';
+            if (originCase === 'cross-scheme') resolved.protocol = resolved.protocol === 'https:' ? 'http:' : 'https:';
+            apiClientMock.getUri.mockReturnValueOnce(originCase === 'unresolved' ? 'invalid relative URI' : resolved.href);
+            await renderLoadedHook(visitId, 2);
+            expect(apiClientMock.getUri).toHaveBeenCalledExactlyOnceWith({ url: path });
+            expect(apiClientMock.get).toHaveBeenCalledExactlyOnceWith(path, freshConfig(10));
+            const config = apiClientMock.get.mock.calls[0]?.[1];
+            if (originCase === 'same-origin') {
+                expect(config?.headers).toEqual({ 'Cache-Control': 'no-store' });
+            } else {
+                expect(config).not.toHaveProperty('headers');
+            }
+            expect(config?.validateStatus?.(200)).toBe(true);
+            expect(config?.validateStatus?.(404)).toBe(true);
+            expect(config?.validateStatus?.(403)).toBe(false);
+            expect(config?.validateStatus?.(503)).toBe(false);
+            expect(apiClientMock.post).not.toHaveBeenCalled();
+        },
+    );
 
     it.each([200, 403])('same-principal relogin never joins a prior session GET (%s)', async status => {
         const visitId = 4000 + status;
