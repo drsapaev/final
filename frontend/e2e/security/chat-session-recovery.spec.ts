@@ -4,6 +4,8 @@ import { expect, test, type WebSocketRoute } from '@playwright/test';
 // browser profile. The service-worker lifecycle has separate security tests.
 const origin = 'http://localhost:5173';
 const wsOrigin = 'ws://localhost:5173';
+// Playwright owns the fresh context and teardown, including failure traces.
+test.use({ baseURL: origin, serviceWorkers: 'block' });
 const peerId = 99003;
 const profile = (id: number, label: 'A' | 'B') => ({
   id, username: `SYNTHETIC-chat-${label}`, full_name: `SYNTHETIC Chat ${label}`,
@@ -50,8 +52,9 @@ function localAsset(path: string): boolean {
     /^\/(?:favicon[^/]*|manifest\.webmanifest|manifest\.json|logo[^/]*)$/.test(path);
 }
 
-test('retained chat window requires a freshly confirmed login and fresh history before opening B attachments', async ({ browser }) => {
-  const context = await browser.newContext({ baseURL: origin, serviceWorkers: 'block' });
+test('retained chat window requires a freshly confirmed login and fresh history before opening B attachments', async ({ context, page }) => {
+  page.setDefaultTimeout(7000);
+  const checkpoint = (stage: string) => console.log(`[SYNTHETIC chat recovery] ${stage}`);
   let socketA: WebSocketRoute | undefined;
   let socketBSeen = false;
   let phase: 'A' | 'retired' | 'token-B' | 'profile-B' = 'A';
@@ -61,7 +64,8 @@ test('retained chat window requires a freshly confirmed login and fresh history 
   const historyReads: Array<{ actor: 'A' | 'B'; phase: string }> = [];
   const deniedChat: string[] = [];
   try {
-    // Install both interceptors before opening a page. No connectToServer,
+    checkpoint('install isolation');
+    // The managed page is still about:blank; interceptors precede navigation. No connectToServer,
     // generic success for writes, or real API fallback.
     await context.routeWebSocket('**/*', ws => {
       const url = new URL(ws.url());
@@ -127,7 +131,6 @@ test('retained chat window requires a freshly confirmed login and fresh history 
       if (method === 'GET' && validActor && Object.hasOwn(shellReads, path)) { await json(shellReads[path]); return; }
       await json({ detail: 'SYNTHETIC unmocked route' }, 403);
     });
-    const page = await context.newPage();
     await page.addInitScript(({ authToken, authProfile }) => {
       sessionStorage.clear();
       sessionStorage.setItem('auth_token', authToken);
@@ -135,13 +138,21 @@ test('retained chat window requires a freshly confirmed login and fresh history 
       sessionStorage.setItem('user', JSON.stringify(authProfile));
       localStorage.setItem('language', 'ru');
       localStorage.setItem('theme', 'light');
+      // Observe the actual native revocation, never replace its behavior.
+      const revoked = new Set<string>();
+      Object.defineProperty(window, '__syntheticRevokedChatBlobs', { value: revoked });
+      const nativeRevoke = URL.revokeObjectURL.bind(URL);
+      URL.revokeObjectURL = (url) => { nativeRevoke(url); revoked.add(url); };
     }, { authToken: tokenA, authProfile: A });
-    await page.goto('/admin', { waitUntil: 'domcontentloaded' });
+    checkpoint('navigate to admin');
+    await page.goto('/admin', { waitUntil: 'domcontentloaded', timeout: 12000 });
+    checkpoint('admin navigation complete');
     const button = page.getByRole('button', { name: /^Открыть сообщения(?:, офлайн)?$/ });
     await expect(button).toBeVisible();
     const originalButton = await button.elementHandle();
     expect(originalButton).not.toBeNull();
     await expect.poll(() => Boolean(socketA)).toBe(true);
+    checkpoint('A socket authenticated, open retained chat');
     await button.click();
     const dialog = page.getByRole('dialog', { name: 'Чат', exact: true });
     const peer = dialog.locator(`.conversation-item[data-user-id="${peerId}"]`);
@@ -158,9 +169,11 @@ test('retained chat window requires a freshly confirmed login and fresh history 
     expect(attachmentReads.length).toBeGreaterThan(0);
     expect(attachmentReads.every(read => read.actor === 'A' && read.file === 'A' && read.phase === 'A' && read.noStore)).toBe(true);
     const initialAttachmentReads = attachmentReads.length;
+    checkpoint('A image loaded with matching actor and no-store');
 
     // Current chat socket rejection performs actual credential retirement;
     // auth_profile and the retained HeaderNew/ChatButton still exist.
+    checkpoint('retire A socket');
     phase = 'retired';
     socketA?.close({ code: 4001, reason: 'SYNTHETIC expired session' });
     await expect.poll(() => page.evaluate(() => sessionStorage.getItem('auth_token') === null)).toBe(true);
@@ -168,13 +181,29 @@ test('retained chat window requires a freshly confirmed login and fresh history 
     await expect(dialog.locator('.file-link')).toHaveCount(0);
     expect(await originalButton?.evaluate(node => node.isConnected)).toBe(true);
     await expect(page).toHaveURL(`${origin}/admin`);
-    // Revocation, not only DOM hiding. Fetching the local blob cannot reach a server.
-    expect(await page.evaluate(async (blobUrl) => {
-      if (!blobUrl?.startsWith('blob:')) return true;
-      try { await fetch(blobUrl); return true; } catch { return false; }
-    }, aBlob)).toBe(false);
+    // Observe the actual revoked URL as well as DOM hiding. The old test's
+    // fetch of a blob under catch-all routing could itself be intercepted or
+    // hang; neither case proves that the application called native revoke.
+    await expect.poll(() => page.evaluate(blobUrl => {
+      const observed = Reflect.get(window, '__syntheticRevokedChatBlobs') as Set<string>;
+      return typeof blobUrl === 'string' && observed.has(blobUrl);
+    }, aBlob)).toBe(true);
+    // Separately retain the local URL-unusable assertion with a bounded wait;
+    // a timeout is a failure, not a successful revocation observation.
+    expect(await page.evaluate(async blobUrl => {
+      if (!blobUrl?.startsWith('blob:')) return 'invalid';
+      let timer: number | undefined;
+      try {
+        return await Promise.race([
+          fetch(blobUrl).then(() => 'readable', () => 'unreadable'),
+          new Promise<string>(resolve => { timer = window.setTimeout(() => resolve('timeout'), 3000); }),
+        ]);
+      } finally { if (timer !== undefined) window.clearTimeout(timer); }
+    }, aBlob)).toBe('unreadable');
+    checkpoint('A credential and native blob revoked');
     expect(await page.evaluate(() => JSON.parse(sessionStorage.getItem('auth_profile') || '{}').id)).toBe(A.id);
 
+    checkpoint('publish B token only');
     phase = 'token-B';
     await page.evaluate(async (newToken) => {
       const modulePath = '/src/stores/auth.ts';
@@ -182,13 +211,17 @@ test('retained chat window requires a freshly confirmed login and fresh history 
       store.setToken(newToken);
     }, tokenB);
     await expect.poll(() => socketBSeen).toBe(true);
+    checkpoint('B socket authenticated during profile gap');
     expect(await page.evaluate(() => JSON.parse(sessionStorage.getItem('auth_profile') || '{}').id)).toBe(A.id);
     await expect(preview).toHaveCount(0);
     // A fresh read using B transport during partial publication is unowned.
     await dialog.getByRole('button', { name: 'Назад', exact: true }).click();
-    const gapHistory = page.waitForResponse(response => new URL(response.url()).pathname === `/api/v1/messages/conversation/${peerId}`);
-    await selectPeer();
-    expect((await gapHistory).status()).toBe(200);
+    checkpoint('read history during profile gap');
+    const [gapHistory] = await Promise.all([
+      page.waitForResponse(response => new URL(response.url()).pathname === `/api/v1/messages/conversation/${peerId}`, { timeout: 7000 }),
+      selectPeer(),
+    ]);
+    expect(gapHistory.status()).toBe(200);
     await expect(dialog.locator('.chat-header-name')).toHaveText('SYNTHETIC Peer');
     await expect(dialog.locator('.message-file')).toHaveCount(1);
     await expect(preview).toHaveCount(0);
@@ -196,6 +229,7 @@ test('retained chat window requires a freshly confirmed login and fresh history 
     expect(historyReads).toContainEqual({ actor: 'B', phase: 'token-B' });
     expect(attachmentReads).toHaveLength(initialAttachmentReads);
 
+    checkpoint('gap history visible only as unowned row; publish B profile');
     phase = 'profile-B';
     await page.evaluate(async (newProfile) => {
       const modulePath = '/src/stores/auth.ts';
@@ -207,6 +241,7 @@ test('retained chat window requires a freshly confirmed login and fresh history 
     await expect(preview).toHaveCount(0);
     expect(await originalButton?.evaluate(node => node.isConnected)).toBe(true);
     // Close/reopen the same retained component; no implicit relabeling.
+    checkpoint('close and reopen retained chat');
     await dialog.getByRole('button', { name: 'Закрыть чат', exact: true }).click();
     await expect(dialog).toHaveCount(0);
     await button.click();
@@ -214,6 +249,7 @@ test('retained chat window requires a freshly confirmed login and fresh history 
     await expect(preview).toHaveCount(0);
     expect(attachmentReads).toHaveLength(initialAttachmentReads);
     await dialog.getByRole('button', { name: 'Назад', exact: true }).click();
+    checkpoint('explicit fresh B history read');
     await selectPeer();
     await expect(preview).toHaveAttribute('alt', 'SYNTHETIC-B.png');
     await expect(preview).toHaveAttribute('src', /^blob:/);
@@ -225,8 +261,10 @@ test('retained chat window requires a freshly confirmed login and fresh history 
     expect(replacementReads.every(read => read.actor === 'B' && read.file === 'B' && read.phase === 'profile-B' && read.noStore)).toBe(true);
     expect(await originalButton?.evaluate(node => node.isConnected)).toBe(true);
     expect(deniedChat).toEqual([]);
+    checkpoint('all retained-window assertions passed');
   } finally {
+    // Never leave the intentionally deferred /me fixture outstanding. The
+    // built-in context fixture closes after the test, preserving primary errors.
     releaseProfile();
-    await context.close();
   }
 });
