@@ -148,6 +148,71 @@ def test_uncertainty_retains_lock_even_if_main_moves(context, failure):
     assert (context / "pending.json").exists()
 
 
+def test_finish_unlink_failure_keeps_interlock_after_current_is_written(context, monkeypatch):
+    """A receipt plus current.txt does not clear a failed durable interlock."""
+    assert invoke(arm=[OLD, NEW]) == "armed"
+    pending = context / "pending.json"
+    current = context / "current.txt"
+    pending_bytes = pending.read_bytes()
+    assert json.loads(pending_bytes) == {"previous": OLD, "revision": NEW}
+    release.checkout.return_value = NEW
+    monkeypatch.setattr(release, "write", Mock(wraps=release.write))
+    release.probe.reset_mock()
+    release.database.reset_mock()
+
+    # Inject the interruption at the exact second filesystem operation, after
+    # the real temporary current.txt has been atomically replaced.
+    original_unlink = Path.unlink
+    failed_unlink = Mock()
+
+    def fail_pending_unlink(path, *args, **kwargs):
+        if path == pending:
+            failed_unlink(path)
+            assert current.read_text() == NEW
+            raise OSError("synthetic pending unlink failure")
+        return original_unlink(path, *args, **kwargs)
+
+    with monkeypatch.context() as failure:
+        failure.setattr(Path, "unlink", fail_pending_unlink)
+        with pytest.raises(OSError, match="synthetic pending unlink failure"):
+            invoke(finish=[OLD, NEW])
+
+    failed_unlink.assert_called_once_with(pending)
+    release.write.assert_called_once_with(current, NEW)
+    release.probe.assert_called_once()
+    assert release.probe.call_args.args[1:] == (NEW, "d" * 64)
+    assert release.probe.call_args.kwargs == {"fresh": True}
+    release.database.assert_called_once()
+    assert current.read_text() == NEW
+    assert pending.read_bytes() == pending_bytes
+    assert not current.with_suffix(".next").exists()
+
+    # Even if main moves, no new deployment, verification, second write or
+    # implicit removal may proceed. The documented operator recovery owns
+    # this inconsistent state; rerunning the internal finish is not recovery.
+    release.remote.return_value = "c" * 40
+    release.remote.reset_mock()
+    release.ci.reset_mock()
+    release.site_check.reset_mock()
+    release.candidate.reset_mock()
+    with pytest.raises(release.Hold, match="recovery_required"):
+        invoke(apply=True)
+    with pytest.raises(release.Hold, match="pending_mismatch"):
+        invoke(finish=[OLD, NEW])
+
+    release.child.assert_not_called()
+    release.remote.assert_not_called()
+    release.ci.assert_not_called()
+    release.site_check.assert_not_called()
+    release.candidate.assert_not_called()
+    release.write.assert_called_once_with(current, NEW)
+    release.database.assert_called_once()
+    assert release.probe.call_count == 1
+    assert current.read_text() == NEW
+    assert pending.read_bytes() == pending_bytes
+    assert not current.with_suffix(".next").exists()
+
+
 def test_zero_exit_without_commit_is_not_success(context):
     with pytest.raises(release.Hold, match="deploy_held"):
         invoke(apply=True)

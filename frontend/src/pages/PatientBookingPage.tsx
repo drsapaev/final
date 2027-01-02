@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { getAuthSessionGeneration } from '../api/client';
@@ -381,19 +381,23 @@ function hasPatientBookingResubmitState(state: unknown): boolean {
       && Object.prototype.hasOwnProperty.call(state, 'publicBookingResubmit'));
 }
 
-function getErrorMessage(code: string | null, copy: Copy): string {
+type BookingErrorKey = 'unavailable' | 'slotExpired' | 'policyChanged' | 'duplicate' | 'rateLimited'
+  | 'activeAppointmentLimit' | 'profileRequired' | 'requestFailed' | 'optionsError' | 'slotsError'
+  | 'recoverySessionChanged' | 'resubmitContextExpired';
+
+function getErrorMessageKey(code: string | null): BookingErrorKey {
   switch (code) {
     case 'public_booking_unavailable':
-    case 'booking_request_unavailable': return copy.unavailable;
-    case 'booking_time_unavailable': return copy.slotExpired;
+    case 'booking_request_unavailable': return 'unavailable';
+    case 'booking_time_unavailable': return 'slotExpired';
     case 'booking_settings_version_conflict':
-    case 'booking_mode_changed': return copy.policyChanged;
-    case 'booking_request_duplicate': return copy.duplicate;
-    case 'booking_request_rate_limited': return copy.rateLimited;
-    case 'booking_active_appointment_limit': return copy.activeAppointmentLimit;
-    case 'patient_profile_required': return copy.profileRequired;
-    case 'booking_request_idempotency_conflict': return copy.requestFailed;
-    default: return copy.optionsError;
+    case 'booking_mode_changed': return 'policyChanged';
+    case 'booking_request_duplicate': return 'duplicate';
+    case 'booking_request_rate_limited': return 'rateLimited';
+    case 'booking_active_appointment_limit': return 'activeAppointmentLimit';
+    case 'patient_profile_required': return 'profileRequired';
+    case 'booking_request_idempotency_conflict': return 'requestFailed';
+    default: return 'optionsError';
   }
 }
 
@@ -425,16 +429,33 @@ export default function PatientBookingPage() {
   const [doctorSlug, setDoctorSlug] = useState(() => resubmitContext?.doctorSlug ?? '');
   const [date, setDate] = useState('');
   const [time, setTime] = useState('');
-  const [error, setError] = useState('');
-  const [notice, setNotice] = useState('');
+  const [errorKey, setErrorKey] = useState<BookingErrorKey | null>(null);
+  const error = errorKey ? copy[errorKey] : '';
+  const [noticeKey, setNoticeKey] = useState<'expired' | 'policyChanged' | null>(null);
   const [completed, setCompleted] = useState(false);
   const [completedAsAppointment, setCompletedAsAppointment] = useState(false);
-  const [completionMessage, setCompletionMessage] = useState('');
+  // Store the definitive outcome, not the language active when it arrived.
+  const [completionMessageKey, setCompletionMessageKey] = useState<
+    'appointmentCreated' | 'requestResubmitted' | 'requestSent' | null
+  >(null);
+  const completionMessage = completionMessageKey ? copy[completionMessageKey] : '';
+  const visibleNotice = completed ? completionMessage : noticeKey ? copy[noticeKey] : '';
   const [needsPolicyReview, setNeedsPolicyReview] = useState(false);
   const [policyAcknowledgedVersion, setPolicyAcknowledgedVersion] = useState<number | null>(null);
   const [recovery, setRecovery] = useState<PatientBookingRecovery | null>(null);
   const [recoveryLoading, setRecoveryLoading] = useState(false);
   const resumeConsumed = useRef(false);
+  const optionsRequestGeneration = useRef(0);
+  const committedOptionsLocale = useRef<PublicBookingLocale | null>(null);
+  // A previous language's policy refresh must not publish after a committed
+  // navigation, even before the new locale's passive read effect starts.
+  useLayoutEffect(() => {
+    committedOptionsLocale.current = locale;
+    return () => {
+      committedOptionsLocale.current = null;
+      optionsRequestGeneration.current += 1;
+    };
+  }, [locale]);
   const availabilityRequestGeneration = useRef(0);
   const recoveryRequestGeneration = useRef(0);
   const selectedTimeRef = useRef(time);
@@ -476,10 +497,10 @@ export default function PatientBookingPage() {
       setDate(pending.selection.date);
       setTime(pending.selection.time);
     } else if (pending?.kind === 'expired') {
-      setNotice(copy.expired);
+      setNoticeKey('expired');
     }
     setResumeLoaded(true);
-  }, [copy.expired]);
+  }, []);
 
   useEffect(() => () => {
     availabilityRequestGeneration.current += 1;
@@ -488,12 +509,15 @@ export default function PatientBookingPage() {
   useEffect(() => {
     if (!resumeLoaded) return undefined;
     let active = true;
+    const requestGeneration = ++optionsRequestGeneration.current;
+    const isCurrentOptionsRead = () => active && requestGeneration === optionsRequestGeneration.current
+      && committedOptionsLocale.current === locale;
     setOptionsLoading(true);
     setOptions(null);
     setAvailability(null);
-    setError('');
+    setErrorKey(null);
     getPublicBookingOptions(locale).then((result) => {
-      if (!active) return;
+      if (!isCurrentOptionsRead()) return;
       setOptions(result);
       if (resume?.kind === 'selection') {
         const selection = resume.selection;
@@ -507,17 +531,17 @@ export default function PatientBookingPage() {
           setDoctorSlug('');
           setDate('');
           setTime('');
-          setError(!result.available || !modeAllowed ? copy.unavailable : copy.slotExpired);
+          setErrorKey(!result.available || !modeAllowed ? 'unavailable' : 'slotExpired');
         } else if (result.settings_version !== selection.settingsVersion
           || (selection.mode !== undefined && result.mode !== selection.mode)) {
           setNeedsPolicyReview(true);
-          setNotice(copy.policyChanged);
+          setNoticeKey('policyChanged');
         }
       }
     }).catch(() => {
-      if (active) setError(copy.optionsError);
+      if (isCurrentOptionsRead()) setErrorKey('optionsError');
     }).finally(() => {
-      if (active) setOptionsLoading(false);
+      if (isCurrentOptionsRead()) setOptionsLoading(false);
     });
     return () => { active = false; };
   }, [copy.optionsError, copy.policyChanged, copy.slotExpired, copy.unavailable, locale, resume, resumeLoaded]);
@@ -540,7 +564,7 @@ export default function PatientBookingPage() {
       setAvailabilityLoading(false);
       if (date && maxDate && !isDateWithinHorizon(date, today, maxDate)) {
         setTime('');
-        setError(copy.slotExpired);
+        setErrorKey('slotExpired');
       }
       return undefined;
     }
@@ -551,26 +575,26 @@ export default function PatientBookingPage() {
       if (!active) return;
       if (result.date !== date || result.timezone !== 'Asia/Tashkent') {
         setAvailability(null);
-        setError(copy.slotsError);
+        setErrorKey('slotsError');
         return;
       }
       if (result.settings_version !== options.settings_version) {
         setAvailability(null);
         setNeedsPolicyReview(true);
         setPolicyAcknowledgedVersion(null);
-        setError(copy.policyChanged);
+        setErrorKey('policyChanged');
         return;
       }
       setAvailability(result);
       const returnedTimes = result.slots.map(displayTime).filter((slot): slot is string => Boolean(slot));
       if (selectedTimeRef.current && !returnedTimes.includes(selectedTimeRef.current)) {
         setTime('');
-        setError(copy.slotExpired);
+        setErrorKey('slotExpired');
       }
     }).catch(() => {
       if (active) {
         setAvailability(null);
-        setError(copy.slotsError);
+        setErrorKey('slotsError');
       }
     }).finally(() => {
       if (active) setAvailabilityLoading(false);
@@ -702,7 +726,7 @@ export default function PatientBookingPage() {
       && getAuthSessionGeneration() === sessionGeneration;
     if (!sessionIsCurrent()) {
       if (recovery) setRecovery('session-changed');
-      else setError(copy.recoverySessionChanged);
+      else setErrorKey('recoverySessionChanged');
       return;
     }
 
@@ -712,7 +736,7 @@ export default function PatientBookingPage() {
       return;
     }
     setSubmitting(true);
-    setError('');
+    setErrorKey(null);
     let record = attempt.recoveryRecord ?? null;
     let delivery = attempt;
     let mutationStarted = false;
@@ -746,11 +770,10 @@ export default function PatientBookingPage() {
       setCompleted(true);
       const isConfirmedAppointment = attempt.kind === 'confirmed';
       setCompletedAsAppointment(isConfirmedAppointment);
-      const successMessage = isConfirmedAppointment
-        ? copy.appointmentCreated
-        : attempt.kind === 'resubmit' ? copy.requestResubmitted : copy.requestSent;
-      setCompletionMessage(successMessage);
-      setNotice(successMessage);
+      setCompletionMessageKey(isConfirmedAppointment
+        ? 'appointmentCreated'
+        : attempt.kind === 'resubmit' ? 'requestResubmitted' : 'requestSent');
+      setNoticeKey(null);
     } catch (requestError) {
       if (!mutationStarted || !record) {
         // The preparation request may have committed even when its response
@@ -758,7 +781,7 @@ export default function PatientBookingPage() {
         const current = await loadCurrentRecovery();
         if (current) return;
         const code = getPublicBookingErrorCode(requestError);
-        setError(code ? getErrorMessage(code, copy) : copy.requestFailed);
+        setErrorKey(code ? getErrorMessageKey(code) : 'requestFailed');
         return;
       }
       // A throttled replay may still be hiding the response to the first send.
@@ -782,20 +805,27 @@ export default function PatientBookingPage() {
           setRecovery({ attempt: delivery, record, rateLimited: false });
         }
         const code = getPublicBookingErrorCode(requestError);
-        setError(getErrorMessage(code, copy));
+        setErrorKey(getErrorMessageKey(code));
         if (code === 'booking_settings_version_conflict' || code === 'booking_mode_changed') {
+          // The already-sent attempt's definitive recovery cleanup above still
+          // runs, but an unmounted page no longer owns a catalog refresh.
+          const refreshLocale = committedOptionsLocale.current;
+          if (refreshLocale === null) return;
           setNeedsPolicyReview(true);
           setPolicyAcknowledgedVersion(null);
-          setNotice(copy.policyChanged);
-          setError('');
+          setNoticeKey('policyChanged');
+          setErrorKey(null);
+          const requestGeneration = ++optionsRequestGeneration.current;
+          const isCurrentPolicyRefresh = () => requestGeneration === optionsRequestGeneration.current
+            && refreshLocale === committedOptionsLocale.current;
           setOptionsLoading(true);
           try {
-            const freshOptions = await getPublicBookingOptions(locale);
-            setOptions(freshOptions);
+            const freshOptions = await getPublicBookingOptions(refreshLocale);
+            if (isCurrentPolicyRefresh()) setOptions(freshOptions);
           } catch {
-            setError(copy.optionsError);
+            if (isCurrentPolicyRefresh()) setErrorKey('optionsError');
           } finally {
-            setOptionsLoading(false);
+            if (isCurrentPolicyRefresh()) setOptionsLoading(false);
           }
         }
         if (code === 'booking_time_unavailable') {
@@ -810,7 +840,7 @@ export default function PatientBookingPage() {
             }
           } catch {
             setAvailability(null);
-            setError(copy.slotsError);
+            setErrorKey('slotsError');
           }
         }
       }
@@ -822,12 +852,12 @@ export default function PatientBookingPage() {
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (formLocked) return;
-    setError('');
+    setErrorKey(null);
     if (hasResubmitNavigationState
       && (!resubmitContext
         || (hasPublicBookingResubmitHandoff(location.state)
           && !getPatientBookingResubmitContext(location.state)))) {
-      setError(copy.resubmitContextExpired);
+      setErrorKey('resubmitContextExpired');
       return;
     }
     const modeSupportsSubmission = options?.mode === 'registrar_request'
@@ -839,11 +869,11 @@ export default function PatientBookingPage() {
       || doctorSlug !== resubmitContext.doctorSlug)) return;
     if (!isDateWithinHorizon(date, today, maxDate)) {
       setTime('');
-      setError(copy.slotExpired);
+      setErrorKey('slotExpired');
       return;
     }
     if (needsPolicyReview && policyAcknowledgedVersion !== options.settings_version) {
-      setError(copy.policyChanged);
+      setErrorKey('policyChanged');
       return;
     }
 
@@ -855,7 +885,7 @@ export default function PatientBookingPage() {
         || (freshOptions.mode === 'confirmed_appointment' && !resubmitContext);
       if (!freshOptions.available || !freshModeSupportsSubmission) {
         setOptions(freshOptions);
-        setError(copy.unavailable);
+        setErrorKey('unavailable');
         return;
       }
       const freshHorizon = freshOptions.booking_horizon_days;
@@ -866,7 +896,7 @@ export default function PatientBookingPage() {
         setOptions(freshOptions);
         setAvailability(null);
         setTime('');
-        setError(copy.slotExpired);
+        setErrorKey('slotExpired');
         return;
       }
       const freshPairIsAllowed = freshOptions.compatible_pairs.some((pair) => pair.service_slug === serviceSlug
@@ -876,13 +906,13 @@ export default function PatientBookingPage() {
         setServiceSlug('');
         setDoctorSlug('');
         setTime('');
-        setError(copy.slotExpired);
+        setErrorKey('slotExpired');
         return;
       }
       const freshAvailability = await getPublicBookingAvailability({ serviceSlug, doctorSlug, date });
       if (freshAvailability.date !== date || freshAvailability.timezone !== 'Asia/Tashkent') {
         setAvailability(null);
-        setError(copy.slotsError);
+        setErrorKey('slotsError');
         return;
       }
       if (freshAvailability.settings_version !== freshOptions.settings_version) {
@@ -890,7 +920,7 @@ export default function PatientBookingPage() {
         setAvailability(null);
         setNeedsPolicyReview(true);
         setPolicyAcknowledgedVersion(null);
-        setError(copy.policyChanged);
+        setErrorKey('policyChanged');
         return;
       }
       setOptions(freshOptions);
@@ -898,18 +928,18 @@ export default function PatientBookingPage() {
       const freshSlots = freshAvailability.slots.map(displayTime).filter((slot): slot is string => Boolean(slot));
       if (!freshSlots.includes(time)) {
         setTime('');
-        setError(copy.slotExpired);
+        setErrorKey('slotExpired');
         return;
       }
       if (freshOptions.settings_version !== options.settings_version
         || freshOptions.mode !== options.mode) {
         setNeedsPolicyReview(true);
         setPolicyAcknowledgedVersion(null);
-        setNotice(copy.policyChanged);
+        setNoticeKey('policyChanged');
         return;
       }
       if (needsPolicyReview && policyAcknowledgedVersion !== freshOptions.settings_version) {
-        setError(copy.policyChanged);
+        setErrorKey('policyChanged');
         return;
       }
 
@@ -955,17 +985,21 @@ export default function PatientBookingPage() {
         sessionGeneration,
       });
     } catch {
-      setError(copy.slotsError);
+      setErrorKey('slotsError');
     } finally {
       setSubmitting(false);
     }
   };
 
   const retryOptions = async () => {
-    setError('');
+    const requestGeneration = ++optionsRequestGeneration.current;
+    const isCurrentOptionsRead = () => requestGeneration === optionsRequestGeneration.current
+      && committedOptionsLocale.current === locale;
+    setErrorKey(null);
     setOptionsLoading(true);
     try {
       const result = await getPublicBookingOptions(locale);
+      if (!isCurrentOptionsRead()) return;
       setOptions(result);
       if (resume?.kind === 'selection') {
         const compatible = result.compatible_pairs.some((pair) => pair.service_slug === resume.selection.serviceSlug
@@ -978,17 +1012,17 @@ export default function PatientBookingPage() {
           setDoctorSlug('');
           setDate('');
           setTime('');
-          setError(!result.available || !modeAllowed ? copy.unavailable : copy.slotExpired);
+          setErrorKey(!result.available || !modeAllowed ? 'unavailable' : 'slotExpired');
         } else if (result.settings_version !== resume.selection.settingsVersion
           || (resume.selection.mode !== undefined && result.mode !== resume.selection.mode)) {
           setNeedsPolicyReview(true);
-          setNotice(copy.policyChanged);
+          setNoticeKey('policyChanged');
         }
       }
     } catch {
-      setError(copy.optionsError);
+      if (isCurrentOptionsRead()) setErrorKey('optionsError');
     } finally {
-      setOptionsLoading(false);
+      if (isCurrentOptionsRead()) setOptionsLoading(false);
     }
   };
 
@@ -1001,7 +1035,7 @@ export default function PatientBookingPage() {
       && availabilitySelectionRef.current.doctorSlug === requestedSelection.doctorSlug
       && availabilitySelectionRef.current.date === requestedSelection.date
       && availabilitySelectionRef.current.settingsVersion === requestedSelection.settingsVersion;
-    setError('');
+    setErrorKey(null);
     setAvailability(null);
     setAvailabilityLoading(true);
     try {
@@ -1010,16 +1044,16 @@ export default function PatientBookingPage() {
       if (!isDateWithinHorizon(date, today, maxDate)
         || latest.date !== date || latest.timezone !== 'Asia/Tashkent') {
         setAvailability(null);
-        setError(copy.slotsError);
+        setErrorKey('slotsError');
       } else if (latest.settings_version !== options.settings_version) {
         setNeedsPolicyReview(true);
         setPolicyAcknowledgedVersion(null);
-        setError(copy.policyChanged);
+        setErrorKey('policyChanged');
       } else {
         setAvailability(latest);
       }
     } catch {
-      if (isCurrentRequest()) setError(copy.slotsError);
+      if (isCurrentRequest()) setErrorKey('slotsError');
     } finally {
       if (isCurrentRequest()) setAvailabilityLoading(false);
     }
@@ -1088,8 +1122,8 @@ export default function PatientBookingPage() {
           </p>
         )}
 
-        {!recovery && notice && !(needsPolicyReview && notice === copy.policyChanged)
-          ? <p role="status" aria-live="polite" className="public-site__empty">{notice}</p>
+        {!recovery && visibleNotice && !(needsPolicyReview && !completed && noticeKey === 'policyChanged')
+          ? <p role="status" aria-live="polite" className="public-site__empty">{visibleNotice}</p>
           : null}
         {showBookingAvailabilityStatus && error ? <p role="alert" className="public-site__empty">{error}</p> : null}
 
@@ -1139,7 +1173,7 @@ export default function PatientBookingPage() {
             <label className="public-site__booking-field" htmlFor="public-booking-service">
               {copy.service}
               <select id="public-booking-service" className="public-site__booking-control" value={serviceSlug} disabled={formLocked || Boolean(resubmitContext)} required
-                onChange={(event) => { invalidateAvailabilityRequests(); setServiceSlug(event.target.value); setDoctorSlug(''); setDate(''); setTime(''); setAvailability(null); setError(''); setNotice(''); }}>
+                onChange={(event) => { invalidateAvailabilityRequests(); setServiceSlug(event.target.value); setDoctorSlug(''); setDate(''); setTime(''); setAvailability(null); setErrorKey(null); setNoticeKey(null); }}>
                 <option value="">{copy.choose}</option>
                 {options.services.map((service) => <option key={service.slug} value={service.slug}>{service.name}</option>)}
               </select>
@@ -1147,7 +1181,7 @@ export default function PatientBookingPage() {
             <label className="public-site__booking-field" htmlFor="public-booking-doctor">
               {copy.doctor}
               <select id="public-booking-doctor" className="public-site__booking-control" value={doctorSlug} disabled={formLocked || !serviceSlug || Boolean(resubmitContext)} required
-                onChange={(event) => { invalidateAvailabilityRequests(); setDoctorSlug(event.target.value); setDate(''); setTime(''); setAvailability(null); setError(''); setNotice(''); }}>
+                onChange={(event) => { invalidateAvailabilityRequests(); setDoctorSlug(event.target.value); setDate(''); setTime(''); setAvailability(null); setErrorKey(null); setNoticeKey(null); }}>
                 <option value="">{copy.choose}</option>
                 {eligibleDoctors.map((doctor) => <option key={doctor.slug} value={doctor.slug}>{doctor.name}</option>)}
               </select>
@@ -1157,7 +1191,7 @@ export default function PatientBookingPage() {
               {copy.date}
             <input id="public-booking-date" aria-label={copy.date} className="public-site__booking-control" type="date" value={date} min={today} max={maxDate}
                 disabled={formLocked || !doctorSlug || !maxDate} required
-                onChange={(event) => { invalidateAvailabilityRequests(); setDate(event.target.value); setTime(''); setError(''); setNotice(''); }} />
+                onChange={(event) => { invalidateAvailabilityRequests(); setDate(event.target.value); setTime(''); setErrorKey(null); setNoticeKey(null); }} />
             </label>
             {availabilityLoading ? <p role="status">{copy.loadingSlots}</p> : null}
             {!formLocked && !availability && !availabilityLoading && serviceSlug && doctorSlug && date ? (
@@ -1172,7 +1206,7 @@ export default function PatientBookingPage() {
                     {slots.map((slot) => (
                       <label key={slot} className="public-site__booking-time">
                         <input type="radio" aria-label={slot} name="public-booking-time" value={slot} checked={time === slot} required
-                          onChange={() => { setTime(slot); setError(''); }} />
+                          onChange={() => { setTime(slot); setErrorKey(null); }} />
                         {slot}
                       </label>
                     ))}

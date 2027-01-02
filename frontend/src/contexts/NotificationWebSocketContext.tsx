@@ -411,10 +411,11 @@ export function NotificationWebSocketProvider({ children }: NotificationWebSocke
     };
 
     socket.onclose = (event: CloseEvent) => {
+      const ownsCurrentSocket = ws.current === socket;
       if (replayRequestedForRef.current === socket) {
         replayRequestedForRef.current = null;
       }
-      if (ws.current === socket) {
+      if (ownsCurrentSocket) {
         ws.current = null;
         // audit/phase-4, BS-20: clear state so consumers see the disconnect.
         setWsState(null);
@@ -424,7 +425,9 @@ export function NotificationWebSocketProvider({ children }: NotificationWebSocke
         closeOnOpenReasonRef.current = '';
       }
       logger.info('[NotificationWS] closed', { code: event.code, reason: event.reason });
-      if (shouldReconnect.current) {
+      // A delayed close of a retired socket must not replace the current
+      // connection's reconnect timer or schedule another retry.
+      if (ownsCurrentSocket && shouldReconnect.current) {
         scheduleReconnect();
       }
     };
