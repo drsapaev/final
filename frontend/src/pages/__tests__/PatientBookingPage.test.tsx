@@ -1333,6 +1333,118 @@ describe('PatientBookingPage', () => {
     expect(mockedCreateRecovery).toHaveBeenCalledTimes(1);
   });
 
+  it('retires the completed A selection on an event-only switch to B', async () => {
+    renderPage();
+    await chooseSlot();
+    fireEvent.click(screen.getByRole('button', { name: 'Отправить заявку' }));
+    await screen.findByRole('heading', { name: /Заявка отправлена регистратору/ });
+    mockedAuthSessionGeneration.mockReturnValue(2);
+    mockedAuthState.mockReturnValue({ token: 'synthetic-other-patient', profile: { role: 'Patient' } } as never);
+    await act(async () => { window.dispatchEvent(new Event('authStateChanged')); });
+    const service = await screen.findByLabelText('Услуга');
+    expect(service).toBeEnabled();
+    expect(service).toHaveValue('');
+    expect(screen.getByLabelText('Врач')).toHaveValue('');
+    expect(screen.getByLabelText('Дата')).toHaveValue('');
+    expect(screen.queryByLabelText('09:00')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Отправить заявку' })).toBeDisabled();
+    expect(mockedSubmitRecovery).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([false, true])('preserves an anonymous choice at first login (previous patient retired: %s)', async (hadPatient) => {
+    if (!hadPatient) {
+      mockedAuthState.mockReturnValue({ token: null, profile: null } as never);
+    }
+    renderPage();
+    if (hadPatient) {
+      await chooseSlot();
+      mockedAuthSessionGeneration.mockReturnValue(2);
+      mockedAuthState.mockReturnValue({ token: null, profile: null } as never);
+      await act(async () => { window.dispatchEvent(new Event('authSessionEnded')); });
+      expect(screen.getByLabelText('Услуга')).toHaveValue('');
+    }
+    await chooseSlot();
+    const generation = hadPatient ? 3 : 2;
+    mockedAuthSessionGeneration.mockReturnValue(generation);
+    mockedAuthState.mockReturnValue({ token: 'synthetic-patient-b', profile: { role: 'Patient' } } as never);
+    await act(async () => { window.dispatchEvent(new Event('authStateChanged')); });
+    expect(screen.getByLabelText('Услуга')).toHaveValue('cardiology');
+    expect(screen.getByLabelText('Врач')).toHaveValue('doctor-one');
+    expect(screen.getByLabelText('Дата')).toHaveValue(todayInTashkent());
+    expect(screen.getByLabelText('09:00')).toBeChecked();
+    expect(await screen.findByRole('button', { name: 'Отправить заявку' })).toBeEnabled();
+    expect(mockedCreateRecovery).not.toHaveBeenCalled();
+    expect(mockedSubmitRecovery).not.toHaveBeenCalled();
+  });
+
+  it.each(['preflight', 'submit'] as const)('allows B recovery before old A $stage settles and keeps B pending when A returns', async (stage) => {
+    const date = todayInTashkent();
+    const recordA = {
+      id: 'synthetic-recovery-a', operation: 'create_request', request_id: null, idempotency_key: 'key-a',
+      request_body: JSON.stringify({ service_slug: 'cardiology', doctor_slug: 'doctor-one',
+        appointment_date: date, appointment_time: '10:00', expected_settings_version: 1 }),
+      expires_at: new Date(Date.now() + 900_000).toISOString(),
+    } as const;
+    const recordB = { ...recordA, id: 'synthetic-recovery-b', idempotency_key: 'key-b' };
+    const oldResponse = deferred<void>();
+    const oldOptions = deferred<Awaited<ReturnType<typeof getPublicBookingOptions>>>();
+    const newResponse = deferred<void>();
+    if (stage === 'preflight') {
+      renderPage();
+      await chooseSlot();
+      const reads = mockedOptions.mock.calls.length;
+      mockedOptions.mockReturnValueOnce(oldOptions.promise);
+      fireEvent.click(screen.getByRole('button', { name: 'Отправить заявку' }));
+      await waitFor(() => expect(mockedOptions).toHaveBeenCalledTimes(reads + 1));
+    } else {
+      mockedGetRecovery.mockResolvedValueOnce(recordA);
+      mockedSubmitRecovery.mockReturnValueOnce(oldResponse.promise);
+      renderPage();
+      fireEvent.click(await screen.findByRole('button', { name: 'Повторить ту же отправку' }));
+      await waitFor(() => expect(mockedSubmitRecovery).toHaveBeenCalledExactlyOnceWith(recordA, 1));
+    }
+    mockedAuthSessionGeneration.mockReturnValue(2);
+    mockedAuthState.mockReturnValue({ token: 'synthetic-other-patient', profile: { role: 'Patient' } } as never);
+    mockedGetRecovery.mockResolvedValue(recordB);
+    await act(async () => { window.dispatchEvent(new Event('authStateChanged')); });
+    await waitFor(() => expect(mockedGetRecovery).toHaveBeenCalledWith(2));
+    const retryB = screen.getByRole('button', { name: 'Повторить ту же отправку' });
+    expect(retryB).toBeEnabled();
+    mockedSubmitRecovery.mockReturnValueOnce(newResponse.promise);
+    fireEvent.click(retryB);
+    await waitFor(() => expect(mockedSubmitRecovery).toHaveBeenLastCalledWith(recordB, 2));
+    expect(retryB).toBeDisabled();
+    await act(async () => {
+      if (stage === 'preflight') oldOptions.resolve(OPTIONS as never);
+      else oldResponse.resolve();
+    });
+    expect(retryB).toBeDisabled();
+    expect(mockedSubmitRecovery).toHaveBeenCalledTimes(stage === 'submit' ? 2 : 1);
+    expect(mockedCreateRecovery).not.toHaveBeenCalled();
+    expect(mockedResolveRecovery).not.toHaveBeenCalledWith(recordA.id, 1);
+    await act(async () => { newResponse.resolve(); });
+    await screen.findByRole('heading', { name: /Заявка отправлена регистратору/ });
+    expect(mockedResolveRecovery).toHaveBeenCalledExactlyOnceWith(recordB.id, 2);
+  });
+
+  it('expires the prior patient resubmit route instead of reusing its request after an account switch', async () => {
+    const requestId = '3d7bdb53-c26e-46ed-81ec-9e7bdebd12ab';
+    renderPage('/ru/booking', {
+      publicBookingResubmit: { requestId, expectedVersion: 4, serviceSlug: 'cardiology', doctorSlug: 'doctor-one' },
+    });
+    fireEvent.change(await screen.findByLabelText('Дата'), { target: { value: todayInTashkent() } });
+    fireEvent.click(await screen.findByLabelText('09:00'));
+    expect(screen.getByRole('button', { name: 'Отправить новое время' })).toBeEnabled();
+    mockedAuthSessionGeneration.mockReturnValue(2);
+    mockedAuthState.mockReturnValue({ token: 'synthetic-other-patient', profile: { role: 'Patient' } } as never);
+    await act(async () => { window.dispatchEvent(new Event('authStateChanged')); });
+    expect(await screen.findByText(/Данные для изменения прежней заявки устарели или потеряны/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Отправить новое время' })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Дата')).not.toBeInTheDocument();
+    expect(mockedCreateRecovery).not.toHaveBeenCalled();
+    expect(mockedSubmitRecovery).not.toHaveBeenCalled();
+  });
+
   describe('server recovery deadline', () => {
     beforeEach(() => { vi.useFakeTimers(); });
     afterEach(() => { vi.useRealTimers(); });

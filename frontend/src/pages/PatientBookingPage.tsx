@@ -442,7 +442,10 @@ function getErrorMessageKey(code: string | null): BookingErrorKey {
 export default function PatientBookingPage() {
   const location = useLocation();
   const navigate = useNavigate();
-  const routeResubmitContext = getPatientBookingResubmitContext(location.state);
+  const routeResubmitCandidate = getPatientBookingResubmitContext(location.state);
+  const [retiredResubmitRequestId, setRetiredResubmitRequestId] = useState<string | null>(null);
+  const routeResubmitContext = routeResubmitCandidate?.requestId === retiredResubmitRequestId
+    ? null : routeResubmitCandidate;
   const hasRouteResubmitState = hasPatientBookingResubmitState(location.state);
   const locale: PublicBookingLocale = location.pathname.startsWith('/ru/') ? 'ru' : 'uz-Latn';
   const alternateLocale = locale === 'ru' ? 'uz-Latn' : 'ru';
@@ -470,7 +473,8 @@ export default function PatientBookingPage() {
   const [availability, setAvailability] = useState<PublicBookingAvailability | null>(null);
   const [optionsLoading, setOptionsLoading] = useState(true);
   const [availabilityLoading, setAvailabilityLoading] = useState(false);
-  const [submitting, setSubmitting] = useState(false);
+  const [submittingOwner, setSubmittingOwner] = useState<number | null>(null);
+  const submitting = patient && submittingOwner === patientSessionGeneration;
   const [serviceSlug, setServiceSlug] = useState(() => resubmitContext?.serviceSlug ?? '');
   const [doctorSlug, setDoctorSlug] = useState(() => resubmitContext?.doctorSlug ?? '');
   const [date, setDate] = useState('');
@@ -669,6 +673,33 @@ export default function PatientBookingPage() {
     return () => { active = false; };
   }, [bookingConfigurationUsable, copy.policyChanged, copy.slotExpired, copy.slotsError, date, doctorSlug, maxDate, options, pairIsAllowed, resumeLoaded, serviceSlug, today]);
 
+  const previousPatientOwner = useRef<number | null>(patient ? patientSessionGeneration : null);
+  const resubmitRequestId = resubmitContext?.requestId;
+  useLayoutEffect(() => {
+    const previous = previousPatientOwner.current;
+    previousPatientOwner.current = patient ? patientSessionGeneration : null;
+    // An anonymous choice is intentionally carried through first login.
+    // Only a previously authenticated patient's own draft is retired.
+    if (previous === null || (patient && previous === patientSessionGeneration)) return;
+    if (resubmitRequestId) setRetiredResubmitRequestId(resubmitRequestId);
+    setResume(null);
+    availabilityRequestGeneration.current += 1;
+    recoveryRequestGeneration.current += 1;
+    setServiceSlug('');
+    setDoctorSlug('');
+    setDate('');
+    setTime('');
+    setAvailability(null);
+    setAvailabilityLoading(false);
+    setRecovery(null);
+    setRecoveryLoading(patient);
+    setErrorKey(null);
+    setNoticeKey(null);
+    setNeedsPolicyReview(false);
+    setPolicyAcknowledgedVersion(null);
+    setSubmittingOwner(current => current === previous ? null : current);
+  }, [patient, patientSessionGeneration, resubmitRequestId]);
+
   useEffect(() => {
     if (completionOwner === null || (patient && patientSessionGeneration === completionOwner)) return;
     setCompletionOwner(null);
@@ -806,7 +837,7 @@ export default function PatientBookingPage() {
       setRecovery('expired');
       return;
     }
-    setSubmitting(true);
+    setSubmittingOwner(sessionGeneration);
     setErrorKey(null);
     let record = attempt.recoveryRecord ?? null;
     let delivery = attempt;
@@ -926,7 +957,7 @@ export default function PatientBookingPage() {
         }
       }
     } finally {
-      setSubmitting(false);
+      setSubmittingOwner(current => current === sessionGeneration ? null : current);
     }
   };
 
@@ -962,10 +993,14 @@ export default function PatientBookingPage() {
     const preflightLocale = committedOptionsLocale.current;
     if (preflightLocale === null) return;
     const preflightGeneration = optionsRequestGeneration.current;
-    const isCurrentPreflight = () => preflightGeneration === optionsRequestGeneration.current
+    const sessionIsCurrent = () => isPatientSession()
+      && getAuthSessionGeneration() === sessionGeneration;
+    const isCurrentPreflight = () => sessionIsCurrent()
+      && preflightGeneration === optionsRequestGeneration.current
       && preflightLocale === committedOptionsLocale.current;
     const discardStalePreflight = () => {
       if (isCurrentPreflight()) return false;
+      if (!sessionIsCurrent()) return true;
       // Nothing has been sent yet. Keep the current locale's accepted data and
       // require an explicit new submit rather than replaying the old click.
       if (committedOptionsLocale.current !== null) {
@@ -973,7 +1008,7 @@ export default function PatientBookingPage() {
       }
       return true;
     };
-    setSubmitting(true);
+    setSubmittingOwner(sessionGeneration);
     try {
       const freshOptions = await getPublicBookingOptions(preflightLocale);
       if (discardStalePreflight()) return;
@@ -1089,12 +1124,14 @@ export default function PatientBookingPage() {
         sessionGeneration,
       });
     } catch {
-      if (committedOptionsLocale.current !== null) {
+      if (sessionIsCurrent() && committedOptionsLocale.current !== null) {
         if (isCurrentPreflight()) setErrorKey('slotsError');
         else setErrorKey(current => current ?? 'slotsError');
       }
     } finally {
-      if (committedOptionsLocale.current !== null) setSubmitting(false);
+      if (committedOptionsLocale.current !== null) {
+        setSubmittingOwner(current => current === sessionGeneration ? null : current);
+      }
     }
   };
 
