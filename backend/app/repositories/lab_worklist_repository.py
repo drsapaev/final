@@ -732,7 +732,8 @@ def ready_lab_orders_for_notifications(
         LabReportInstance.status.in_(FINAL_INSTANCE_STATUSES),
         LabReportInstance.finalized_at >= released_since,
     )
-    pending_retry = exists().where(
+    # EXISTS must not require SELECT on unrelated notification payloads.
+    pending_retry = exists(1).where(
         NotificationHistory.recipient_type == "patient",
         NotificationHistory.recipient_id == LabOrder.patient_id,
         NotificationHistory.related_entity_type == "lab_order",

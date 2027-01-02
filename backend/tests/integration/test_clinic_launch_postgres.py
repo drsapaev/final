@@ -2,6 +2,7 @@
 
 import secrets
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from urllib.parse import urlencode
 from uuid import uuid4
 
@@ -27,6 +28,7 @@ from app.models.service import Service
 from app.models.two_factor_auth import TwoFactorAuth
 from app.models.user import User
 from app.models.visit import Visit
+from app.repositories.lab_worklist_repository import ready_lab_orders_for_notifications
 from app.services.two_factor_service import get_two_factor_service
 from tests.integration.clinic_launch_lab import provision_lab, run_lab, seed_lab
 from tests.integration.clinic_launch_payment import (
@@ -392,6 +394,12 @@ def completed_clinic(monkeypatch):
     with launch_database(monkeypatch) as (owner, runtime):
         provision_payment(owner, "public", runtime)
         provision_lab(owner, "public", runtime)
+        # The background worker logs and swallows SQL errors. Exercise the
+        # lookup directly with the same column-restricted login before seeding.
+        with Session(runtime) as worker:
+            assert ready_lab_orders_for_notifications(
+                worker, released_since=datetime.now(timezone.utc)
+            ) == []
         with Session(owner, expire_on_commit=False, autoflush=False) as db:
             passwords, factors, people, doctors, services, resources, day = seed(db)
             template_id = seed_lab(
