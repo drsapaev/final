@@ -284,7 +284,8 @@ export function NotificationWebSocketProvider({ children }: NotificationWebSocke
         const toastMessage = notification.message
           ? `${notification.title}: ${notification.message}`
           : (notification.title ?? '');
-        const toastType: ToastType = (notification.type ?? '').includes('error')
+        const toastType: ToastType = String(notification.severity ?? '').toLowerCase() === 'critical' ||
+          (notification.type ?? '').includes('error')
           ? 'error'
           : (notification.type ?? '').includes('warning') || (notification.type ?? '').includes('alert')
             ? 'warning'
