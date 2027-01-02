@@ -7,6 +7,7 @@ import * as messagesApi from '../api/messages';
 import { pushNotifications } from '../services/pushNotifications';
 import logger from '../utils/logger';
 import tokenManager from '../utils/tokenManager';
+import { decodeJwtClaims } from '../utils/jwt';
 import { parseWsEvent } from '../utils/ws-schemas';
 import {
   MESSAGE_EVENT_TYPES,
@@ -79,6 +80,28 @@ const ATTACHMENT_OWNER = Symbol('chat attachment owner generation');
 type AttachmentOwnedMessage = ChatMessage & { [ATTACHMENT_OWNER]?: number };
 type AttachmentOwner = { generation: number; userId: number };
 
+// This is a local consistency veto, never token verification or an RBAC
+// decision. The auth store publishes the profile both in auth_profile and
+// tokenManager.user in setProfile. The canonical staff/patient access tokens
+// use the User ID as subject; the server also supports legacy usernames.
+// Unknown or incomplete identity cannot acquire attachment ownership.
+function confirmedAttachmentProfile(profile: AuthState['profile'], access: string): boolean {
+  const id = profile?.id;
+  if (typeof id !== 'number' || !Number.isSafeInteger(id) || id <= 0) return false;
+  const stored = tokenManager.getUserData();
+  if (!stored || stored.id !== id) return false;
+  const claims = decodeJwtClaims(access);
+  const subject = typeof claims?.sub === 'string' ? claims.sub :
+    claims?.sub == null && typeof claims?.username === 'string' ? claims.username : null;
+  if (!subject) return false;
+  if (/^[0-9]+$/.test(subject)) return Number.isSafeInteger(Number(subject)) && Number(subject) === id;
+  // Python isdigit() includes non-ASCII digits (including superscripts).
+  // Conservatively veto other numeric-only subjects rather than guessing
+  // that the server would resolve them as usernames.
+  if (/^\p{Number}+$/u.test(subject)) return false;
+  return typeof profile?.username === 'string' && subject === profile.username && stored.username === profile.username;
+}
+
 export function getChatMessageAttachmentGeneration(message: unknown): number | null {
   if (!message || typeof message !== 'object') return null;
   return (message as AttachmentOwnedMessage)[ATTACHMENT_OWNER] ?? null;
@@ -115,35 +138,49 @@ export const ChatProvider = ({ children }: ChatProviderProps) => {
 
   const [conversations, setConversations] = useState<ChatConversation[]>([]);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
-  const [attachmentSessionGeneration, setAttachmentSessionGeneration] = useState<number | null>(() =>
-    user?.id && token && tokenManager.getAccessToken() === token ? getAuthSessionGeneration() : null);
+  const [attachmentSessionGeneration, setAttachmentSessionGeneration] = useState<number | null>(() => {
+    const access = tokenManager.getAccessToken();
+    return access && access === token && confirmedAttachmentProfile(user, access) ? getAuthSessionGeneration() : null;
+  });
   const attachmentOwnerRef = useRef<AttachmentOwner | null>(
     attachmentSessionGeneration !== null && user?.id ? { generation: attachmentSessionGeneration, userId: user.id } : null);
   const retiredAttachmentGenerationRef = useRef<number | null>(null);
-  const retireAttachmentOwner = useCallback(() => {
-    retiredAttachmentGenerationRef.current = getAuthSessionGeneration();
+  const clearAttachmentOwner = useCallback(() => {
     attachmentOwnerRef.current = null;
     setAttachmentSessionGeneration(null);
   }, []);
+  const retireAttachmentOwner = useCallback(() => {
+    retiredAttachmentGenerationRef.current = getAuthSessionGeneration();
+    clearAttachmentOwner();
+  }, [clearAttachmentOwner]);
   const syncAttachmentOwner = useCallback((state: AuthState) => {
     const generation = getAuthSessionGeneration();
     const previous = attachmentOwnerRef.current;
-    if (!state.profile?.id || !state.token || !tokenManager.getAccessToken()) {
+    const access = tokenManager.getAccessToken();
+    if (!access) {
       retireAttachmentOwner();
       return;
     }
+    if (retiredAttachmentGenerationRef.current === generation) return;
     if (previous?.generation === generation) {
-      if (previous.userId !== state.profile.id) retireAttachmentOwner();
+      if (!state.token || previous.userId !== state.profile?.id ||
+          !confirmedAttachmentProfile(state.profile, access)) retireAttachmentOwner();
       return;
     }
-    if (retiredAttachmentGenerationRef.current === generation ||
-        tokenManager.getAccessToken() !== state.token) return;
+    // setToken notifies before setProfile. Do not label an old profile with
+    // the new token, and do not permanently retire a not-yet-confirmed login.
+    if (!state.token || access !== state.token || !state.profile?.id ||
+        !confirmedAttachmentProfile(state.profile, access)) {
+      clearAttachmentOwner();
+      return;
+    }
     attachmentOwnerRef.current = { generation, userId: state.profile.id };
     setAttachmentSessionGeneration(generation);
-  }, [retireAttachmentOwner]);
+  }, [clearAttachmentOwner, retireAttachmentOwner]);
   const captureAttachmentOwner = useCallback(() => {
     const owner = attachmentOwnerRef.current;
-    return owner && owner.generation === getAuthSessionGeneration() && tokenManager.getAccessToken() ? owner : null;
+    return owner && owner.generation === getAuthSessionGeneration() &&
+      tokenManager.getAccessToken() && tokenManager.getUserData()?.id === owner.userId ? owner : null;
   }, []);
   const currentAttachmentOwner = useCallback((owner: AttachmentOwner | null) =>
     owner && captureAttachmentOwner() === owner ? owner : null, [captureAttachmentOwner]);

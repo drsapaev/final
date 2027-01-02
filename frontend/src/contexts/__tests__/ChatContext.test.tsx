@@ -5,6 +5,7 @@ import { useEffect } from 'react';
 import { MemoryRouter } from 'react-router-dom';
 import { ChatProvider, getChatMessageAttachmentGeneration, useChat } from '../ChatContext';
 import { MESSAGE_EVENT_TYPES } from '../../constants/messagingContract';
+import { decodeJwtClaims, numericClaim } from '../../utils/jwt';
 
 const {
   authMock,
@@ -49,6 +50,7 @@ const {
 
   const tokenManagerMock = {
     getAccessToken: vi.fn(() => 'token-1'),
+    getUserData: vi.fn<() => Record<string, unknown> | null>(() => null),
     isTokenValid: vi.fn(() => true),
   };
 
@@ -269,6 +271,26 @@ function renderAttachmentChat() {
   return render(<MemoryRouter initialEntries={['/admin']}><ChatProvider><AttachmentHarness /></ChatProvider></MemoryRouter>);
 }
 
+// Only attachment-ownership tests need supported synthetic JWT identity and
+// observed profile storage. Existing textual chat/socket tests intentionally
+// keep their opaque token strings.
+function syntheticAccessToken(subject: string | null, label: string, username?: string): string {
+  const encode = (value: object) => btoa(String.fromCharCode(...new TextEncoder().encode(JSON.stringify(value))))
+    .replace(/=/g, '').replace(/\+/g, '-').replace(/\//g, '_');
+  const exp = Math.floor(Date.now() / 1000) + 3600;
+  const claims = subject === null ? { username, jti: label, exp } : { sub: subject, jti: label, exp };
+  return `${encode({ alg: 'none', typ: 'JWT' })}.${encode(claims)}.SYNTHETIC`;
+}
+
+function canonicalAttachmentFixture(subject: string | null = '1', username?: string) {
+  const prior = authMock.getState();
+  const state = { ...prior, token: syntheticAccessToken(subject, 'initial-attachment', username) };
+  authMock.getState.mockReturnValue(state);
+  tokenManagerMock.getAccessToken.mockReturnValue(state.token);
+  tokenManagerMock.getUserData.mockReturnValue(state.profile);
+  return state;
+}
+
 const syntheticAttachment = (id: number) => ({
   id, sender_id: 2, recipient_id: 1, content: '/api/v1/messages/download/' + id + '/20270102_090000_synthetic.png',
   message_type: 'image', is_read: false, created_at: '2027-01-02T09:00:00Z',
@@ -286,7 +308,10 @@ describe('ChatContext', () => {
     MockWebSocket.instances = [];
     vi.clearAllMocks();
     generationMock.mockReturnValue(1);
+    authMock.getState.mockReturnValue({ profile: { id: 1, username: 'alice', full_name: 'Alice Demo' }, token: 'token-1' });
     tokenManagerMock.getAccessToken.mockReturnValue('token-1');
+    tokenManagerMock.getUserData.mockReturnValue(null);
+    tokenManagerMock.isTokenValid.mockReturnValue(true);
     global.WebSocket = MockWebSocket as unknown as typeof WebSocket;
     Object.defineProperty(window, 'WebSocket', {
       writable: true,
@@ -311,6 +336,8 @@ describe('ChatContext', () => {
   });
 
   it('does not relabel retained rows after authSessionEnded and recovers only after fresh history for the replacement login', async () => {
+    const original = canonicalAttachmentFixture();
+    const replacementToken = syntheticAccessToken('1', 'same-user-relogin');
     messagesApiMockTyped.getConversation.mockResolvedValueOnce({ messages: [syntheticAttachment(42)], has_more: true });
     const view = renderAttachmentChat();
     fireEvent.click(screen.getByRole('button', { name: 'Synthetic load history' }));
@@ -320,7 +347,10 @@ describe('ChatContext', () => {
     const delayed = deferredHistory();
     messagesApiMockTyped.getConversation.mockReturnValueOnce(delayed.promise);
     fireEvent.click(screen.getByRole('button', { name: 'Synthetic load history' }));
-    act(() => window.dispatchEvent(new Event('authSessionEnded')));
+    act(() => {
+      tokenManagerMock.getUserData.mockReturnValue(null);
+      window.dispatchEvent(new Event('authSessionEnded'));
+    });
     expect(screen.getByTestId('attachment-session')).toHaveTextContent('null');
     expect(screen.getByTestId('attachment-rows')).toHaveTextContent('[{"id":42,"generation":1}]');
     // Same-generation notification does not revive the ended session.
@@ -331,8 +361,9 @@ describe('ChatContext', () => {
     expect(publish).toBeTypeOf('function');
     act(() => {
       generationMock.mockReturnValue(2);
-      tokenManagerMock.getAccessToken.mockReturnValue('synthetic-login-b');
-      publish?.({ profile: { id: 1, username: 'alice', full_name: 'Alice Demo' }, token: 'synthetic-login-b' });
+      tokenManagerMock.getAccessToken.mockReturnValue(replacementToken);
+      tokenManagerMock.getUserData.mockReturnValue(original.profile);
+      publish?.({ profile: original.profile, token: replacementToken });
     });
     expect(screen.getByTestId('attachment-session')).toHaveTextContent('2');
     expect(screen.getByTestId('attachment-rows')).toHaveTextContent('[{"id":42,"generation":1}]');
@@ -344,7 +375,228 @@ describe('ChatContext', () => {
     view.unmount();
   });
 
+  it('waits for the numeric replacement profile after the token-first store notification and recovers only from fresh history', async () => {
+    // The real auth store notifies subscribers and dispatches authStateChanged
+    // after EACH setToken and setProfile call. LoginFormStyled and
+    // replaceAccessOnlySession install the token before the profile. Model
+    // that sequence, not the atomic combined snapshot used in other tests.
+    const original = canonicalAttachmentFixture();
+    const replacementToken = syntheticAccessToken('3', 'replacement-b');
+    const replacementProfile = { id: 3, username: 'synthetic-b', full_name: 'SYNTHETIC-B' };
+    const replacementRow = { ...syntheticAttachment(43), recipient_id: replacementProfile.id };
+    messagesApiMockTyped.getConversation.mockResolvedValueOnce({ messages: [syntheticAttachment(42)], has_more: false });
+    const view = renderAttachmentChat();
+    try {
+      const retainedRows = screen.getByTestId('attachment-rows');
+      fireEvent.click(screen.getByRole('button', { name: 'Synthetic load history' }));
+      await waitFor(() => expect(retainedRows).toHaveTextContent('[{"id":42,"generation":1}]'));
+      const publish = authMock.subscribe.mock.calls[0]?.[0];
+      expect(publish).toBeTypeOf('function');
+      const notifyStore = (state: typeof original) => {
+        authMock.getState.mockReturnValue(state);
+        publish?.(state);
+        window.dispatchEvent(new Event('authStateChanged'));
+      };
+
+      // The WS 4001 credential-only path clears tokenManager, then emits
+      // authSessionEnded; the store may still hold the old profile/token.
+      act(() => {
+        tokenManagerMock.getAccessToken.mockReturnValue('');
+        tokenManagerMock.getUserData.mockReturnValue(null);
+        generationMock.mockReturnValue(2);
+        window.dispatchEvent(new Event('authSessionEnded'));
+        window.dispatchEvent(new Event('authStateChanged'));
+      });
+      expect(screen.getByTestId('attachment-session')).toHaveTextContent('null');
+      expect(retainedRows).toHaveTextContent('[{"id":42,"generation":1}]');
+
+      // Real setToken(newToken): API token and generation change but the
+      // numeric profile in the synchronous store publication is still A.
+      act(() => {
+        tokenManagerMock.getAccessToken.mockReturnValue(replacementToken);
+        generationMock.mockReturnValue(3);
+        notifyStore({ ...original, token: replacementToken });
+      });
+      expect.soft(screen.getByTestId('attachment-session').textContent).toBe('null');
+      expect(retainedRows).toHaveTextContent('[{"id":42,"generation":1}]');
+
+      // Even a valid synthetic history response from B during the partial
+      // notification must not acquire attachment ownership prematurely.
+      messagesApiMockTyped.getConversation.mockResolvedValueOnce({ messages: [replacementRow], has_more: false });
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Synthetic load history' })); });
+      await waitFor(() => expect(retainedRows).toHaveTextContent('"id":43'));
+      expect(retainedRows).toHaveTextContent('[{"id":43,"generation":null}]');
+
+      // Real setProfile(B): same token/generation, second notification.
+      // Never relabel the retained partial history row; only a fresh read may
+      // own B's attachment. The mounted provider/harness must not be replaced.
+      act(() => {
+        tokenManagerMock.getUserData.mockReturnValue(replacementProfile);
+        notifyStore({ token: replacementToken, profile: replacementProfile });
+      });
+      expect.soft(screen.getByTestId('attachment-session').textContent).toBe('3');
+      expect(retainedRows).toHaveTextContent('[{"id":43,"generation":null}]');
+      expect(screen.getByTestId('attachment-rows')).toBe(retainedRows);
+      messagesApiMockTyped.getConversation.mockResolvedValueOnce({ messages: [replacementRow], has_more: false });
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Synthetic load history' })); });
+      expect.soft(retainedRows.textContent).toBe('[{"id":43,"generation":3}]');
+    } finally {
+      view.unmount();
+      authMock.getState.mockReturnValue(original);
+      generationMock.mockReturnValue(1);
+      tokenManagerMock.getAccessToken.mockReturnValue('token-1');
+    }
+  });
+
+  it('replaces a socket captured during the token-first gap when the new profile arrives and stamps only the current socket', async () => {
+    const original = canonicalAttachmentFixture();
+    const replacementToken = syntheticAccessToken('3', 'socket-replacement-b');
+    const replacementProfile = { id: 3, username: 'synthetic-b', full_name: 'SYNTHETIC-B' };
+    const newMessage = (id: number) => ({ ...syntheticAttachment(id), recipient_id: replacementProfile.id });
+    messagesApiMockTyped.getConversation.mockResolvedValueOnce({ messages: [syntheticAttachment(42)], has_more: false });
+    const view = renderAttachmentChat();
+    try {
+      await waitFor(() => expect(MockWebSocket.instances).toHaveLength(1));
+      fireEvent.click(screen.getByRole('button', { name: 'Synthetic load history' }));
+      await waitFor(() => expect(screen.getByTestId('attachment-rows')).toHaveTextContent('[{"id":42,"generation":1}]'));
+      const publish = authMock.subscribe.mock.calls[0]?.[0];
+      const notifyStore = (state: typeof original) => {
+        authMock.getState.mockReturnValue(state);
+        publish?.(state);
+        window.dispatchEvent(new Event('authStateChanged'));
+      };
+      // Direct replacement: the previous profile is still in both stores
+      // until setProfile. The known B subject must veto A ownership.
+      act(() => {
+        generationMock.mockReturnValue(2);
+        tokenManagerMock.getAccessToken.mockReturnValue(replacementToken);
+        notifyStore({ ...original, token: replacementToken });
+      });
+      expect(screen.getByTestId('attachment-session').textContent).toBe('null');
+      await waitFor(() => expect(MockWebSocket.instances).toHaveLength(2));
+      const partial = MockWebSocket.instances[1];
+      const archived = partial.onmessage;
+      expect(archived).toBeTypeOf('function');
+      await act(async () => partial.triggerOpen());
+      await act(async () => partial.triggerMessage({ type: MESSAGE_EVENT_TYPES.NEW_MESSAGE, message: newMessage(43) }));
+      expect(screen.getByTestId('attachment-rows')).toHaveTextContent('[{"id":43,"generation":null},{"id":42,"generation":1}]');
+
+      act(() => {
+        tokenManagerMock.getUserData.mockReturnValue(replacementProfile);
+        notifyStore({ token: replacementToken, profile: replacementProfile });
+      });
+      expect(screen.getByTestId('attachment-session').textContent).toBe('2');
+      // Existing syncChatSnapshot callback depends on profile; its socket
+      // effect should rebind without changing the general WS workflow.
+      await waitFor(() => expect(MockWebSocket.instances).toHaveLength(3));
+      const current = MockWebSocket.instances[2];
+      await act(async () => current.triggerOpen());
+      await act(async () => archived?.({ data: JSON.stringify({
+        type: MESSAGE_EVENT_TYPES.NEW_MESSAGE, message: newMessage(44),
+      }) }));
+      expect(screen.getByTestId('attachment-rows')).toHaveTextContent('[{"id":43,"generation":null},{"id":42,"generation":1}]');
+      await act(async () => current.triggerMessage({ type: MESSAGE_EVENT_TYPES.NEW_MESSAGE, message: newMessage(45) }));
+      expect(screen.getByTestId('attachment-rows')).toHaveTextContent('[{"id":45,"generation":2},{"id":43,"generation":null},{"id":42,"generation":1}]');
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it('does not grant attachment ownership for an unknown new token with the old published profile, but keeps text chat', async () => {
+    const original = canonicalAttachmentFixture();
+    messagesApiMockTyped.getConversation.mockResolvedValueOnce({ messages: [syntheticAttachment(42)], has_more: false });
+    const view = renderAttachmentChat();
+    try {
+      await waitFor(() => expect(MockWebSocket.instances).toHaveLength(1));
+      fireEvent.click(screen.getByRole('button', { name: 'Synthetic load history' }));
+      await waitFor(() => expect(screen.getByTestId('attachment-rows')).toHaveTextContent('[{"id":42,"generation":1}]'));
+      const publish = authMock.subscribe.mock.calls[0]?.[0];
+      // The real token manager accepts a decodable, non-expired JWT locally;
+      // it does not establish server identity. This is not a malformed token.
+      const next = { ...original, token: syntheticAccessToken(null, 'unknown-identity') };
+      const claims = decodeJwtClaims(next.token);
+      expect(claims).not.toBeNull();
+      expect(claims).not.toHaveProperty('sub');
+      expect(claims).not.toHaveProperty('username');
+      expect(numericClaim(claims, 'exp')).toBeGreaterThan(Date.now() / 1000);
+      act(() => {
+        generationMock.mockReturnValue(2);
+        tokenManagerMock.getAccessToken.mockReturnValue(next.token);
+        authMock.getState.mockReturnValue(next);
+        publish?.(next);
+        window.dispatchEvent(new Event('authStateChanged'));
+      });
+      expect(screen.getByTestId('attachment-session').textContent).toBe('null');
+      await waitFor(() => expect(MockWebSocket.instances).toHaveLength(2));
+      const current = MockWebSocket.instances[1];
+      await act(async () => current.triggerOpen());
+      await act(async () => current.triggerMessage({
+        type: MESSAGE_EVENT_TYPES.NEW_MESSAGE,
+        message: { ...syntheticAttachment(43), message_type: 'text', content: 'SYNTHETIC-text' },
+      }));
+      expect(screen.getByTestId('attachment-rows')).toHaveTextContent('[{"id":43,"generation":null},{"id":42,"generation":1}]');
+      messagesApiMockTyped.getConversation.mockResolvedValueOnce({ messages: [syntheticAttachment(44)], has_more: false });
+      fireEvent.click(screen.getByRole('button', { name: 'Synthetic load history' }));
+      await waitFor(() => expect(screen.getByTestId('attachment-rows')).toHaveTextContent('[{"id":44,"generation":null}]'));
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it('rejects malformed tokens locally instead of treating them as usable text-chat credentials', async () => {
+    const original = canonicalAttachmentFixture();
+    const malformed = 'SYNTHETIC-malformed-token';
+    expect(decodeJwtClaims(malformed)).toBeNull();
+    authMock.getState.mockReturnValue({ ...original, token: malformed });
+    tokenManagerMock.getAccessToken.mockReturnValue(malformed);
+    tokenManagerMock.isTokenValid.mockReturnValue(false);
+    const view = renderAttachmentChat();
+    try {
+      expect(screen.getByTestId('attachment-session').textContent).toBe('null');
+      await waitFor(() => expect(tokenManagerMock.isTokenValid).toHaveBeenCalled());
+      expect(MockWebSocket.instances).toHaveLength(0);
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it.each(['٣', '²', '1٣'])('does not interpret ambiguous numeric-only subject %s as a username', async (subject) => {
+    const prior = canonicalAttachmentFixture();
+    const profile = { ...prior.profile, username: subject };
+    const token = syntheticAccessToken(subject, 'ambiguous-numeric-subject');
+    expect(decodeJwtClaims(token)?.sub).toBe(subject);
+    authMock.getState.mockReturnValue({ token, profile });
+    tokenManagerMock.getUserData.mockReturnValue(profile);
+    tokenManagerMock.getAccessToken.mockReturnValue(token);
+    messagesApiMockTyped.getConversation.mockResolvedValueOnce({ messages: [syntheticAttachment(42)], has_more: false });
+    const view = renderAttachmentChat();
+    try {
+      expect(screen.getByTestId('attachment-session').textContent).toBe('null');
+      fireEvent.click(screen.getByRole('button', { name: 'Synthetic load history' }));
+      await waitFor(() => expect(screen.getByTestId('attachment-rows')).toHaveTextContent('[{"id":42,"generation":null}]'));
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it.each([
+    ['alice', undefined],
+    [null, 'alice'],
+  ] as const)('accepts a corroborated legacy textual subject %s without changing server authorization', async (subject, username) => {
+    canonicalAttachmentFixture(subject, username);
+    messagesApiMockTyped.getConversation.mockResolvedValueOnce({ messages: [syntheticAttachment(42)], has_more: false });
+    const view = renderAttachmentChat();
+    try {
+      fireEvent.click(screen.getByRole('button', { name: 'Synthetic load history' }));
+      await waitFor(() => expect(screen.getByTestId('attachment-rows')).toHaveTextContent('[{"id":42,"generation":1}]'));
+    } finally {
+      view.unmount();
+    }
+  });
+
   it('does not attach a late old socket event to the new login; current socket uses captured owner and read copies preserve it', async () => {
+    const original = canonicalAttachmentFixture();
+    const replacementToken = syntheticAccessToken('1', 'same-user-relogin');
     messagesApiMockTyped.getConversation.mockResolvedValueOnce({ messages: [syntheticAttachment(42)], has_more: false });
     const view = renderAttachmentChat();
     await waitFor(() => expect(MockWebSocket.instances).toHaveLength(1));
@@ -356,8 +608,9 @@ describe('ChatContext', () => {
     const publish = authMock.subscribe.mock.calls[0]?.[0];
     act(() => {
       generationMock.mockReturnValue(2);
-      tokenManagerMock.getAccessToken.mockReturnValue('synthetic-login-b');
-      publish?.({ profile: { id: 1, username: 'alice', full_name: 'Alice Demo' }, token: 'synthetic-login-b' });
+      tokenManagerMock.getAccessToken.mockReturnValue(replacementToken);
+      tokenManagerMock.getUserData.mockReturnValue(original.profile);
+      publish?.({ profile: original.profile, token: replacementToken });
     });
     await waitFor(() => expect(MockWebSocket.instances).toHaveLength(2));
     const current = MockWebSocket.instances[1];
@@ -376,6 +629,8 @@ describe('ChatContext', () => {
   });
 
   it('rejects stale socket read, reaction, delete and heartbeat callbacks while accepting current events after token renewal', async () => {
+    const original = canonicalAttachmentFixture();
+    const replacementToken = syntheticAccessToken('1', 'same-user-relogin');
     const rows = [syntheticAttachment(42), syntheticAttachment(43)];
     const unread = JSON.stringify(rows.map(row => ({ id: row.id, is_read: false, reactions: [] })));
     const state = () => screen.getByTestId('attachment-message-state').textContent;
@@ -403,13 +658,17 @@ describe('ChatContext', () => {
         expect(old.sent).toHaveLength(sent);
       };
       // Retirement must take effect even before the old socket is replaced.
-      act(() => window.dispatchEvent(new Event('authSessionEnded')));
+      act(() => {
+        tokenManagerMock.getUserData.mockReturnValue(null);
+        window.dispatchEvent(new Event('authSessionEnded'));
+      });
       await dispatchStale();
       const publish = authMock.subscribe.mock.calls[0]?.[0];
       act(() => {
         generationMock.mockReturnValue(2);
-        tokenManagerMock.getAccessToken.mockReturnValue('synthetic-login-b');
-        publish?.({ profile: { id: 1, username: 'alice', full_name: 'Alice Demo' }, token: 'synthetic-login-b' });
+        tokenManagerMock.getAccessToken.mockReturnValue(replacementToken);
+        tokenManagerMock.getUserData.mockReturnValue(original.profile);
+        publish?.({ profile: original.profile, token: replacementToken });
       });
       await waitFor(() => expect(MockWebSocket.instances).toHaveLength(2));
       const current = MockWebSocket.instances[1];
@@ -420,7 +679,7 @@ describe('ChatContext', () => {
       await dispatchStale();
       // Real in-login refresh keeps the generation; no token equality check
       // against the old handshake should block the current socket's events.
-      tokenManagerMock.getAccessToken.mockReturnValue('synthetic-renewed-b');
+      tokenManagerMock.getAccessToken.mockReturnValue(syntheticAccessToken('1', 'same-user-refresh'));
       await act(async () => current.triggerMessage(read));
       expect(JSON.parse(state() ?? '[]')).toEqual([
         { id: 42, is_read: true, reactions: [] }, { id: 43, is_read: false, reactions: [] },
@@ -440,6 +699,8 @@ describe('ChatContext', () => {
   });
 
   it('keeps pagination provenance separate and discards a delayed page from the previous login', async () => {
+    const original = canonicalAttachmentFixture();
+    const replacementToken = syntheticAccessToken('1', 'same-user-relogin');
     messagesApiMockTyped.getConversation.mockResolvedValueOnce({ messages: [syntheticAttachment(42)], has_more: true });
     const view = renderAttachmentChat();
     fireEvent.click(screen.getByRole('button', { name: 'Synthetic load history' }));
@@ -451,8 +712,9 @@ describe('ChatContext', () => {
     const publish = authMock.subscribe.mock.calls[0]?.[0];
     act(() => {
       generationMock.mockReturnValue(2);
-      tokenManagerMock.getAccessToken.mockReturnValue('synthetic-login-b');
-      publish?.({ profile: { id: 1, username: 'alice', full_name: 'Alice Demo' }, token: 'synthetic-login-b' });
+      tokenManagerMock.getAccessToken.mockReturnValue(replacementToken);
+      tokenManagerMock.getUserData.mockReturnValue(original.profile);
+      publish?.({ profile: original.profile, token: replacementToken });
     });
     messagesApiMockTyped.getConversation.mockResolvedValueOnce({ messages: [syntheticAttachment(43)], has_more: true });
     fireEvent.click(screen.getByRole('button', { name: 'Synthetic load history' }));
