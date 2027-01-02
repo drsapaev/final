@@ -143,3 +143,48 @@ def test_chat_file_download_authorizes_any_matching_message_candidate(
 
     assert response.status_code == 200
     assert response.content == b"report"
+    assert response.headers["cache-control"] == "private, no-store"
+    assert response.headers["x-content-type-options"] == "nosniff"
+    assert response.headers["x-frame-options"] == "DENY"
+
+
+def test_chat_file_download_by_message_id_is_private_and_noncacheable(
+    client: TestClient,
+    db_session,
+    admin_user: User,
+    registrar_user: User,
+    test_doctor_user: User,
+    monkeypatch,
+    tmp_path,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    filename = "20260101_120000_synthetic.png"
+    upload_dir = tmp_path / "uploads" / "chat"
+    upload_dir.mkdir(parents=True)
+    (upload_dir / filename).write_bytes(b"synthetic attachment")
+    message = Message(
+        sender_id=admin_user.id,
+        recipient_id=test_doctor_user.id,
+        message_type="image",
+        content="synthetic placeholder",
+    )
+    db_session.add(message)
+    db_session.flush()
+    url = f"/api/v1/messages/download/{message.id}/{filename}"
+    message.content = url
+    db_session.commit()
+
+    app.dependency_overrides[get_current_user] = lambda: test_doctor_user
+    try:
+        response = client.get(url, params={"name": "synthetic.png"})
+        assert response.status_code == 200
+        assert response.content == b"synthetic attachment"
+        assert response.headers["cache-control"] == "private, no-store"
+        assert response.headers["x-content-type-options"] == "nosniff"
+        assert response.headers["x-frame-options"] == "DENY"
+        app.dependency_overrides[get_current_user] = lambda: registrar_user
+        denied = client.get(url)
+        assert denied.status_code == 403
+        assert b"synthetic attachment" not in denied.content
+    finally:
+        app.dependency_overrides.pop(get_current_user, None)
