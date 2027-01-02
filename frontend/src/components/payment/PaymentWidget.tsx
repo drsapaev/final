@@ -388,6 +388,8 @@ const PaymentWidget = ({
 
   // Инициализация платежа
   const initializePayment = async () => {
+    const lifetime = mountedLifetimeRef.current;
+    if (lifetime === null) return;
     // CSH-FE-038: truthiness alone is not enough — the selected code must
     // actually be offered by the CURRENT provider list, otherwise a stale
     // selection could POST a provider/currency pair the list never offered.
@@ -448,6 +450,11 @@ const PaymentWidget = ({
       });
 
       const response = await apiClient.post(endpoint, paymentRequest);
+      // Closing the parent retires this widget before the dialog shell stops
+      // animating. A late init response must not open a provider window or
+      // start tracking for that retired observer. The server result remains
+      // authoritative; this does not cancel or retry the request.
+      if (mountedLifetimeRef.current !== lifetime) return;
 
       if (response.data?.success) {
         const nextPaymentData: PaymentData = {
@@ -510,6 +517,7 @@ const PaymentWidget = ({
         );
       }
     } catch (err) {
+      if (mountedLifetimeRef.current !== lifetime) return;
       logger.error('Ошибка инициализации платежа:', err);
       const errorMessage = getErrorMessage(err, t('payment.pay_widg_process_error'));
       setError(errorMessage);
@@ -519,7 +527,7 @@ const PaymentWidget = ({
         onError(errorMessage);
       }
     } finally {
-      setLoading(false);
+      if (mountedLifetimeRef.current === lifetime) setLoading(false);
     }
   };
 
