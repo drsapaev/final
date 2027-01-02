@@ -586,6 +586,78 @@ describe('PatientBookingPage', () => {
     expect(mockedCreateRequest).toHaveBeenCalledTimes(2);
   });
 
+  it.each([
+    { locale: 'ru', stage: 'options' },
+    { locale: 'uz-Latn', stage: 'options' },
+    { locale: 'ru', stage: 'availability' },
+    { locale: 'uz-Latn', stage: 'availability' },
+  ] as const)('does not submit the stale $stage preflight from $locale after switching language', async ({ locale, stage }) => {
+    const ru = locale === 'ru';
+    const currentCatalog: Awaited<ReturnType<typeof getPublicBookingOptions>> = {
+      ...OPTIONS,
+      settings_version: 2,
+      services: [{ slug: 'cardiology', name: 'SYNTHETIC current service' }],
+      doctors: [{ slug: 'doctor-one', name: 'SYNTHETIC current doctor' }],
+    };
+    const oldAvailability: Awaited<ReturnType<typeof getPublicBookingAvailability>> = {
+      date: todayInTashkent(), timezone: 'Asia/Tashkent', settings_version: 1, slots: ['09:00:00'],
+    };
+    const optionsResponse = deferred<Awaited<ReturnType<typeof getPublicBookingOptions>>>();
+    const availabilityResponse = deferred<Awaited<ReturnType<typeof getPublicBookingAvailability>>>();
+    renderPage(ru ? '/ru/booking' : '/booking');
+    await chooseSlot(locale);
+    const optionsReads = mockedOptions.mock.calls.length;
+    const availabilityReads = mockedAvailability.mock.calls.length;
+    if (stage === 'options') {
+      mockedOptions.mockReturnValueOnce(optionsResponse.promise);
+    } else {
+      mockedAvailability.mockReturnValueOnce(availabilityResponse.promise);
+    }
+    fireEvent.click(screen.getByRole('button', { name: ru ? 'Отправить заявку' : 'So‘rov yuborish' }));
+    await waitFor(() => {
+      expect(mockedOptions).toHaveBeenCalledTimes(optionsReads + 1);
+      expect(mockedAvailability).toHaveBeenCalledTimes(availabilityReads + (stage === 'availability' ? 1 : 0));
+    });
+
+    mockedOptions.mockResolvedValue(currentCatalog);
+    const currentAvailability = { ...oldAvailability, settings_version: 2 };
+    mockedAvailability.mockResolvedValue(currentAvailability);
+    fireEvent.click(screen.getByRole('link', { name: ru ? 'O‘zbekcha' : 'Русский' }));
+    const currentService = await screen.findByLabelText(ru ? 'Xizmat' : 'Услуга');
+    expect(currentService).toHaveTextContent('SYNTHETIC current service');
+    expect(screen.getByLabelText(ru ? 'Shifokor' : 'Врач')).toHaveTextContent('SYNTHETIC current doctor');
+    expect(await screen.findByLabelText('09:00')).toBeChecked();
+
+    // In the old path this is the response for the original preflight, not
+    // the new locale's already accepted availability read.
+    if (stage === 'options') {
+      mockedAvailability.mockResolvedValue(oldAvailability);
+      await act(async () => { optionsResponse.resolve(OPTIONS as never); });
+    } else {
+      await act(async () => { availabilityResponse.resolve(oldAvailability); });
+    }
+    expect(screen.getByLabelText(ru ? 'Xizmat' : 'Услуга')).toHaveTextContent('SYNTHETIC current service');
+    expect(screen.getByLabelText(ru ? 'Shifokor' : 'Врач')).toHaveTextContent('SYNTHETIC current doctor');
+    expect(await screen.findByText(ru ? 'Jadvalni tekshirib bo‘lmadi. Qayta urinib ko‘ring.'
+      : 'Не удалось проверить расписание. Повторите попытку.', { exact: true })).toHaveAttribute('role', 'alert');
+    expect(mockedCreateRecovery).not.toHaveBeenCalled();
+    expect(mockedSubmitRecovery).not.toHaveBeenCalled();
+    expect(mockedCreateRequest).not.toHaveBeenCalled();
+
+    // Only an additional explicit click may create the one current attempt.
+    mockedAvailability.mockResolvedValue(currentAvailability);
+    const submit = screen.getByRole('button', { name: ru ? 'So‘rov yuborish' : 'Отправить заявку' });
+    await waitFor(() => expect(submit).toBeEnabled());
+    fireEvent.click(submit);
+    await screen.findByRole('heading', { name: ru ? /So‘rov registratorga yuborildi/ : /Заявка отправлена регистратору/ });
+    expect(mockedCreateRecovery).toHaveBeenCalledTimes(1);
+    expect(mockedSubmitRecovery).toHaveBeenCalledTimes(1);
+    expect(mockedCreateRequest).toHaveBeenCalledTimes(1);
+    expect(mockedCreateRequest.mock.calls[0][0].expected_settings_version).toBe(2);
+    expect(mockedCreateAppointment).not.toHaveBeenCalled();
+    expect(mockedResubmitRequest).not.toHaveBeenCalled();
+  });
+
   it('persists the exact serialized request before sending the mutation', async () => {
     const order: string[] = [];
     mockedCreateRecovery.mockImplementationOnce(async (input) => {

@@ -878,9 +878,23 @@ export default function PatientBookingPage() {
     }
 
     const sessionGeneration = getAuthSessionGeneration();
+    const preflightLocale = committedOptionsLocale.current;
+    if (preflightLocale === null) return;
+    const preflightGeneration = optionsRequestGeneration.current;
+    const discardStalePreflight = () => {
+      if (preflightGeneration === optionsRequestGeneration.current
+        && preflightLocale === committedOptionsLocale.current) return false;
+      // Nothing has been sent yet. Keep the current locale's accepted data and
+      // require an explicit new submit rather than replaying the old click.
+      if (committedOptionsLocale.current !== null) {
+        setErrorKey(current => current ?? 'slotsError');
+      }
+      return true;
+    };
     setSubmitting(true);
     try {
-      const freshOptions = await getPublicBookingOptions(locale);
+      const freshOptions = await getPublicBookingOptions(preflightLocale);
+      if (discardStalePreflight()) return;
       const freshModeSupportsSubmission = freshOptions.mode === 'registrar_request'
         || (freshOptions.mode === 'confirmed_appointment' && !resubmitContext);
       if (!freshOptions.available || !freshModeSupportsSubmission) {
@@ -910,6 +924,7 @@ export default function PatientBookingPage() {
         return;
       }
       const freshAvailability = await getPublicBookingAvailability({ serviceSlug, doctorSlug, date });
+      if (discardStalePreflight()) return;
       if (freshAvailability.date !== date || freshAvailability.timezone !== 'Asia/Tashkent') {
         setAvailability(null);
         setErrorKey('slotsError');
