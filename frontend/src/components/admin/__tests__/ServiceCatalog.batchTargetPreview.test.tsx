@@ -479,3 +479,78 @@ it('uses the explicitly reviewed currency and revisions instead of silently reba
   expect(vi.mocked(api.post).mock.calls[1][1]).toMatchObject({ updates: { price: 12.3 } });
   expect((vi.mocked(api.post).mock.calls[1][1] as { updates: Record<string, unknown> }).updates).not.toHaveProperty('currency');
 });
+
+it.each(['manual', 'automatic'] as const)(
+  'completes a successful batch exactly once (%s) without closing a newer draft', async closeMode => {
+    render(<ThemeProvider><ServiceCatalog /></ThemeProvider>);
+    await screen.findByText(rows[0].name);
+    vi.useFakeTimers();
+    try {
+      const priceField = () => opened().getAllByRole('textbox').find(
+        input => input.getAttribute('inputmode') === 'decimal'
+      )!;
+      const listReads = () => vi.mocked(api.get).mock.calls.filter(([url]) => url === '/services').length;
+      fireEvent.click(checkbox(rows[0].name));
+      fireEvent.click(edit());
+      fireEvent.click(opened().getByRole('button', { name: 'Цена' }));
+      fireEvent.change(priceField(), { target: { value: '60' } });
+      const savedA = { ...rows[0], price: 60, price_revision: 5 };
+      vi.mocked(api.post).mockImplementationOnce(async () => {
+        currentRows = [savedA, rows[1]];
+        vi.mocked(api.get).mockResolvedValueOnce({ data: savedA } as never);
+        return { data: { updated_count: 1, failed_count: 0, updated_services: [91], failed_services: [] } } as never;
+      });
+      await act(async () => fireEvent.click(opened().getByRole('button', { name: 'Обновить 1 услуг' })));
+      expect(opened().getByText('Успешно обновлено')).toBeInTheDocument();
+      expect(api.post).toHaveBeenCalledExactlyOnceWith('/services/admin/batch-update', expect.objectContaining({
+        service_ids: [91], updates: { price: 60 }, expected_price_revisions: { '91': 4 },
+      }));
+      expect(api.get).toHaveBeenCalledWith('/services/91');
+      const readsBeforeCompletion = listReads();
+      if (closeMode === 'automatic') {
+        await act(async () => vi.advanceTimersByTimeAsync(1999));
+        expect(opened().getByText('Успешно обновлено')).toBeInTheDocument();
+        await act(async () => vi.advanceTimersByTimeAsync(1));
+        expect(modal()).toBeNull();
+        expect(listReads()).toBe(readsBeforeCompletion + 1);
+        await act(async () => vi.advanceTimersByTimeAsync(2000));
+        expect(listReads()).toBe(readsBeforeCompletion + 1);
+        return;
+      }
+
+      // Explicit close A refreshes the list. B is a different target and draft.
+      await act(async () => fireEvent.click(opened().getByRole('button', { name: 'Закрыть' })));
+      expect(modal()).toBeNull();
+      expect(listReads()).toBe(readsBeforeCompletion + 1);
+      fireEvent.click(checkbox(rows[1].name));
+      fireEvent.click(edit());
+      fireEvent.click(opened().getByRole('button', { name: 'Цена' }));
+      fireEvent.change(priceField(), { target: { value: '88.50' } });
+      fireEvent.change(opened().getByPlaceholderText('Причина массового изменения...'), {
+        target: { value: 'SYNTHETIC second draft' },
+      });
+      expect(opened().getByRole('list', { name: 'Выбранные услуги и валюты' })).toHaveTextContent(rows[1].name);
+      expect(priceField()).toHaveValue('88.50');
+      expect(api.post).toHaveBeenCalledTimes(1);
+
+      // A's former automatic-close deadline may not clear B, refresh the list,
+      // or send B's operation. B remains an explicit independent submission.
+      await act(async () => vi.advanceTimersByTimeAsync(2000));
+      expect(modal()).not.toBeNull();
+      expect(within(screen.getByRole('table')).getByRole('checkbox', { name: `Select service ${rows[1].name}` })).toHaveAttribute('aria-checked', 'true');
+      expect(priceField()).toHaveValue('88.50');
+      expect(opened().getByPlaceholderText('Причина массового изменения...')).toHaveValue('SYNTHETIC second draft');
+      expect(listReads()).toBe(readsBeforeCompletion + 1);
+      expect(api.post).toHaveBeenCalledTimes(1);
+      mockDefiniteRejection();
+      await act(async () => fireEvent.click(opened().getByRole('button', { name: 'Обновить 1 услуг' })));
+      expect(api.post).toHaveBeenNthCalledWith(2, '/services/admin/batch-update', expect.objectContaining({
+        service_ids: [92], updates: { price: 88.5 }, expected_price_revisions: { '92': 8 },
+        comment: 'SYNTHETIC second draft',
+      }));
+    } finally {
+      vi.clearAllTimers();
+      vi.useRealTimers();
+    }
+  }
+);

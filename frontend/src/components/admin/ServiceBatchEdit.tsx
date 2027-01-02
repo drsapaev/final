@@ -1,7 +1,7 @@
 import type { CSSProperties } from 'react';
 
 import { useTranslation } from '../../i18n/useTranslation';
-import { useId, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { useBeforeUnload } from '../../hooks/useNavigationGuard';
 import { hasPriceChangeKeys, isPriceRevisionConflict, isUnknownTransportOutcome, parseExactPrice, priceRevisionMap, servicePriceId, verifiesPriceMutation } from '../../utils/servicePriceRevision';
 import { api } from '../../api/client';
@@ -91,6 +91,32 @@ const ServiceBatchEdit = ({ selectedServices, categories, selectionRefreshing = 
   const [refreshFailed, setRefreshFailed] = useState(false);
   const [priceOutcomeUnknown, setPriceOutcomeUnknown] = useState(false);
   const requestRef = useRef(false);
+  const completionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const completionDeliveredRef = useRef(false);
+  const mountedRef = useRef(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (completionTimerRef.current !== null) {
+        clearTimeout(completionTimerRef.current);
+        completionTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  // Manual close and delayed success belong to this modal only. Neither may
+  // clear the selection or draft of a later batch mounted by the catalog.
+  const completeOnce = () => {
+    if (!mountedRef.current || completionDeliveredRef.current) return;
+    completionDeliveredRef.current = true;
+    if (completionTimerRef.current !== null) {
+      clearTimeout(completionTimerRef.current);
+      completionTimerRef.current = null;
+    }
+    onComplete();
+  };
   const monetary = hasPriceChangeKeys(updates);
   const pricePrecisionErrorId = useId();
   const draftPrice = parseExactPrice(updates.price);
@@ -247,10 +273,8 @@ const ServiceBatchEdit = ({ selectedServices, categories, selectionRefreshing = 
       }
       setResult(data);
 
-      if (data.failed_count === 0) {
-        setTimeout(() => {
-          onComplete();
-        }, 2000);
+      if (data.failed_count === 0 && mountedRef.current && !completionDeliveredRef.current) {
+        completionTimerRef.current = setTimeout(completeOnce, 2000);
       }
     } catch (error) {
       logger.error('Ошибка batch обновления:', error);
@@ -313,7 +337,7 @@ const ServiceBatchEdit = ({ selectedServices, categories, selectionRefreshing = 
               )}
             </>
           )}
-          <Button onClick={onComplete}>
+          <Button onClick={completeOnce}>
             {t('admin2.sbe_close')}
           </Button>
         </div>
