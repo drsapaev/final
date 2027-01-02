@@ -310,13 +310,214 @@ describe('Workspace history access snapshot', () => {
     },
   );
 
-  it('retains an authorized selection across failed and successful pagination of the same snapshot', async () => {
+  it.each([
+    { status: 401, phase: 'resolved' },
+    { status: 403, phase: 'pending' },
+    { status: 404, phase: 'resolved' },
+    { status: 409, phase: 'pending' },
+  ] as const)('hides selected and listed history on terminal $status pagination refusal ($phase detail)', async ({ status, phase }) => {
+    vi.mocked(getEMRWorkspace).mockReset();
+    vi.mocked(getWorkspaceHistoryDocument).mockReset();
+    const initial = workspace([sourceA], true);
+    const page = deferred<EMRWorkspaceData>();
+    const retry = deferred<EMRWorkspaceData>();
+    const detail = deferred<HistoryDocument>();
+    vi.mocked(getEMRWorkspace)
+      .mockResolvedValueOnce(initial).mockReturnValueOnce(page.promise).mockReturnValueOnce(retry.promise);
+    vi.mocked(getWorkspaceHistoryDocument).mockReturnValueOnce(detail.promise).mockResolvedValueOnce(sourceB);
+    const change = vi.fn();
+    render(<Harness change={change} />);
+    await screen.findByText('emr_workspace.history_details');
+    const sidebar = await openSource('05.09.2026');
+    if (phase === 'resolved') {
+      await act(async () => { detail.resolve(sourceA); });
+      expect(within(sidebar).getByText(sourceA.recommendations)).toBeVisible();
+      fireEvent.click(within(sidebar).getByRole('checkbox', { name: 'emr_workspace.choose_field' }));
+      expect(within(sidebar).getByRole('button', { name: 'emr_workspace.transfer' })).toBeEnabled();
+    } else {
+      expect(within(sidebar).getByText('emr_workspace.loading')).toBeVisible();
+    }
+    fireEvent.click(within(sidebar).getByRole('button', { name: 'emr_workspace.more_history' }));
+    const refusal = Object.assign(new Error('synthetic terminal workspace refusal'), { response: {
+      status, data: { detail: status === 409 ? { code: 'PATIENT_CONTEXT_CHANGED' } : 'synthetic refusal' },
+    } });
+    await act(async () => { page.reject(refusal); });
+    if (phase === 'pending') await act(async () => { detail.resolve(sourceA); });
+    expect(within(sidebar).getByRole('alert')).toHaveTextContent('emr_workspace.load_error');
+    expect(within(sidebar).queryByText(sourceA.recommendations)).not.toBeInTheDocument();
+    expect(within(sidebar).queryByRole('button', { name: 'emr_workspace.transfer' })).not.toBeInTheDocument();
+    expect(within(sidebar).queryByText('emr_workspace.history_details')).not.toBeInTheDocument();
+    expect(within(sidebar).queryByText('emr_workspace.no_history')).not.toBeInTheDocument();
+    expect(screen.getByText('SYNTHETIC previously transferred draft')).toBeVisible();
+    expect(change).not.toHaveBeenCalled();
+
+    fireEvent.click(within(sidebar).getByRole('button', { name: 'emr_workspace.retry' }));
+    expect(within(sidebar).getByRole('alert')).toHaveTextContent('emr_workspace.load_error');
+    expect(within(sidebar).queryByText(sourceA.recommendations)).not.toBeInTheDocument();
+    // Model a legitimate replacement workspace response. This component test
+    // does not establish network freshness or actual reauthorization.
+    await act(async () => { retry.resolve(workspace([sourceB])); });
+    expect(within(sidebar).queryByRole('alert')).not.toBeInTheDocument();
+    expect(within(sidebar).queryByText(sourceA.recommendations)).not.toBeInTheDocument();
+    expect(within(sidebar).queryByRole('button', { name: 'emr_workspace.transfer' })).not.toBeInTheDocument();
+    await openSource('04.09.2026');
+    expect(await within(sidebar).findByText(sourceB.recommendations)).toBeVisible();
+    fireEvent.click(within(sidebar).getByRole('checkbox', { name: 'emr_workspace.choose_field' }));
+    fireEvent.click(within(sidebar).getByRole('button', { name: 'emr_workspace.transfer' }));
+    expect(change).toHaveBeenCalledExactlyOnceWith({
+      ...savedSelection, transferred_fields: [
+        ...savedSelection.transferred_fields!,
+        expect.objectContaining({ source_visit_id: 97, source_document_id: 202, source_patient_id: 1 }),
+      ],
+    });
+    expect(vi.mocked(getEMRWorkspace).mock.calls.map(call => [call[0], call[1], call[3] ?? 0]))
+      .toEqual([[99, 1, 0], [99, 1, 1], [99, 1, 0]]);
+  });
+
+  it.each([
+    { status: 401, detail: 'synthetic unauthorized' },
+    { status: 403, detail: 'Access denied' },
+    { status: 409, detail: { code: 'PATIENT_CONTEXT_CHANGED' } },
+    { status: 404, detail: { code: 'VISIT_NOT_FOUND' } },
+    { status: 404, detail: 'Visit not found' },
+  ])('quarantines the workspace after terminal source refusal $status ($detail)', async ({ status, detail }) => {
+    vi.mocked(getEMRWorkspace).mockReset();
+    vi.mocked(getWorkspaceHistoryDocument).mockReset();
+    const retry = deferred<EMRWorkspaceData>();
+    const pendingPage = deferred<EMRWorkspaceData>();
+    vi.mocked(getEMRWorkspace).mockResolvedValueOnce(workspace([sourceA, sourceB], true))
+      .mockReturnValueOnce(pendingPage.promise).mockReturnValueOnce(retry.promise);
+    vi.mocked(getWorkspaceHistoryDocument).mockResolvedValueOnce(sourceA).mockRejectedValueOnce(
+      Object.assign(new Error('synthetic signed source refusal'), { response: { status, data: { detail } } }),
+    ).mockResolvedValueOnce(sourceB);
+    const change = vi.fn();
+    render(<Harness change={change} />);
+    await screen.findByText('emr_workspace.history_details');
+    const sidebar = await openSource('05.09.2026');
+    expect(await within(sidebar).findByText(sourceA.recommendations)).toBeVisible();
+    fireEvent.click(within(sidebar).getByRole('checkbox', { name: 'emr_workspace.choose_field' }));
+    expect(within(sidebar).getByRole('button', { name: 'emr_workspace.transfer' })).toBeEnabled();
+    fireEvent.click(within(sidebar).getByRole('button', { name: 'emr_workspace.more_history' }));
+    fireEvent.click(within(sidebar).getByRole('button', { name: 'emr_workspace.open_version' }));
+    expect(await within(sidebar).findByRole('alert')).toHaveTextContent('emr_workspace.load_error');
+    await act(async () => { pendingPage.resolve(workspace([sourceC])); });
+    expect(within(sidebar).queryByText('emr_workspace.history_details')).not.toBeInTheDocument();
+    expect(within(sidebar).queryByRole('button', { name: 'emr_workspace.visit_number · 03.09.2026' })).not.toBeInTheDocument();
+    expect(within(sidebar).queryByRole('button', { name: 'emr_workspace.transfer' })).not.toBeInTheDocument();
+    expect(within(sidebar).queryByText('emr_workspace.no_history')).not.toBeInTheDocument();
+    expect(screen.getByText('SYNTHETIC previously transferred draft')).toBeVisible();
+    expect(change).not.toHaveBeenCalled();
+    fireEvent.click(within(sidebar).getByRole('button', { name: 'emr_workspace.retry' }));
+    expect(within(sidebar).queryByText('emr_workspace.history_details')).not.toBeInTheDocument();
+    await act(async () => { retry.resolve(workspace([sourceB])); });
+    await openSource('04.09.2026');
+    expect(await within(sidebar).findByText(sourceB.recommendations)).toBeVisible();
+    expect(within(sidebar).queryByText(sourceA.recommendations)).not.toBeInTheDocument();
+    expect(vi.mocked(getEMRWorkspace).mock.calls.map(call => call[3] ?? 0)).toEqual([0, 2, 0]);
+    expect(change).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    new Error('synthetic network failure'),
+    Object.assign(new Error('synthetic server failure'), { response: { status: 500 } }),
+    Object.assign(new Error('synthetic unrelated conflict'), { response: { status: 409, data: { detail: { code: 'OTHER' } } } }),
+    Object.assign(new Error('synthetic source revision missing'), { response: { status: 404, data: { detail: { code: 'HISTORY_DOCUMENT_NOT_FOUND' } } } }),
+  ])('retains the workspace for source-local or transient failures (%s)', async failure => {
+    vi.mocked(getEMRWorkspace).mockReset();
+    vi.mocked(getWorkspaceHistoryDocument).mockReset();
+    vi.mocked(getEMRWorkspace).mockResolvedValueOnce(workspace([sourceA, sourceB]));
+    vi.mocked(getWorkspaceHistoryDocument).mockRejectedValueOnce(failure).mockResolvedValueOnce(sourceB);
+    const change = vi.fn();
+    render(<Harness change={change} />);
+    await screen.findByText('emr_workspace.history_details');
+    const sidebar = await openSource('05.09.2026');
+    expect(await within(sidebar).findByRole('alert')).toHaveTextContent('emr_workspace.history_error');
+    expect(within(sidebar).queryByRole('button', { name: 'emr_workspace.transfer' })).not.toBeInTheDocument();
+    expect(within(sidebar).getByText('emr_workspace.history_details')).toBeVisible();
+    await openSource('04.09.2026');
+    expect(await within(sidebar).findByText(sourceB.recommendations)).toBeVisible();
+    expect(vi.mocked(getEMRWorkspace)).toHaveBeenCalledTimes(1);
+    expect(change).not.toHaveBeenCalled();
+  });
+
+  it('quarantines a successful-HTTP pagination response with the wrong patient or visit context', async () => {
+    vi.mocked(getEMRWorkspace).mockReset();
+    vi.mocked(getWorkspaceHistoryDocument).mockReset();
+    vi.mocked(getEMRWorkspace).mockResolvedValueOnce(workspace([sourceA], true)).mockRejectedValueOnce(
+      Object.assign(new Error('EMR workspace context mismatch'), { code: 'EMR_WORKSPACE_CONTEXT_MISMATCH' }),
+    );
+    vi.mocked(getWorkspaceHistoryDocument).mockResolvedValueOnce(sourceA);
+    const change = vi.fn();
+    render(<Harness change={change} />);
+    await screen.findByText('emr_workspace.history_details');
+    const sidebar = await openSource('05.09.2026');
+    expect(await within(sidebar).findByText(sourceA.recommendations)).toBeVisible();
+    fireEvent.click(within(sidebar).getByRole('button', { name: 'emr_workspace.more_history' }));
+    expect(await within(sidebar).findByRole('alert')).toHaveTextContent('emr_workspace.load_error');
+    expect(within(sidebar).queryByText('emr_workspace.history_details')).not.toBeInTheDocument();
+    expect(within(sidebar).queryByText(sourceA.recommendations)).not.toBeInTheDocument();
+    expect(within(sidebar).queryByRole('button', { name: 'emr_workspace.transfer' })).not.toBeInTheDocument();
+    expect(screen.getByText('SYNTHETIC previously transferred draft')).toBeVisible();
+    expect(change).not.toHaveBeenCalled();
+  });
+
+  it('does not quarantine the replacement workspace on denial of its retired source request', async () => {
+    vi.mocked(getEMRWorkspace).mockReset();
+    vi.mocked(getWorkspaceHistoryDocument).mockReset();
+    const old = deferred<HistoryDocument>();
+    vi.mocked(getEMRWorkspace).mockResolvedValueOnce(workspace([sourceA]))
+      .mockResolvedValueOnce(workspace([sourceB]));
+    vi.mocked(getWorkspaceHistoryDocument).mockReturnValueOnce(old.promise).mockResolvedValueOnce(sourceB);
+    const change = vi.fn();
+    render(<Harness change={change} />);
+    await screen.findByText('emr_workspace.history_details');
+    const sidebar = await openSource('05.09.2026');
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh fixture workspace' }));
+    await openSource('04.09.2026');
+    expect(await within(sidebar).findByText(sourceB.recommendations)).toBeVisible();
+    await act(async () => { old.reject(Object.assign(new Error('retired denial'), { response: { status: 403 } })); });
+    expect(within(sidebar).queryByRole('alert')).not.toBeInTheDocument();
+    expect(within(sidebar).getByText(sourceB.recommendations)).toBeVisible();
+    expect(change).not.toHaveBeenCalled();
+  });
+
+  it('does not quarantine a replacement workspace on a late denial of its retired pagination', async () => {
+    vi.mocked(getEMRWorkspace).mockReset();
+    vi.mocked(getWorkspaceHistoryDocument).mockReset();
+    const oldPage = deferred<EMRWorkspaceData>();
+    vi.mocked(getEMRWorkspace)
+      .mockResolvedValueOnce(workspace([sourceA], true))
+      .mockReturnValueOnce(oldPage.promise)
+      .mockResolvedValueOnce(workspace([sourceB]));
+    vi.mocked(getWorkspaceHistoryDocument).mockResolvedValueOnce(sourceA).mockResolvedValueOnce(sourceB);
+    const change = vi.fn();
+    render(<Harness change={change} />);
+    await screen.findByText('emr_workspace.history_details');
+    const sidebar = await openSource('05.09.2026');
+    expect(await within(sidebar).findByText(sourceA.recommendations)).toBeVisible();
+    fireEvent.click(within(sidebar).getByRole('button', { name: 'emr_workspace.more_history' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh fixture workspace' }));
+    await openSource('04.09.2026');
+    expect(await within(sidebar).findByText(sourceB.recommendations)).toBeVisible();
+    await act(async () => { oldPage.reject(Object.assign(new Error('retired denial'), { response: { status: 403 } })); });
+    expect(within(sidebar).queryByRole('alert')).not.toBeInTheDocument();
+    expect(within(sidebar).getByText(sourceB.recommendations)).toBeVisible();
+    fireEvent.click(within(sidebar).getByRole('checkbox', { name: 'emr_workspace.choose_field' }));
+    expect(within(sidebar).getByRole('button', { name: 'emr_workspace.transfer' })).toBeEnabled();
+    expect(change).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    new Error('synthetic page failure'),
+    Object.assign(new Error('synthetic server failure'), { response: { status: 500 } }),
+    Object.assign(new Error('synthetic unrelated conflict'), { response: { status: 409, data: { detail: { code: 'OTHER' } } } }),
+  ])('retains an authorized selection across transient pagination failure and success of the same snapshot (%s)', async failure => {
     vi.mocked(getEMRWorkspace).mockReset();
     vi.mocked(getWorkspaceHistoryDocument).mockReset();
     const initial = workspace([sourceA], true);
     vi.mocked(getEMRWorkspace)
       .mockResolvedValueOnce(initial)
-      .mockRejectedValueOnce(new Error('synthetic page failure'))
+      .mockRejectedValueOnce(failure)
       .mockResolvedValueOnce(workspace([sourceC]));
     vi.mocked(getWorkspaceHistoryDocument).mockResolvedValueOnce(sourceA);
     const change = vi.fn();
