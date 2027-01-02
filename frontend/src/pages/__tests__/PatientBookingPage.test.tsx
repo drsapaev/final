@@ -247,19 +247,26 @@ describe('PatientBookingPage', () => {
     } else {
       await chooseSlot(locale);
     }
-    const submit = mode === 'confirmed_appointment' ? (ru ? 'Подтвердить запись' : 'Yozilishni tasdiqlash')
-      : mode === 'resubmit' ? (ru ? 'Отправить новое время' : 'Yangi vaqtni yuborish')
-      : (ru ? 'Отправить заявку' : 'So‘rov yuborish');
-    fireEvent.click(screen.getByRole('button', { name: submit }));
-    await screen.findByRole('heading', { name: before, exact: true });
+    const submitLabel = (russianLocale: boolean) => mode === 'confirmed_appointment' ? (russianLocale ? 'Подтвердить запись' : 'Yozilishni tasdiqlash')
+      : mode === 'resubmit' ? (russianLocale ? 'Отправить новое время' : 'Yangi vaqtni yuborish')
+      : (russianLocale ? 'Отправить заявку' : 'So‘rov yuborish');
+    const noticeWithText = (message: string) => screen.getAllByRole('status')
+      .filter((status) => status.tagName === 'P' && status.textContent === message);
+
+    fireEvent.click(screen.getByRole('button', { name: submitLabel(ru) }));
+    await screen.findByRole('heading', { name: before });
+    expect(noticeWithText(before)).toHaveLength(1);
     expect(mockedSubmitRecovery).toHaveBeenCalledTimes(1);
 
-    fireEvent.click(screen.getByRole('link', { name: ru ? 'O‘zbekcha' : 'Русский', exact: true }));
-    await screen.findByRole('heading', { name: after, exact: true });
+    fireEvent.click(screen.getByRole('link', { name: ru ? 'O‘zbekcha' : 'Русский' }));
+    await screen.findByRole('heading', { name: after });
+    expect(noticeWithText(after)).toHaveLength(1);
+    expect(noticeWithText(before)).toHaveLength(0);
     expect(screen.queryAllByText(before, { exact: true })).toHaveLength(0);
     expect(document.documentElement).toHaveAttribute('lang', ru ? 'uz-Latn' : 'ru');
     expect(screen.getByTestId('current-path')).toHaveTextContent(ru ? '/booking' : '/ru/booking');
-    expect(screen.queryByRole('button', { name: submit })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: submitLabel(ru) })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: submitLabel(!ru) })).not.toBeInTheDocument();
     expect(screen.queryByLabelText(ru ? 'Xizmat' : 'Услуга')).not.toBeInTheDocument();
     expect(mockedSubmitRecovery).toHaveBeenCalledTimes(1);
     expect(mockedCreateRequest).toHaveBeenCalledTimes(mode === 'registrar_request' ? 1 : 0);
