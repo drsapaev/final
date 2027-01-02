@@ -725,7 +725,7 @@ const ChatWindow = ({ isOpen, onClose }: { isOpen: boolean; onClose: () => void 
             title={isConnected ? t('chatOnline') : t('chatConnecting')} />
 
                         {(activeConversation || showNewChat) &&
-            <button onClick={handleBack} className="chat-btn-icon" title={t('chatBack')} aria-label={t('chatBack')}>
+            <button onClick={handleBack} className="chat-btn-icon" title={t('legacy.chatBack')} aria-label={t('legacy.chatBack')}>
                                 <ChevronLeft size={20} />
                             </button>
             }
@@ -789,7 +789,7 @@ const ChatWindow = ({ isOpen, onClose }: { isOpen: boolean; onClose: () => void 
               
                             <Plus size={18} />
                         </button>
-                        <button onClick={onClose} className="chat-btn-icon" title={t('chatClose')} aria-label={t('chatClose')}>
+                        <button onClick={onClose} className="chat-btn-icon" title={t('legacy.chatClose')} aria-label={t('legacy.chatClose')}>
                             <X size={18} />
                         </button>
                     </div>
