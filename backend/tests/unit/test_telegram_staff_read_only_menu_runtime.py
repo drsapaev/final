@@ -1345,8 +1345,24 @@ class TestTelegramStaffReadOnlyMenuRuntime:
     @pytest.mark.asyncio
     @pytest.mark.parametrize("physician_owned", [False, True])
     async def test_staff_call_confirmation_executes_once_in_protected_app(
-        self, db_session, registrar_user, test_doctor, test_patient, physician_owned
+        self,
+        db_session,
+        registrar_user,
+        test_doctor,
+        test_patient,
+        physician_owned,
+        monkeypatch,
     ):
+        from app.services import telegram_staff_action_adapter_service
+
+        class AuditClock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return super().now(tz).replace(microsecond=722200)
+
+        monkeypatch.setattr(
+            telegram_staff_action_adapter_service, "datetime", AuditClock
+        )
         _link_staff_chat(db_session, chat_id=7222, user_id=registrar_user.id)
         queue = (
             DailyQueue(
@@ -1447,7 +1463,21 @@ class TestTelegramStaffReadOnlyMenuRuntime:
             "staff_action_confirmed",
             "staff_action_completed",
         ]
-        assert all("7222" not in str(log.payload) for log in action_logs)
+        # The chat digits can legitimately occur in an ISO timestamp. Require
+        # canonical UTC stamps before excluding only those two typed fields.
+        assert "7222" in action_logs[1].payload["timestamp"]
+        for log in action_logs:
+            payload = dict(log.payload)
+            assert payload["redacted"] is True
+            timestamp_fields = ["timestamp"]
+            if log.action == "staff_action_confirmation_requested":
+                timestamp_fields.append("confirmation_expires_at")
+            for field in timestamp_fields:
+                raw_timestamp = payload.pop(field)
+                parsed = datetime.fromisoformat(raw_timestamp)
+                assert parsed.utcoffset() == timedelta(0)
+                assert parsed.isoformat() == raw_timestamp
+            assert "7222" not in str(payload)
 
         # Leave another eligible target so replay reaches the single-use check.
         next_entry = OnlineQueueEntry(

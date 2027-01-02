@@ -358,6 +358,7 @@ def test_stalled_board_does_not_delay_healthy_board_or_repeat_call(
             messages.append(json.loads(payload))
 
     bridge = AsyncMock()
+    bridge.redis_url = None  # This test uses the in-memory call store.
     bridge.subscribe.return_value = True
     bridge.publish.return_value = False  # no other worker confirmed
     manager = display_websocket.DisplayWebSocketManager(pubsub=bridge)
