@@ -16,7 +16,7 @@ it('keeps a reopened modal open past the previous close deadline', () => {
 });
 
 it('runs only the latest 300ms exit animation and clears the pending timer on unmount', () => {
-  const { result, unmount } = renderHook(() => useModal());
+  const { result, unmount } = renderHook(() => useModal(false, 'latest'));
   act(() => result.current.openModal());
   act(() => result.current.closeModal());
   act(() => { vi.advanceTimersByTime(100); });
