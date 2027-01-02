@@ -10,7 +10,8 @@
 
 import { useReducer, useCallback, useEffect, useRef, useState } from 'react';
 import { emrReducer, initialState, emrActions } from '../reducers/emrReducer';
-import { apiClient } from '../api/client';
+import { apiClient, getAuthSessionGeneration, type AuthSessionRequestConfig } from '../api/client';
+import { buildEMRReadRequestConfig } from '../api/emrReadConfig';
 import logger from '../utils/logger';
 import { buildInitialEMRData, normalizeEMRData } from '../utils/emrSpecialty';
 import { getState as getAuthState } from '../stores/auth';
@@ -45,7 +46,15 @@ const generateSessionId = () => {
 // switch without a full page reload) every stale entry is dropped so a
 // second principal can never receive the first principal's cached records.
 const emrCache = new Map();
+// A visit's access denial is independent of ordinary cache entries. Cache
+// eviction, an earlier GET or a write acknowledgment cannot lift it.
+type VisitReadAccess = { generation: number; status: number | null };
+const visitReadAccess = new Map<string, VisitReadAccess>();
+const NO_READ_DENIAL: VisitReadAccess = { generation: 0, status: null };
+const getVisitReadAccess = (key: string): VisitReadAccess => visitReadAccess.get(key) ?? NO_READ_DENIAL;
+
 let emrCachePrincipal: string | null = null;
+let emrCacheSessionGeneration: number | null = null;
 
 const getCachePrincipal = (): string | null => {
     try {
@@ -57,12 +66,17 @@ const getCachePrincipal = (): string | null => {
     }
 };
 
-/** Scope the cache to the current principal, clearing it on a principal swap. */
-const syncCachePrincipal = (): void => {
+/** Scope clinical memory to the active login, even for a same-ID relogin.
+ * invalidateEMRCache can be called outside the hook (e.g. EchoForm); it
+ * preserves the observed session identity unless the principal changed. */
+const syncCachePrincipal = (sessionGeneration?: number): void => {
     const principal = getCachePrincipal();
-    if (principal !== emrCachePrincipal) {
+    if (principal !== emrCachePrincipal
+        || (sessionGeneration !== undefined && sessionGeneration !== emrCacheSessionGeneration)) {
         emrCache.clear();
+        visitReadAccess.clear();
         emrCachePrincipal = principal;
+        emrCacheSessionGeneration = sessionGeneration ?? null;
     }
 };
 
@@ -105,13 +119,10 @@ const toEMRApiError = (err: unknown): EMRApiError => {
     return { message: String(err) };
 };
 
-/** RETRO-3930-01 follow-up 2 (Codex review on round 22): a shared cache
- * promise may resolve with a NON-RECORD outcome marker — { stale: true } for
- * a request dropped by a visit switch, or { accessDenied, ... } for a denied
- * one. Those outcomes belong to the subscriber that started the request; a
- * subscriber that JOINS the cached promise must only ever dispatch a real
- * EMR record, never a marker (which would load an empty clinical document
- * and clear the current dirty flag and undo history). */
+/** RETRO-3930-01 follow-up 2: a shared cache promise may resolve with
+ * a NON-RECORD outcome marker when a newer cache entry supersedes the GET.
+ * Only a real EMR record may be dispatched as LOAD. Transport errors are
+ * interpreted by each subscriber, not by the subscriber that started the GET. */
 const isEmrRecord = (value: unknown): value is Record<string, unknown> =>
     Boolean(value && typeof value === 'object' && (value as Record<string, unknown>).data);
 
@@ -132,6 +143,7 @@ export function useEMR(
 ) {
     const selectedPatientId = Number(patientId);
     const expectedPatientId = Number.isSafeInteger(selectedPatientId) && selectedPatientId > 0 ? selectedPatientId : null;
+    const cacheSessionGeneration = getAuthSessionGeneration();
     const [state, dispatch] = useReducer(emrReducer, initialState);
     const clientSessionId = useRef(generateSessionId());
     const isMountedRef = useRef(true);
@@ -189,6 +201,7 @@ export function useEMR(
     const visitEpochRef = useRef(0);
     const visitIdentityRef = useRef<number | string | null>(visitId);
     const patientIdentityRef = useRef(expectedPatientId);
+    const sessionIdentityRef = useRef(cacheSessionGeneration);
     const draftSaveEpochRef = useRef<number | null>(null);
     // An edit can be queued in React before stateRef reflects it. A refresh
     // must yield to those edits and to writes started while its GET is pending.
@@ -202,9 +215,16 @@ export function useEMR(
     }, []);
 
     useEffect(() => {
-        if (visitIdentityRef.current !== visitId || patientIdentityRef.current !== expectedPatientId) {
+        if (visitIdentityRef.current !== visitId || patientIdentityRef.current !== expectedPatientId
+            || sessionIdentityRef.current !== cacheSessionGeneration) {
             visitIdentityRef.current = visitId;
             patientIdentityRef.current = expectedPatientId;
+            if (sessionIdentityRef.current !== cacheSessionGeneration) {
+                // The backend's same-client editing session must not survive
+                // a distinct login on a still-mounted editor.
+                clientSessionId.current = generateSessionId();
+            }
+            sessionIdentityRef.current = cacheSessionGeneration;
             visitEpochRef.current += 1;
             writeAccessDeniedRef.current = false;
             setWriteAccessDenied(false);
@@ -214,7 +234,7 @@ export function useEMR(
             // the previous visit may survive into the new visit's editor.
             dispatch(emrActions.contextReset());
         }
-    }, [visitId, expectedPatientId, clearPatientContextChanged, clearServerFinalized]);
+    }, [visitId, expectedPatientId, cacheSessionGeneration, clearPatientContextChanged, clearServerFinalized]);
 
     useEffect(() => {
         if (!patientContextChangedRef.current) {
@@ -225,10 +245,18 @@ export function useEMR(
     }, [specialty, clearServerFinalized]);
 
     // EMRCACHE-FE-001: principal-scoped cache key (cleared on principal swap)
-    syncCachePrincipal();
+    syncCachePrincipal(cacheSessionGeneration);
     const cachePrincipal = emrCachePrincipal;
-    const cacheKey = `${cachePrincipal ?? 'anonymous'}:${visitId || ''}:${expectedPatientId ?? ''}:${specialty}`;
+    const accessKey = `${cachePrincipal ?? 'anonymous'}:${visitId || ''}`;
+    const cacheKey = `${accessKey}:${expectedPatientId ?? ''}:${specialty}`;
     const canUseCache = cachePrincipal !== null;
+
+    const retainReadDenial = useCallback((status: number) => {
+        writeAccessDeniedRef.current = true;
+        setWriteAccessDenied(true);
+        dispatch(emrActions.saveError({ status }));
+        return { accessDenied: true, status, revalidationRequired: true };
+    }, []);
 
     const handlePatientContextChanged = useCallback(() => {
         if (visitId !== null) invalidateEMRCache(visitId);
@@ -247,6 +275,18 @@ export function useEMR(
         const status = error?.response?.status;
         const message = getAccessDeniedMessage(error);
         logger.warn(`[FIX:EMR${status}] ${operation} blocked by access control`, { status });
+        if (status === 401 || status === 403) {
+            const previous = getVisitReadAccess(accessKey);
+            visitReadAccess.set(accessKey, { generation: previous.generation + 1, status });
+            // Retain completed newer data without letting a reader treat it
+            // as authorization. The separate visit latch also fences pending
+            // entries and other specialty/patient cache keys for this visit.
+            for (const [key, entry] of emrCache) {
+                if (key.startsWith(`${accessKey}:`) && entry?.data && !entry.promise) {
+                    emrCache.set(key, { ...entry, requiresRevalidation: true });
+                }
+            }
+        }
         writeAccessDeniedRef.current = true;
         setWriteAccessDenied(true);
         // The UI needs the status, not a server message or a guessed error category.
@@ -256,7 +296,7 @@ export function useEMR(
             status,
             message
         };
-    }, [handlePatientContextChanged]);
+    }, [accessKey, handlePatientContextChanged]);
 
     // =========================================================================
     // LOAD EMR
@@ -268,12 +308,22 @@ export function useEMR(
         // previous visit (cache promise or GET) is dropped.
         const epoch = visitEpochRef.current;
         const stillCurrentVisit = () => isMountedRef.current
-            && visitEpochRef.current === epoch && getCachePrincipal() === cachePrincipal;
+            && visitEpochRef.current === epoch && getCachePrincipal() === cachePrincipal
+            && getAuthSessionGeneration() === cacheSessionGeneration
+            && sessionIdentityRef.current === cacheSessionGeneration;
+        if (!stillCurrentVisit()) return { stale: true };
         if (forceRefresh && draftSaveEpochRef.current === epoch) {
             return { stale: true };
         }
         const generation = documentGenerationRef.current;
+        const readAccess = getVisitReadAccess(accessKey);
         const stillCurrentSnapshot = () => stillCurrentVisit() && documentGenerationRef.current === generation;
+        type LoadEntry = {
+            data: unknown;
+            promise: Promise<unknown> | null;
+            accessGeneration: number;
+            verifiedRecord?: unknown;
+        };
         const applySnapshot = <T,>(result: T) => {
             if (result && typeof result === 'object' && 'message' in result
                 && result.message === PATIENT_CONTEXT_CHANGED && stillCurrentVisit()) {
@@ -299,32 +349,116 @@ export function useEMR(
             dispatch(emrActions.load(result));
             return result;
         };
+        const consumeLoadPromise = async (promise: Promise<unknown>, entry: LoadEntry) => {
+            let result: unknown;
+            try {
+                result = await promise;
+            } catch (error) {
+                const apiError = toEMRApiError(error);
+                if (isAccessDenied(apiError)) {
+                    // RETRO-3930-01 (post-merge review of PR 3930): a 403 that
+                    // belongs to a PREVIOUS visit must not lock or error the
+                    // current visit's editor — guard the denial with the
+                    // request identity, like the success path.
+                    if (!stillCurrentVisit()) {
+                        logger.warn('[FIX:EMR403] stale load denial dropped: visit switched before the rejection arrived', {
+                            visitId,
+                            specialty,
+                            status: apiError?.response?.status,
+                        });
+                        return {
+                            accessDenied: true,
+                            status: apiError?.response?.status,
+                            message: getAccessDeniedMessage(apiError),
+                            stale: true,
+                        };
+                    }
+                    return handleAccessDenied('loadEMR', apiError);
+                }
+
+                const failedAccess = getVisitReadAccess(accessKey);
+                if (failedAccess.status !== null && stillCurrentVisit()) {
+                    return retainReadDenial(failedAccess.status);
+                }
+                if (entry.accessGeneration !== failedAccess.generation) return { stale: true };
+                logger.error('Failed to load EMR:', error);
+                // Ignore recoverable failures after the editor has moved on
+                // to another visit, later edits, or a newer write.
+                if (!stillCurrentSnapshot()) {
+                    return { stale: true };
+                }
+                if (isMountedRef.current) {
+                    dispatch(emrActions.saveError(apiError.message || 'Failed to load EMR'));
+                }
+                throw error;
+            }
+            const currentAccess = getVisitReadAccess(accessKey);
+            if (!stillCurrentVisit()) return { stale: true };
+            if (entry.accessGeneration !== currentAccess.generation) {
+                return currentAccess.status === null ? { stale: true } : retainReadDenial(currentAccess.status);
+            }
+            if (currentAccess.status !== null) {
+                // A 404 can mean either an absent EMR or inaccessible/missing
+                // visit. After a denial it is not authorization to create an
+                // empty document. Only a new, canonical 200 for this identity
+                // can lift the denial; fallback/cache results cannot.
+                if (!stillCurrentSnapshot() || entry.verifiedRecord !== result || !isEmrRecord(result)
+                    || !(Number(result.id) > 0 && Number(result.row_version) > 0)
+                    || String(result.visit_id) !== String(visitId)
+                    || (expectedPatientId !== null && Number(result.patient_id) !== expectedPatientId)
+                    || (canUseCache && emrCache.get(cacheKey) !== entry)) {
+                    return retainReadDenial(currentAccess.status);
+                }
+                visitReadAccess.set(accessKey, { ...currentAccess, status: null });
+                if (canUseCache) {
+                    emrCache.set(cacheKey, { data: result, promise: null });
+                }
+            }
+            // A different cache key for this visit may still be quarantined
+            // after a successful recheck in another specialty/editor.
+            if (canUseCache && emrCache.get(cacheKey)?.requiresRevalidation) return { stale: true };
+            return applySnapshot(result);
+        };
         // EMRCACHE-FE-001: without an authenticated principal the cache is
         // bypassed entirely (no reads, no writes) — anonymous state must
         // never serve or persist clinical records.
         const cachedEntry = canUseCache ? emrCache.get(cacheKey) : undefined;
-        if (!forceRefresh && !writeAccessDeniedRef.current && cachedEntry?.data) {
+        if (readAccess.status === null && !forceRefresh && !writeAccessDeniedRef.current && cachedEntry?.data && !cachedEntry.requiresRevalidation) {
             if (stillCurrentVisit()) {
                 dispatch(emrActions.load(cachedEntry.data));
             }
             return cachedEntry.data;
         }
-        if (cachedEntry?.promise) {
-            return applySnapshot(await cachedEntry.promise);
+        if (cachedEntry?.promise && cachedEntry.accessGeneration === readAccess.generation) {
+            return consumeLoadPromise(cachedEntry.promise, cachedEntry);
         }
 
-        const pendingEntry = { data: cachedEntry?.data || null, promise: null as Promise<unknown> | null };
+        const pendingEntry: LoadEntry = {
+            // Do not restore a quarantined snapshot through the 404/finally
+            // path; revalidation must establish a fresh authoritative record.
+            data: readAccess.status !== null || cachedEntry?.requiresRevalidation ? null : cachedEntry?.data || null,
+            promise: null,
+            accessGeneration: readAccess.generation,
+        };
         const loadPromise = (async () => {
             try {
-                const response = await apiClient.get(`/v2/emr/${visitId}`, {
-                    silent: true,
-                    validateStatus: (status) => status === 404 || (status >= 200 && status < 300),
-                });
+                const path = `/v2/emr/${visitId}`;
+                const config: AuthSessionRequestConfig = buildEMRReadRequestConfig(
+                    cacheSessionGeneration,
+                    () => apiClient.getUri({ url: path }),
+                    typeof window === 'undefined' ? undefined : window.location.origin,
+                );
+                const response = await apiClient.get(path, config);
 
+                if (getAuthSessionGeneration() !== cacheSessionGeneration
+                    || getCachePrincipal() !== cachePrincipal) return { stale: true };
                 const currentEntry = emrCache.get(cacheKey);
+                const currentAccess = getVisitReadAccess(accessKey);
+                if (currentAccess.generation !== pendingEntry.accessGeneration) return { stale: true };
                 // Prefer a newer write that has already replaced this GET.
                 if (canUseCache && currentEntry && currentEntry !== pendingEntry) {
-                    return !currentEntry.promise && currentEntry.data ? currentEntry.data : { stale: true };
+                    return !currentEntry.promise && currentEntry.data && !currentEntry.requiresRevalidation
+                        ? currentEntry.data : { stale: true };
                 }
                 if (response.status === 404) {
                     logger.info('[FIX:EMR404] EMR not found, initializing empty draft', {
@@ -348,44 +482,16 @@ export function useEMR(
                     ...response.data,
                     data: normalizeEMRData(response.data?.data, specialty),
                 };
-                if (canUseCache && currentEntry === pendingEntry && getCachePrincipal() === cachePrincipal) {
+                if (response.status === 200) pendingEntry.verifiedRecord = normalizedEmr;
+                if (currentAccess.status === null && canUseCache && currentEntry === pendingEntry && getCachePrincipal() === cachePrincipal) {
                     emrCache.set(cacheKey, { data: normalizedEmr, promise: null });
                 }
                 return normalizedEmr;
             } catch (error) {
-                const apiError = toEMRApiError(error);
                 if (emrCache.get(cacheKey) === pendingEntry) emrCache.delete(cacheKey);
-                if (isAccessDenied(apiError)) {
-                    // RETRO-3930-01 (post-merge review of PR 3930): a 403 that
-                    // belongs to a PREVIOUS visit must not lock or error the
-                    // current visit's editor — guard the denial with the
-                    // request identity, like the success path.
-                    if (!stillCurrentVisit()) {
-                        logger.warn('[FIX:EMR403] stale load denial dropped: visit switched before the rejection arrived', {
-                            visitId,
-                            specialty,
-                            status: apiError?.response?.status,
-                        });
-                        return {
-                            accessDenied: true,
-                            status: apiError?.response?.status,
-                            message: getAccessDeniedMessage(apiError),
-                            stale: true,
-                        };
-                    }
-                    emrCache.delete(cacheKey);
-                    return handleAccessDenied('loadEMR', apiError);
-                }
-
-                logger.error('Failed to load EMR:', error);
-                // Ignore recoverable failures after the editor has moved on
-                // to another visit, later edits, or a newer write.
-                if (!stillCurrentSnapshot()) {
-                    return { stale: true };
-                }
-                if (isMountedRef.current) {
-                    dispatch(emrActions.saveError(apiError.message || 'Failed to load EMR'));
-                }
+                // Keep the shared transport outcome independent of the
+                // starter's lifecycle. A reopened editor may still be waiting
+                // on this exact GET after the starter has unmounted.
                 throw error;
             }
         })();
@@ -396,17 +502,19 @@ export function useEMR(
         }
 
         try {
-            return applySnapshot(await loadPromise);
+            return await consumeLoadPromise(loadPromise, pendingEntry);
         } finally {
             const currentEntry = emrCache.get(cacheKey);
             if (currentEntry?.promise === loadPromise) {
                 emrCache.set(cacheKey, {
-                    data: currentEntry.data || null,
+                    data: getVisitReadAccess(accessKey).status !== null
+                        || getVisitReadAccess(accessKey).generation !== pendingEntry.accessGeneration
+                        ? null : currentEntry.data || null,
                     promise: null,
                 });
             }
         }
-    }, [cacheKey, cachePrincipal, canUseCache, clearPatientContextChanged, clearServerFinalized, expectedPatientId, handleAccessDenied, handlePatientContextChanged, specialty, visitId]);
+    }, [accessKey, cacheKey, cachePrincipal, cacheSessionGeneration, canUseCache, clearPatientContextChanged, clearServerFinalized, expectedPatientId, handleAccessDenied, handlePatientContextChanged, retainReadDenial, specialty, visitId]);
 
     // =========================================================================
     // SAVE EMR
@@ -414,10 +522,13 @@ export function useEMR(
     const saveEMR = useCallback(async (options: Record<string, unknown> = {}) => {
         const { isDraft = true, force = false } = options;
         const epoch = visitEpochRef.current;
-        if (visitIdentityRef.current !== visitId || patientIdentityRef.current !== expectedPatientId
+        if (getAuthSessionGeneration() !== cacheSessionGeneration
+            || sessionIdentityRef.current !== cacheSessionGeneration
+            || visitIdentityRef.current !== visitId || patientIdentityRef.current !== expectedPatientId
             || draftSaveEpochRef.current === epoch) return null;
 
-        if (writeAccessDeniedRef.current) {
+        const writeAccess = getVisitReadAccess(accessKey);
+        if (writeAccessDeniedRef.current || writeAccess.status !== null) {
             logger.info('[FIX:EMR403] saveEMR skipped because access was already denied', {
                 visitId,
                 specialty,
@@ -433,7 +544,10 @@ export function useEMR(
         documentGenerationRef.current += 1;
         dispatch(emrActions.saveStart());
         const stillCurrentVisit = () => isMountedRef.current && visitEpochRef.current === epoch
-            && getCachePrincipal() === cachePrincipal;
+            && getCachePrincipal() === cachePrincipal && getAuthSessionGeneration() === cacheSessionGeneration;
+        const stillAuthorizedWrite = () => stillCurrentVisit()
+            && getVisitReadAccess(accessKey).generation === writeAccess.generation
+            && getVisitReadAccess(accessKey).status === null;
 
         try {
             const payload = {
@@ -446,19 +560,20 @@ export function useEMR(
                 ...(expectedPatientId !== null && { expected_patient_id: expectedPatientId }),
             };
 
-            const response = await apiClient.post(`/v2/emr/${visitId}`, payload);
+            const config: AuthSessionRequestConfig = { expectedAuthSessionGeneration: cacheSessionGeneration };
+            const response = await apiClient.post(`/v2/emr/${visitId}`, payload, config);
             // EMRCACHE-FE-002: refresh the cache with the authoritative
             // server record so a remount shows the saved content/version.
-            if (canUseCache && stillCurrentVisit()) {
+            if (canUseCache && stillAuthorizedWrite()) {
                 emrCache.set(cacheKey, {
                     data: { ...response.data, data: normalizeEMRData(response.data?.data, specialty) },
                     promise: null,
                 });
             }
-            if (stillCurrentVisit()) {
+            if (stillAuthorizedWrite()) {
                 dispatch(emrActions.saveSuccess(response.data));
             }
-            return stillCurrentVisit() ? response.data : null;
+            return stillAuthorizedWrite() ? response.data : null;
         } catch (error) {
             const apiError = toEMRApiError(error);
             if (isAccessDenied(apiError)) {
@@ -479,6 +594,7 @@ export function useEMR(
                 }
                 return handleAccessDenied('saveEMR', apiError);
             }
+            if (!stillAuthorizedWrite()) return null;
 
             // Check for conflict (409)
             if (apiError.response?.status === 409) {
@@ -543,15 +659,18 @@ export function useEMR(
         } finally {
             if (draftSaveEpochRef.current === epoch) draftSaveEpochRef.current = null;
         }
-    }, [cacheKey, cachePrincipal, canUseCache, expectedPatientId, handleAccessDenied, specialty, visitId, markServerFinalized]);
+    }, [accessKey, cacheKey, cachePrincipal, cacheSessionGeneration, canUseCache, expectedPatientId, handleAccessDenied, specialty, visitId, markServerFinalized]);
 
     // =========================================================================
     // SIGN EMR
     // =========================================================================
     const signEMR = useCallback(async (options: { rowVersion?: number; data?: Record<string, unknown> } = {}) => {
-        if (visitIdentityRef.current !== visitId || patientIdentityRef.current !== expectedPatientId
+        if (getAuthSessionGeneration() !== cacheSessionGeneration
+            || sessionIdentityRef.current !== cacheSessionGeneration
+            || visitIdentityRef.current !== visitId || patientIdentityRef.current !== expectedPatientId
             || draftSaveEpochRef.current === visitEpochRef.current) return null;
-        if (writeAccessDeniedRef.current) {
+        const writeAccess = getVisitReadAccess(accessKey);
+        if (writeAccessDeniedRef.current || writeAccess.status !== null) {
             logger.info('[FIX:EMR403] signEMR skipped because access was already denied', {
                 visitId,
                 specialty,
@@ -567,7 +686,10 @@ export function useEMR(
         dispatch(emrActions.saveStart());
         const epoch = visitEpochRef.current;
         const stillCurrentVisit = () => isMountedRef.current && visitEpochRef.current === epoch
-            && getCachePrincipal() === cachePrincipal;
+            && getCachePrincipal() === cachePrincipal && getAuthSessionGeneration() === cacheSessionGeneration;
+        const stillAuthorizedWrite = () => stillCurrentVisit()
+            && getVisitReadAccess(accessKey).generation === writeAccess.generation
+            && getVisitReadAccess(accessKey).status === null;
 
         try {
             const payload = {
@@ -576,18 +698,19 @@ export function useEMR(
                 client_session_id: clientSessionId.current,
             };
 
-            const response = await apiClient.post(`/v2/emr/${visitId}/sign`, payload);
+            const config: AuthSessionRequestConfig = { expectedAuthSessionGeneration: cacheSessionGeneration };
+            const response = await apiClient.post(`/v2/emr/${visitId}/sign`, payload, config);
             // EMRCACHE-FE-002: keep the cache in sync with the signed record.
-            if (canUseCache && stillCurrentVisit()) {
+            if (canUseCache && stillAuthorizedWrite()) {
                 emrCache.set(cacheKey, {
                     data: { ...response.data, data: normalizeEMRData(response.data?.data, specialty) },
                     promise: null,
                 });
             }
-            if (stillCurrentVisit()) {
+            if (stillAuthorizedWrite()) {
                 dispatch(emrActions.saveSuccess(response.data));
             }
-            return stillCurrentVisit() ? response.data : null;
+            return stillAuthorizedWrite() ? response.data : null;
         } catch (error) {
             const apiError = toEMRApiError(error);
             if (isAccessDenied(apiError)) {
@@ -609,6 +732,7 @@ export function useEMR(
                 }
                 return handleAccessDenied('signEMR', apiError);
             }
+            if (!stillAuthorizedWrite()) return null;
 
             if (apiError.response?.status === 409) {
                 const conflictData = (apiError.response.data?.detail || apiError.response.data) as {
@@ -646,13 +770,15 @@ export function useEMR(
             dispatch(emrActions.saveError(apiError.message || 'Ошибка подписания'));
             throw error;
         }
-    }, [cacheKey, cachePrincipal, canUseCache, expectedPatientId, handleAccessDenied, specialty, visitId, markServerFinalized]);
+    }, [accessKey, cacheKey, cachePrincipal, cacheSessionGeneration, canUseCache, expectedPatientId, handleAccessDenied, specialty, visitId, markServerFinalized]);
 
     // =========================================================================
     // AMEND EMR
     // =========================================================================
     const amendEMR = useCallback(async (reason: string, options: { data?: Record<string, unknown> } = {}) => {
-        if (visitIdentityRef.current !== visitId || patientIdentityRef.current !== expectedPatientId
+        if (getAuthSessionGeneration() !== cacheSessionGeneration
+            || sessionIdentityRef.current !== cacheSessionGeneration
+            || visitIdentityRef.current !== visitId || patientIdentityRef.current !== expectedPatientId
             || draftSaveEpochRef.current === visitEpochRef.current) return null;
         if (!reason || reason.trim().length < 10) {
             const error = 'Причина поправки должна быть не менее 10 символов';
@@ -660,7 +786,8 @@ export function useEMR(
             return { error };
         }
 
-        if (writeAccessDeniedRef.current) {
+        const writeAccess = getVisitReadAccess(accessKey);
+        if (writeAccessDeniedRef.current || writeAccess.status !== null) {
             logger.info('[FIX:EMR403] amendEMR skipped because access was already denied', {
                 visitId,
                 specialty,
@@ -676,7 +803,10 @@ export function useEMR(
         dispatch(emrActions.saveStart());
         const epoch = visitEpochRef.current;
         const stillCurrentVisit = () => isMountedRef.current && visitEpochRef.current === epoch
-            && getCachePrincipal() === cachePrincipal;
+            && getCachePrincipal() === cachePrincipal && getAuthSessionGeneration() === cacheSessionGeneration;
+        const stillAuthorizedWrite = () => stillCurrentVisit()
+            && getVisitReadAccess(accessKey).generation === writeAccess.generation
+            && getVisitReadAccess(accessKey).status === null;
 
         try {
             const payload = {
@@ -686,21 +816,22 @@ export function useEMR(
                 row_version: stateRef.current.rowVersion,
             };
 
-            const response = await apiClient.post(`/v2/emr/${visitId}/amend`, payload);
+            const config: AuthSessionRequestConfig = { expectedAuthSessionGeneration: cacheSessionGeneration };
+            const response = await apiClient.post(`/v2/emr/${visitId}/amend`, payload, config);
             // EMRCACHE-FE-002: keep the cache in sync with the amended record.
-            if (canUseCache && stillCurrentVisit()) {
+            if (canUseCache && stillAuthorizedWrite()) {
                 emrCache.set(cacheKey, {
                     data: { ...response.data, data: normalizeEMRData(response.data?.data, specialty) },
                     promise: null,
                 });
             }
-            if (stillCurrentVisit()) {
+            if (stillAuthorizedWrite()) {
                 // RETRO-4007-01: the reasoned amendment landed — the amended
                 // server record supersedes the stale-local window.
                 clearServerFinalized();
                 dispatch(emrActions.load({ ...response.data, data: normalizeEMRData(response.data?.data, specialty) }));
             }
-            return stillCurrentVisit() ? response.data : null;
+            return stillAuthorizedWrite() ? response.data : null;
         } catch (error) {
             const apiError = toEMRApiError(error);
             if (isAccessDenied(apiError)) {
@@ -721,6 +852,7 @@ export function useEMR(
                 }
                 return handleAccessDenied('amendEMR', apiError);
             }
+            if (!stillAuthorizedWrite()) return null;
 
             if (!stillCurrentVisit()) {
                 // RETRO-3930-01: late failure of a previous visit — no stale
@@ -738,7 +870,7 @@ export function useEMR(
             dispatch(emrActions.saveError(apiError.message || 'Ошибка внесения поправки'));
             throw error;
         }
-    }, [cacheKey, cachePrincipal, canUseCache, expectedPatientId, handleAccessDenied, specialty, visitId, clearServerFinalized]);
+    }, [accessKey, cacheKey, cachePrincipal, cacheSessionGeneration, canUseCache, expectedPatientId, handleAccessDenied, specialty, visitId, clearServerFinalized]);
 
     // =========================================================================
     // CONFLICT RESOLUTION
@@ -751,31 +883,35 @@ export function useEMR(
     // FIELD SETTERS
     // =========================================================================
     const setField = useCallback((field: string, value: unknown, source?: Record<string, unknown>) => {
-        if (writeAccessDeniedRef.current) return;
+        if (getAuthSessionGeneration() !== cacheSessionGeneration || sessionIdentityRef.current !== cacheSessionGeneration
+            || writeAccessDeniedRef.current || getVisitReadAccess(accessKey).status !== null) return;
         documentGenerationRef.current += 1;
         dispatch(emrActions.setField(field, value, source));
-    }, []);
+    }, [accessKey, cacheSessionGeneration]);
 
     const setNestedField = useCallback((path: string, value: unknown) => {
-        if (writeAccessDeniedRef.current) return;
+        if (getAuthSessionGeneration() !== cacheSessionGeneration || sessionIdentityRef.current !== cacheSessionGeneration
+            || writeAccessDeniedRef.current || getVisitReadAccess(accessKey).status !== null) return;
         documentGenerationRef.current += 1;
         dispatch(emrActions.setNestedField(path, value));
-    }, []);
+    }, [accessKey, cacheSessionGeneration]);
 
     // =========================================================================
     // UNDO/REDO
     // =========================================================================
     const undo = useCallback(() => {
-        if (writeAccessDeniedRef.current) return;
+        if (getAuthSessionGeneration() !== cacheSessionGeneration || sessionIdentityRef.current !== cacheSessionGeneration
+            || writeAccessDeniedRef.current || getVisitReadAccess(accessKey).status !== null) return;
         documentGenerationRef.current += 1;
         dispatch(emrActions.undo());
-    }, []);
+    }, [accessKey, cacheSessionGeneration]);
 
     const redo = useCallback(() => {
-        if (writeAccessDeniedRef.current) return;
+        if (getAuthSessionGeneration() !== cacheSessionGeneration || sessionIdentityRef.current !== cacheSessionGeneration
+            || writeAccessDeniedRef.current || getVisitReadAccess(accessKey).status !== null) return;
         documentGenerationRef.current += 1;
         dispatch(emrActions.redo());
-    }, []);
+    }, [accessKey, cacheSessionGeneration]);
 
     const canUndo = state.history.length > 0;
     const canRedo = state.future.length > 0;
@@ -804,34 +940,36 @@ export function useEMR(
     // =========================================================================
     // RETURN
     // =========================================================================
+    const currentSessionState = sessionIdentityRef.current === cacheSessionGeneration;
+    const visibleState = currentSessionState ? state : initialState;
     return {
         // State
-        emr: state.emr,
-        data: state.data,
-        version: state.version,
-        rowVersion: state.rowVersion,
-        status: state.status,
-        isDirty: state.isDirty,
-        lastSaved: state.lastSaved,
-        conflict: state.conflict,
-        error: state.error,
-        accessDenied: writeAccessDenied,
-        patientContextChanged,
+        emr: visibleState.emr,
+        data: visibleState.data,
+        version: visibleState.version,
+        rowVersion: visibleState.rowVersion,
+        status: visibleState.status,
+        isDirty: visibleState.isDirty,
+        lastSaved: visibleState.lastSaved,
+        conflict: visibleState.conflict,
+        error: visibleState.error,
+        accessDenied: !currentSessionState || writeAccessDenied || getVisitReadAccess(accessKey).status !== null,
+        patientContextChanged: currentSessionState && patientContextChanged,
         // RETRO-4007-01: the record was finalized (signed/amended) on the
         // server while the local editor still held the stale in_progress
         // draft — the amendment affordance must open for this window
         // (cleared by a reload/amendment/visit switch/specialty change).
-        serverFinalized,
+        serverFinalized: currentSessionState && serverFinalized,
 
         // Computed
-        isLoading: state.status === 'loading',
-        isSaving: state.status === 'saving',
-        hasConflict: state.status === 'conflict',
-        isSigned: state.emr?.status === 'signed',
-        isAmended: state.emr?.status === 'amended',
-        canUndo,
-        canUndoTreatmentInsertion,
-        canRedo,
+        isLoading: visibleState.status === 'loading',
+        isSaving: visibleState.status === 'saving',
+        hasConflict: visibleState.status === 'conflict',
+        isSigned: visibleState.emr?.status === 'signed',
+        isAmended: visibleState.emr?.status === 'amended',
+        canUndo: currentSessionState && canUndo,
+        canUndoTreatmentInsertion: currentSessionState && canUndoTreatmentInsertion,
+        canRedo: currentSessionState && canRedo,
 
         // Actions
         loadEMR,
