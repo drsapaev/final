@@ -72,41 +72,41 @@
       "id": "runtime_origin_resolution",
       "title": "frontend runtime API/WS origin resolution",
       "terms": ["runtime", "api", "ws", "websocket", "origin", "baseurl", "buildwsurl", "buildapiurl"],
-      "canonical_anchors": ["frontend/src/api/runtime.js", "frontend/src/api/ws.js", "frontend/src/api/__tests__/runtime.test.js"],
-      "first_touch": ["frontend/src/api/runtime.js"],
-      "verification": ["frontend/src/api/__tests__/runtime.test.js", "frontend/src/contexts/__tests__/NotificationWebSocketContext.test.jsx"]
+      "canonical_anchors": ["frontend/src/api/runtime.ts", "frontend/src/api/ws.ts", "frontend/src/api/__tests__/runtime.test.ts"],
+      "first_touch": ["frontend/src/api/runtime.ts"],
+      "verification": ["frontend/src/api/__tests__/runtime.test.ts", "frontend/src/contexts/__tests__/NotificationWebSocketContext.test.tsx"]
     },
     {
       "id": "registrar_payment_status",
       "title": "registrar payment/status persistence ownership",
       "terms": ["registrar", "payment", "status", "billing", "persistence", "receipt", "cashier"],
-      "canonical_anchors": ["backend/app/services/billing_service.py", "backend/app/services/billing_api_service.py", "backend/app/models/billing.py", "backend/app/models/payment.py", "frontend/src/api/registrarBatch.js", "frontend/src/services/panelPrint.js"],
+      "canonical_anchors": ["backend/app/services/billing_service.py", "backend/app/services/billing_api_service.py", "backend/app/models/billing.py", "backend/app/models/payment.py", "frontend/src/api/registrarBatch.ts", "frontend/src/services/panelPrint.ts"],
       "first_touch": ["backend/app/services/billing_service.py", "backend/app/services/billing_api_service.py", "backend/app/models/payment.py"],
-      "verification": ["backend/tests/unit/test_billing_api_service.py", "backend/tests/unit/test_billing_service_timezone.py", "backend/tests/integration/test_payment_init_e2e.py", "frontend/src/services/__tests__/panelPrint.test.js"]
+      "verification": ["backend/tests/unit/test_billing_api_service.py", "backend/tests/unit/test_billing_service_timezone.py", "backend/tests/integration/test_payment_init_e2e.py", "frontend/src/services/__tests__/panelPrint.test.ts"]
     },
     {
       "id": "queue_identity_fairness",
       "title": "queue identity/fairness ownership",
       "terms": ["queue", "identity", "fairness", "specialist", "doctor", "doctor.id", "profile", "queue_time"],
-      "canonical_anchors": ["backend/app/services/queue_service.py", "backend/app/services/queue_domain_service.py", "backend/app/models/online_queue.py", "backend/app/schemas/queue.py", "frontend/src/api/queue.js", "frontend/src/services/queue.js"],
+      "canonical_anchors": ["backend/app/services/queue_service.py", "backend/app/services/queue_domain_service.py", "backend/app/models/online_queue.py", "backend/app/schemas/queue.py", "frontend/src/api/queue.ts", "frontend/src/services/queue.ts"],
       "first_touch": ["backend/app/services/queue_service.py", "backend/app/models/online_queue.py"],
-      "verification": ["backend/tests/unit/test_queue_api_service.py", "backend/tests/unit/test_queue_domain_service.py", "backend/tests/unit/test_online_queue_new_service.py", "frontend/src/api/__tests__/queue.test.js"]
+      "verification": ["backend/tests/unit/test_queue_api_service.py", "backend/tests/unit/test_queue_domain_service.py", "backend/tests/unit/test_online_queue_new_service.py", "frontend/src/api/__tests__/queue.test.ts"]
     },
     {
       "id": "telegram_token_security_storage",
       "title": "Telegram token/security/storage ownership",
       "terms": ["telegram", "token", "security", "storage", "webhook", "staff", "link", "single-use"],
-      "canonical_anchors": ["backend/app/models/telegram_config.py", "backend/app/api/v1/endpoints/admin_telegram.py", "backend/app/api/v1/endpoints/telegram_webhook.py", "backend/tests/unit/test_telegram_webhook_security.py", "frontend/src/components/TelegramManager.jsx"],
-      "first_touch": ["backend/app/models/telegram_config.py", "backend/alembic/versions", "backend/app/api/v1/endpoints/admin_telegram.py", "backend/app/api/v1/endpoints/telegram_webhook.py"],
-      "verification": ["backend/tests/unit/test_telegram_webhook_security.py", "backend/tests/unit/test_telegram_bot_management_api_service.py", "frontend/src/__tests__/telegramMiniAppDeepLinkGuardrails.test.js"]
+      "canonical_anchors": ["backend/app/models/telegram_config.py", "backend/app/services/telegram_token_store.py", "backend/app/api/v1/endpoints/telegram_webhook/_routes.py", "backend/tests/unit/test_telegram_webhook_security.py", "frontend/src/components/TelegramManager.tsx"],
+      "first_touch": ["backend/app/models/telegram_config.py", "backend/alembic/versions", "backend/app/services/telegram_token_store.py", "backend/app/api/v1/endpoints/telegram_webhook/_routes.py"],
+      "verification": ["backend/tests/unit/test_telegram_webhook_security.py", "backend/tests/unit/test_telegram_bot_management_api_service.py", "frontend/src/__tests__/telegramMiniAppDeepLinkGuardrails.test.ts"]
     },
     {
       "id": "notification_catalog_anti_noise",
       "title": "notification catalog/settings/anti-noise ownership",
       "terms": ["notification", "preferences", "mute", "snooze", "dnd", "anti-noise", "catalog", "settings", "policy"],
-      "canonical_anchors": ["backend/app/models/notification.py", "backend/app/schemas/notification.py", "backend/app/services/notifications.py", "backend/app/services/notifications_api_service.py", "frontend/src/api/services.js", "frontend/src/contexts/NotificationCenterContext.jsx", "frontend/src/components/notifications/RoleNotificationCenter.jsx"],
-      "first_touch": ["backend/app/services/notifications.py", "backend/app/services/notifications_api_service.py", "backend/app/schemas/notification.py"],
-      "verification": ["backend/tests/unit/test_notification_platform_contract.py", "backend/tests/unit/test_notification_endpoint_inventory.py", "backend/tests/integration/test_notification_catalog_slice1.py", "frontend/src/__tests__/notificationGuardrails.test.js", "frontend/src/api/__tests__/services.notifications.test.js"]
+      "canonical_anchors": ["backend/app/models/notification.py", "backend/app/schemas/notification.py", "backend/app/services/notifications.py", "backend/app/services/notification_platform_service.py", "frontend/src/api/services.ts", "frontend/src/contexts/NotificationCenterContext.tsx", "frontend/src/components/notifications/RoleNotificationCenter.tsx"],
+      "first_touch": ["backend/app/services/notifications.py", "backend/app/services/notification_platform_service.py", "backend/app/schemas/notification.py"],
+      "verification": ["backend/tests/unit/test_notification_platform_contract.py", "backend/tests/unit/test_notification_endpoint_inventory.py", "backend/tests/integration/test_notification_catalog_slice1.py", "frontend/src/__tests__/notificationGuardrails.test.ts", "frontend/src/api/__tests__/services.notifications.test.ts"]
     },
     {
       "id": "alembic_migration_ownership",
@@ -120,23 +120,23 @@
       "id": "route_registry_ssot",
       "title": "route registry SSOT",
       "terms": ["route", "routing", "registry", "alias", "guard", "rbac"],
-      "canonical_anchors": ["frontend/src/routing/routeRegistry.js", "frontend/src/routing/routeSelectors.js", "frontend/src/routing/routeGuards.jsx"],
-      "first_touch": ["frontend/src/routing/routeRegistry.js"],
-      "verification": ["frontend/src/routing/__tests__/routeContract.test.js", "frontend/src/routing/__tests__/routeOwnershipEnforcement.test.js"]
+      "canonical_anchors": ["frontend/src/routing/routeRegistry.ts", "frontend/src/routing/routeSelectors.ts", "frontend/src/routing/routeGuards.tsx"],
+      "first_touch": ["frontend/src/routing/routeRegistry.ts"],
+      "verification": ["frontend/src/routing/__tests__/routeContract.test.ts", "frontend/src/routing/__tests__/routeOwnershipEnforcement.test.ts"]
     },
     {
       "id": "emr_lab_ownership",
       "title": "EMR/lab ownership",
       "terms": ["emr", "lab", "clinical", "report", "diagnostic", "template"],
-      "canonical_anchors": ["backend/app/services/emr_v2_service.py", "backend/app/services/lab_reporting_service.py", "backend/app/services/lab_api_service.py", "frontend/src/api/labReporting.js"],
+      "canonical_anchors": ["backend/app/services/emr_v2_service.py", "backend/app/services/lab_reporting_service.py", "backend/app/services/lab_api_service.py", "frontend/src/api/labReporting.ts"],
       "first_touch": ["backend/app/services/emr_v2_service.py", "backend/app/services/lab_reporting_service.py"],
-      "verification": ["backend/tests/unit/test_emr_v2_service.py", "backend/tests/unit/test_lab_reporting_service.py"]
+      "verification": ["backend/tests/unit/test_emr_v2_lifecycle_guards.py", "backend/tests/unit/test_lab_reporting_service.py"]
     },
     {
       "id": "service_catalog_truth",
       "title": "service catalog truth",
       "terms": ["service", "catalog", "price", "code", "mapping", "truth"],
-      "canonical_anchors": ["backend/app/models/service.py", "backend/app/schemas/service.py", "backend/app/services/services_api_service.py", "backend/app/services/service_mapping.py", "frontend/src/api/services.js", "frontend/src/utils/serviceCodeResolver.js"],
+      "canonical_anchors": ["backend/app/models/service.py", "backend/app/schemas/service.py", "backend/app/services/services_api_service.py", "backend/app/services/service_mapping.py", "frontend/src/api/services.ts", "frontend/src/utils/serviceCodeResolver.ts"],
       "first_touch": ["backend/app/services/services_api_service.py", "backend/app/models/service.py"],
       "verification": ["backend/tests/unit/test_service_repository_boundary.py", "backend/tests/unit/test_services_router_service_wiring.py", "backend/tests/integration/test_admin_service_code_prefix_consistency.py"]
     }

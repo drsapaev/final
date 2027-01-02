@@ -39,7 +39,7 @@ def update_status(
     commit: str | None = None,
     document_count: int | None = None,
     smoke_query: str = "Where is runtime API/WS origin resolution implemented on the frontend?",
-    smoke_result: str = "frontend/src/api/runtime.js",
+    smoke_result: str = "frontend/src/api/runtime.ts",
 ) -> None:
     root = root or repo_root()
     commit = commit or git_commit(root)
@@ -92,7 +92,7 @@ def main() -> int:
     parser.add_argument("--commit", default=None)
     parser.add_argument("--document-count", type=int, default=None)
     parser.add_argument("--smoke-query", default="Where is runtime API/WS origin resolution implemented on the frontend?")
-    parser.add_argument("--smoke-result", default="frontend/src/api/runtime.js")
+    parser.add_argument("--smoke-result", default="frontend/src/api/runtime.ts")
     args = parser.parse_args()
 
     update_status(

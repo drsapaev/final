@@ -7,6 +7,7 @@ Compact router for durable ownership decisions and confirmed failure patterns. K
 - Backend services own payment, queue, authorization, clinical, lab, notification, Telegram-security, and persistence behavior. Frontend code presents API-owned decisions unless an explicit read-model contract says otherwise.
 - Database truth is SQLAlchemy model + schema contract + Alembic revision + validation/tests. Route truth starts at `frontend/src/routing/routeRegistry.ts`; role truth starts at `backend/app/models/role_permission.py`.
 - Queue identity/fairness follows profile → specialist/doctor mapping → backend queue ordering → API contract → presentation. Keep payment and visit/queue statuses separate.
+- For [QR edits](../QR_EDITING_RULES.md), resolve the original entry in `frontend/src/components/wizard/wizardUtils.ts`. Use `PUT /api/v1/queue/online-entry/{entry_id}/full-update`. A failed update must not fall through to cart creation. Check `backend/tests/integration/test_qr_queue_full_update.py` before changing ticket identity or timing.
 - Telegram token storage/security is model → migration → expiry/single-use service behavior → Bot API/UI. Bot UX does not own storage.
 - Notification types and delivery semantics start at the catalog/producer and user preference policy; consumers do not invent event types.
 
@@ -20,7 +21,7 @@ Compact router for durable ownership decisions and confirmed failure patterns. K
 ## Local runtime contour
 
 - Manual local development uses PostgreSQL `clinic_dev`, an explicit PostgreSQL `DATABASE_URL`, and confirmed reset/seed flags; do not rely on SQLite fallbacks. Local 2FA bypass flags are manual smoke aids only, never production-like configuration. See [PostgreSQL dev database](../dev/POSTGRES_DEV_DATABASE.md) and [local onboarding](../runbooks/LOCAL_DEV_ONBOARDING.md).
-- WSL staging is a separate Compose project/database with synthetic fixtures only. Run `Preflight` before build and use `Session` for the full long-running validation; skipped PG cases are not success, image/mount identity is not served-revision proof, and uptime reset alone does not prove OOM. See [session worktrees](../runbooks/AGENT_SESSION_WORKTREES.md) and [WSL staging session](../runbooks/WSL_STAGING_SESSION.md).
+- Run release staging in a fresh task at the candidate SHA in the published Codex Cloud `final` environment. Clinic WSL fallback requires explicit operator approval. Use a disposable Compose project with synthetic data and verify teardown. See [staging validation](../runbooks/STAGING_VALIDATION.md). For an approved WSL run, use a separate database. Run `Preflight` before build and use `Session` for the full long-running validation; skipped PG cases are not success, image/mount identity is not served-revision proof, and uptime reset alone does not prove OOM. See [session worktrees](../runbooks/AGENT_SESSION_WORKTREES.md) and [WSL staging session](../runbooks/WSL_STAGING_SESSION.md).
 
 ## DevBrain routing
 

@@ -15,7 +15,7 @@ from source_catalog import repo_root, source_records
 
 
 SMOKE_QUERY = "Where is runtime API/WS origin resolution implemented on the frontend?"
-EXPECTED_TOP_PATH = "frontend/src/api/runtime.js"
+EXPECTED_TOP_PATH = "frontend/src/api/runtime.ts"
 REQUIRED_ANCHORS = {
     "AGENTS.md",
     "docs/devbrain/PROJECT_MEMORY.md",
