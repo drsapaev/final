@@ -1,4 +1,5 @@
-import { apiClient } from './client';
+import { apiClient, getAuthSessionGeneration } from './client';
+import { buildEMRReadRequestConfig } from './emrReadConfig';
 
 export type ClinicalSource = 'clinician' | 'patient_report' | 'legacy_verified';
 export type AllergyState = 'specific' | 'none_reported' | 'unknown' | 'not_checked';
@@ -123,8 +124,23 @@ export interface EMRWorkspaceData {
   current_laboratory?: WorkspaceLabValue[];
 }
 
+export const EMR_WORKSPACE_CONTEXT_MISMATCH = 'EMR_WORKSPACE_CONTEXT_MISMATCH';
+
 export function emrWorkspacePath(visitId: string | number) {
   return `/v2/emr/${visitId}/workspace`;
+}
+
+// A workspace or signed source must be read for the current authenticated
+// session. A 404 is a refusal here, not the empty-record case of useEMR.
+function workspaceReadConfig(path: string) {
+  return {
+    ...buildEMRReadRequestConfig(
+      getAuthSessionGeneration(),
+      () => apiClient.getUri({ url: path }),
+      typeof window === 'undefined' ? undefined : window.location.origin,
+    ),
+    validateStatus: (status: number) => status >= 200 && status < 300,
+  };
 }
 
 export async function getEMRWorkspace(
@@ -133,13 +149,14 @@ export async function getEMRWorkspace(
   signal?: AbortSignal,
   offset = 0,
 ): Promise<EMRWorkspaceData> {
-  const { data } = await apiClient.get<EMRWorkspaceData>(emrWorkspacePath(visitId), {
+  const path = emrWorkspacePath(visitId);
+  const { data } = await apiClient.get<EMRWorkspaceData>(path, {
+    ...workspaceReadConfig(path),
     params: { patient_id: patientId ?? undefined, offset },
     signal,
-    silent: true,
   });
   if (String(data?.visit?.id) !== String(visitId) || (patientId != null && String(data.patient?.id) !== String(patientId))) {
-    throw new Error('EMR workspace context mismatch');
+    throw Object.assign(new Error('EMR workspace context mismatch'), { code: EMR_WORKSPACE_CONTEXT_MISMATCH });
   }
   return data;
 }
@@ -169,9 +186,10 @@ export async function getClinicalHistory(visitId: number, patientId: number, id:
 export async function getWorkspaceHistoryDocument(
   visitId: number, patientId: number, sourceVisit: number, version: number,
 ): Promise<HistoryDocument> {
+  const path = `${emrWorkspacePath(visitId)}/history/${sourceVisit}/${version}`;
   const { data } = await apiClient.get<HistoryDocument>(
-    `${emrWorkspacePath(visitId)}/history/${sourceVisit}/${version}`,
-    { params: { patient_id: patientId }, silent: true },
+    path,
+    { ...workspaceReadConfig(path), params: { patient_id: patientId } },
   );
   return data;
 }

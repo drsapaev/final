@@ -1,11 +1,12 @@
 import { useMediaQuery } from '@/hooks/useMediaQuery';
 import { formatRegistrarDate, formatRegistrarDateTime } from '@/utils/dateUtils';
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
-  getEMRWorkspace, getWorkspaceHistoryDocument, transferVisitDate,
+  EMR_WORKSPACE_CONTEXT_MISMATCH, getEMRWorkspace, getWorkspaceHistoryDocument, transferVisitDate,
   type EMRWorkspaceData, type FollowUp, type HistoryDocument, type HistorySummary, type TransferField,
 } from '@/api/emrWorkspace';
 import { useTranslation } from '@/i18n/useTranslation';
+import type { HttpApiError } from '@/types/errors';
 import { echoAdultTteFacts, echoMeasurementFacts } from '@/utils/echoMeasurements';
 import { useLabReporting } from '@/hooks/useLabReporting';
 import { getEvaluationLabelKey } from '../../laboratory/utils/labReportNormalize';
@@ -17,6 +18,22 @@ import { LabTrendPanel } from './LabTrendPanel';
 
 const copyFields: TransferField[] = ['complaints', 'diagnosis', 'treatment', 'recommendations'];
 const followUpNotes = ['changes', 'actual_treatment', 'prior_plan_follow_through', 'new_results'] as const;
+
+// Unlike a transient page error, terminal access or visit-context refusal
+// invalidates the snapshot that authorized the earlier history selection.
+function isWorkspaceAccessRefusal(error: unknown, sourceRead = false): boolean {
+  const apiError = error as HttpApiError | null;
+  const status = apiError?.response?.status;
+  const detail = apiError?.response?.data?.detail;
+  const code = typeof detail === 'object' && detail !== null && 'code' in detail ? detail.code : undefined;
+  // Source endpoint checks both visits. Only the explicit missing-document
+  // code is source-local; a plain 404 cannot prove which visit failed.
+  return apiError?.code === EMR_WORKSPACE_CONTEXT_MISMATCH
+    || status === 401 || status === 403
+    || (status === 404 && (!sourceRead || code !== 'HISTORY_DOCUMENT_NOT_FOUND'))
+    || (status === 409 && code === 'PATIENT_CONTEXT_CHANGED');
+}
+
 
 export function FollowUpEditor({
   value, disabled, onChange, workspace,
@@ -215,20 +232,27 @@ export function WorkspaceSidePanel({
     snapshot: EMRWorkspaceData;
     items: HistorySummary[];
     hasMore?: boolean | undefined;
-    phase?: 'loading' | 'error';
+    phase?: 'loading' | 'error' | 'denied';
   }>();
   const [source, setSource] = useState<HistorySummary>();
+  const [selectionSnapshot, setSelectionSnapshot] = useState<EMRWorkspaceData>();
   const [version, setVersion] = useState('');
   const [document, setDocument] = useState<HistoryDocument>();
   const [historyStatus, setHistoryStatus] = useState<'loading' | 'error'>();
   const [transferLimit, setTransferLimit] = useState(false);
-  const [labDownloadFailed, setLabDownloadFailed] = useState(false);
+  const [labDownloadFailedFor, setLabDownloadFailedFor] = useState<EMRWorkspaceData>();
   const selectionRequest = useRef(0);
+  const currentWorkspace = useRef(workspace);
+  useLayoutEffect(() => {
+    currentWorkspace.current = workspace;
+    return () => { currentWorkspace.current = undefined; };
+  }, [workspace]);
   const labDownloadContext = useRef(0);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const historyDetailsRef = useRef<HTMLDetailsElement>(null);
   const currentMeasurements = measurements({ vitals: currentVitals ?? {}, echo: currentEcho ?? {} });
   const activePage = historyPage?.snapshot === workspace ? historyPage : undefined;
+  const workspaceDenied = activePage?.phase === 'denied';
   const hasMoreHistory = activePage?.hasMore ?? workspace?.has_more_history ?? false;
   const history = useMemo(() => {
     const firstPage = workspace?.history ?? [];
@@ -246,31 +270,58 @@ export function WorkspaceSidePanel({
     .filter(({ values }) => Object.values(values).some(Boolean));
   const hasCurrentMeasurements = Object.values(currentMeasurements).some(Boolean);
 
-  useEffect(() => () => { labDownloadContext.current += 1; }, []);
+  // A PDF completion belongs to the specific authorized workspace snapshot.
+  // Same-visit refresh, terminal refusal and unmount all retire that epoch.
+  useLayoutEffect(() => {
+    labDownloadContext.current += 1;
+    return () => { labDownloadContext.current += 1; };
+  }, [workspace, workspaceDenied]);
+
+  // A signed document selection belongs to the authorized workspace snapshot,
+  // not merely to its patient/visit key. On failure or replacement, hide it
+  // immediately in render and discard pending detail responses. Pagination
+  // uses the same snapshot and must not disturb the current selection.
+  useEffect(() => {
+    if (!selectionSnapshot || (selectionSnapshot === workspace && !workspaceDenied)) return;
+    selectionRequest.current += 1;
+    setSelectionSnapshot(undefined);
+    setSource(undefined);
+    setVersion('');
+    setDocument(undefined);
+    setHistoryStatus(undefined);
+    setTransferLimit(false);
+  }, [selectionSnapshot, workspace, workspaceDenied]);
 
   async function openLabReport(instanceId: number) {
+    if (!workspace || workspaceDenied) return;
     const context = labDownloadContext.current;
-    setLabDownloadFailed(false);
+    const stillCurrent = () => context === labDownloadContext.current && currentWorkspace.current === workspace;
+    setLabDownloadFailedFor(undefined);
     try {
       const blob = await labReporting.downloadPdf(instanceId);
-      if (context !== labDownloadContext.current) return;
+      if (!stillCurrent()) return;
       const url = URL.createObjectURL(blob);
       const link = window.document.createElement('a');
       link.href = url;
       link.download = `lab-${instanceId}.pdf`;
+      if (!stillCurrent()) {
+        URL.revokeObjectURL(url);
+        return;
+      }
       link.click();
       window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
     } catch {
-      if (context === labDownloadContext.current) setLabDownloadFailed(true);
+      if (stillCurrent()) setLabDownloadFailedFor(workspace);
     }
   }
 
   async function openHistory(item: HistorySummary, selectedVersion = item.version) {
-    if (!workspace) return;
+    if (!workspace || workspaceDenied) return;
     // A visit can also be opened from the separate measurement history.
     // Reveal the destination before rendering or focusing its document.
     if (historyDetailsRef.current) historyDetailsRef.current.open = true;
     const sequence = ++selectionRequest.current;
+    setSelectionSnapshot(workspace);
     setSource(item);
     setVersion(String(selectedVersion));
     setDocument(undefined);
@@ -283,13 +334,23 @@ export function WorkspaceSidePanel({
       setDocument(next);
       setHistoryStatus(undefined);
       headingRef.current?.focus();
-    } catch {
-      if (selectionRequest.current === sequence) setHistoryStatus('error');
+    } catch (error) {
+      // A refusal invalidates the whole still-current workspace, even if
+      // a newer source was selected within it while this request was pending.
+      // The replacement workspace must not inherit an older refusal.
+      if (isWorkspaceAccessRefusal(error, true)) {
+        if (currentWorkspace.current === workspace) {
+          selectionRequest.current += 1;
+          setHistoryPage({ snapshot: workspace, items: [], phase: 'denied' });
+        }
+      } else if (selectionRequest.current === sequence) {
+        setHistoryStatus('error');
+      }
     }
   }
 
   async function loadMore() {
-    if (!workspace || activePage?.phase === 'loading') return;
+    if (!workspace || workspaceDenied || activePage?.phase === 'loading') return;
     const items = activePage?.items ?? [];
     const requestPage = { snapshot: workspace, items, hasMore: activePage?.hasMore, phase: 'loading' as const };
     setHistoryPage(requestPage);
@@ -298,13 +359,15 @@ export function WorkspaceSidePanel({
       setHistoryPage(current => current === requestPage ? {
         snapshot: workspace, items: [...items, ...page.history], hasMore: page.has_more_history,
       } : current);
-    } catch {
-      setHistoryPage(current => current === requestPage ? { ...requestPage, phase: 'error' } : current);
+    } catch (error) {
+      setHistoryPage(current => current === requestPage ? {
+        ...requestPage, phase: isWorkspaceAccessRefusal(error) ? 'denied' : 'error',
+      } : current);
     }
   }
 
   function transfer(fields: TransferField[], confirmed: boolean) {
-    if (readOnly || !workspace || !document) return false;
+    if (readOnly || !workspace || workspaceDenied || !document || selectionSnapshot !== workspace) return false;
     const keep = (followUp.transferred_fields ?? []).filter(
       item => item.source_visit_id !== document.visit_id || item.source_version !== document.version || !fields.includes(item.field),
     );
@@ -330,11 +393,11 @@ export function WorkspaceSidePanel({
   return (
     <aside className="emr-workspace-sidebar" aria-label={t('emr_workspace.summary')}>
       {status === 'loading' && <p role="status">{t('emr_workspace.loading')}</p>}
-      {status === 'error' && <div role="alert">
+      {(status === 'error' || workspaceDenied) && <div role="alert">
         <p>{t('emr_workspace.load_error')}</p>
         <Button type="button" size="small" variant="outline" onClick={reload}>{t('emr_workspace.retry')}</Button>
       </div>}
-      {workspace && (
+      {workspace && !workspaceDenied && (
         <>
           {compact && (
             <button type="button" className="emr-summary-toggle" aria-expanded={showSummary}
@@ -347,7 +410,7 @@ export function WorkspaceSidePanel({
           <ClinicalSummary workspace={workspace} readOnly={readOnly} reload={reload} />
           <section className="emr-workspace-group">
             <h3>{t('emr_workspace.patient_history')}</h3>
-            {labDownloadFailed && <p role="alert">{t('emr_workspace.load_error')}</p>}
+            {labDownloadFailedFor === workspace && <p role="alert">{t('emr_workspace.load_error')}</p>}
             {history.length === 0 && !hasMoreHistory ? <p>{t('emr_workspace.no_history')}</p> : (
               <details className="emr-workspace-history-details" ref={historyDetailsRef}>
                 <summary>{t('emr_workspace.history_details')}</summary>
@@ -384,7 +447,7 @@ export function WorkspaceSidePanel({
                   {t(activePage?.phase === 'loading' ? 'emr_workspace.loading' : 'emr_workspace.more_history')}
                 </Button>}
                 {activePage?.phase === 'error' && <p role="alert">{t('emr_workspace.load_error')}</p>}
-                {source && (
+                {source && selectionSnapshot === workspace && (
                   <div className="emr-workspace-group">
                     <h4 tabIndex={-1} ref={headingRef}>{t('emr_workspace.source_document')}</h4>
                     <form onSubmit={event => { event.preventDefault(); void openHistory(source, Number(version)); }}>
