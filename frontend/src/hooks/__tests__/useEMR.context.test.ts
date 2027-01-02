@@ -359,7 +359,9 @@ describe('M13: reopening a visit while its previous read is still pending', () =
             expect(reopened.result.current.accessDenied).toBe(false);
         } else {
             expect(reopened.result.current.data.complaints).not.toBe('SYNTHETIC newer saved draft');
-            expect(reopened.result.current.accessDenied).toBe(status === 403);
+            // A 404 after a denial cannot distinguish absent EMR from
+            // missing visit, so only a canonical authorized 200 may unlock.
+            expect(reopened.result.current.accessDenied).toBe(true);
         }
         expect(apiClientMock.post).not.toHaveBeenCalled();
         reopened.unmount();
@@ -379,6 +381,139 @@ describe('M13: reopening a visit while its previous read is still pending', () =
             expect(next.result.current.data.complaints).toBe('SYNTHETIC next authorized draft');
             expect(apiClientMock.post).not.toHaveBeenCalled();
         }
+    });
+
+    it.each([200, 404])('a GET started before denial cannot restore access on late %s', async status => {
+        const visitId = 3000 + status;
+        const editor = await renderLoadedHook(visitId, 2);
+        let rejectOlder!: (error: unknown) => void;
+        apiClientMock.get.mockImplementationOnce(() => new Promise((_, reject) => { rejectOlder = reject; }));
+        const older = editor.result.current.loadEMR(true);
+        invalidateEMRCache(visitId);
+        let resolvePending!: (value: { status: number; data: ReturnType<typeof serverEmr> }) => void;
+        apiClientMock.get.mockImplementationOnce(() => new Promise(resolve => { resolvePending = resolve; }));
+        const pending = editor.result.current.loadEMR(true);
+        expect(apiClientMock.get).toHaveBeenCalledTimes(3);
+        await act(async () => {
+            rejectOlder({ response: { status: 403, data: { detail: 'synthetic denied' } } });
+            expect(await older).toMatchObject({ accessDenied: true, status: 403 });
+        });
+        expect(editor.result.current.accessDenied).toBe(true);
+        await act(async () => {
+            resolvePending({ status, data: serverEmr(visitId, { row_version: 6,
+                data: { complaints: 'SYNTHETIC pre-denial read', specialty: 'therapy' },
+            }) });
+            expect(await pending).toMatchObject({ accessDenied: true, status: 403 });
+        });
+        expect(editor.result.current.accessDenied).toBe(true);
+        expect(editor.result.current.rowVersion).toBe(5);
+        expect(editor.result.current.data.complaints).toBe(`visit-${visitId} text`);
+        expect(await editor.result.current.saveEMR()).toMatchObject({ accessDenied: true });
+        expect(apiClientMock.post).not.toHaveBeenCalled();
+
+        // A new GET is not an unlock by itself: 404 remains blocked.
+        apiClientMock.get.mockResolvedValueOnce({ status: 404, data: { detail: 'Visit not found' } });
+        await act(async () => {
+            expect(await editor.result.current.reloadFromServer()).toMatchObject({ accessDenied: true, status: 403 });
+        });
+        expect(editor.result.current.accessDenied).toBe(true);
+        expect(editor.result.current.data.complaints).toBe(`visit-${visitId} text`);
+        // Only a newly authorized canonical record reestablishes this context.
+        apiClientMock.get.mockResolvedValueOnce({ status: 200, data: serverEmr(visitId, { row_version: 7 }) });
+        await act(async () => { await editor.result.current.reloadFromServer(); });
+        expect(editor.result.current.accessDenied).toBe(false);
+        expect(editor.result.current.rowVersion).toBe(7);
+        expect(apiClientMock.get).toHaveBeenCalledTimes(5);
+        expect(apiClientMock.post).not.toHaveBeenCalled();
+    });
+
+    it.each(['save', 'sign', 'amend'] as const)('late %s ACK cannot erase the visit access denial or populate reusable cache', async operation => {
+        const visitId = 3500 + ['save', 'sign', 'amend'].indexOf(operation);
+        apiClientMock.get.mockResolvedValueOnce({ status: 200, data: serverEmr(visitId, {
+            status: operation === 'amend' ? 'signed' : 'in_progress',
+        }) });
+        const editor = renderHook(() => useEMR(visitId, { specialty: 'therapy', patientId: 2 }));
+        await waitFor(() => expect(editor.result.current.emr).not.toBeNull());
+        if (operation !== 'amend') {
+            act(() => editor.result.current.setField('complaints', 'SYNTHETIC dirty draft'));
+        }
+        let rejectRead!: (error: unknown) => void;
+        apiClientMock.get.mockImplementationOnce(() => new Promise((_, reject) => { rejectRead = reject; }));
+        const refresh = editor.result.current.loadEMR(true);
+        let ack!: (value: { data: ReturnType<typeof serverEmr> }) => void;
+        apiClientMock.post.mockImplementationOnce(() => new Promise(resolve => { ack = resolve; }));
+        let write!: Promise<unknown>;
+        await act(async () => {
+            const hook = editor.result.current;
+            write = operation === 'save' ? hook.saveEMR()
+                : operation === 'sign' ? hook.signEMR()
+                : hook.amendEMR('Synthetic amendment', { data: { complaints: 'SYNTHETIC amendment' } });
+        });
+        expect(apiClientMock.post).toHaveBeenCalledTimes(1);
+        await act(async () => {
+            rejectRead({ response: { status: 403, data: { detail: 'synthetic denied' } } });
+            expect(await refresh).toMatchObject({ accessDenied: true });
+        });
+        expect(editor.result.current.accessDenied).toBe(true);
+        await act(async () => {
+            ack({ data: serverEmr(visitId, { row_version: 6,
+                status: operation === 'sign' ? 'signed' : operation === 'amend' ? 'amended' : 'in_progress',
+                data: { complaints: 'SYNTHETIC late acknowledgement', specialty: 'therapy' },
+            }) });
+            expect(await write).toBeNull();
+        });
+        expect(editor.result.current.accessDenied).toBe(true);
+        expect(editor.result.current.rowVersion).toBe(5);
+        if (operation !== 'amend') {
+            expect(editor.result.current.data.complaints).toBe('SYNTHETIC dirty draft');
+            expect(editor.result.current.isDirty).toBe(true);
+        }
+        expect(editor.result.current.data.complaints).not.toBe('SYNTHETIC late acknowledgement');
+        expect(await editor.result.current.saveEMR()).toMatchObject({ accessDenied: true });
+        expect(apiClientMock.post).toHaveBeenCalledTimes(1);
+        editor.unmount();
+
+        // No non-forced cache read can use the old write's acknowledgment.
+        const reopened = renderHook(() => useEMR(visitId, { specialty: 'therapy', patientId: 2, autoLoad: false }));
+        apiClientMock.get.mockResolvedValueOnce({ status: 404, data: { detail: 'Visit not found' } });
+        await act(async () => {
+            expect(await reopened.result.current.loadEMR()).toMatchObject({ accessDenied: true });
+        });
+        expect(reopened.result.current.accessDenied).toBe(true);
+        expect(reopened.result.current.emr).toBeNull();
+        expect(apiClientMock.get).toHaveBeenCalledTimes(3);
+        expect(apiClientMock.post).toHaveBeenCalledTimes(1);
+        // The server may actually have committed the POST. Explicit authorized
+        // readback, not a repeat mutation, resolves the recorded state.
+        apiClientMock.get.mockResolvedValueOnce({ status: 200, data: serverEmr(visitId, { row_version: 6,
+            status: operation === 'sign' ? 'signed' : operation === 'amend' ? 'amended' : 'in_progress',
+            data: { complaints: 'SYNTHETIC canonical readback', specialty: 'therapy' },
+        }) });
+        await act(async () => { await reopened.result.current.reloadFromServer(); });
+        expect(reopened.result.current.accessDenied).toBe(false);
+        expect(reopened.result.current.rowVersion).toBe(6);
+        expect(reopened.result.current.data.complaints).toBe('SYNTHETIC canonical readback');
+        expect(apiClientMock.get).toHaveBeenCalledTimes(4);
+        expect(apiClientMock.post).toHaveBeenCalledTimes(1);
+    });
+
+    it('ordinary first 404 for another visit still allows creating a new draft', async () => {
+        const visitId = 3600;
+        apiClientMock.get.mockResolvedValueOnce({ status: 404, data: { detail: 'EMR not found' } });
+        const editor = renderHook(() => useEMR(visitId, { specialty: 'therapy', patientId: 2 }));
+        await waitFor(() => expect(editor.result.current.emr).not.toBeNull());
+        expect(editor.result.current.accessDenied).toBe(false);
+        act(() => editor.result.current.setField('complaints', 'SYNTHETIC new draft'));
+        apiClientMock.post.mockResolvedValueOnce({ data: serverEmr(visitId, {
+            row_version: 1, status: 'draft', data: { complaints: 'SYNTHETIC new draft', specialty: 'therapy' },
+        }) });
+        await act(async () => { await editor.result.current.saveEMR(); });
+        expect(apiClientMock.post).toHaveBeenCalledExactlyOnceWith(`/v2/emr/${visitId}`, expect.objectContaining({
+            expected_patient_id: 2, row_version: 0, is_draft: true,
+            data: expect.objectContaining({ complaints: 'SYNTHETIC new draft' }),
+        }));
+        expect(editor.result.current.rowVersion).toBe(1);
+        expect(editor.result.current.isDirty).toBe(false);
     });
 
     it('reopening joins a successful in-flight read and displays the correct stored draft', async () => {
