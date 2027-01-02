@@ -371,6 +371,49 @@ describe('ChatContext', () => {
     }
   });
 
+  it('releases the previous CONNECTING socket when the account changes before its delayed open', async () => {
+    const view = renderChat();
+    await waitFor(() => expect(MockWebSocket.instances).toHaveLength(1));
+    vi.useFakeTimers();
+    try {
+      const old = MockWebSocket.instances[0];
+      expect(old.readyState).toBe(MockWebSocket.CONNECTING);
+      expect(old.send).not.toHaveBeenCalled();
+      const archivedClose = old.onclose;
+      const publish = authMock.subscribe.mock.calls[0]?.[0];
+      expect(publish).toBeTypeOf('function');
+      await act(async () => {
+        generationMock.mockReturnValue(2);
+        tokenManagerMock.getAccessToken.mockReturnValue('synthetic-account-b');
+        publish?.({ profile: { id: 3, username: 'bob', full_name: 'Bob Demo' }, token: 'synthetic-account-b' });
+      });
+      // No delayed open/close from A has happened. B must get its own socket now.
+      expect(MockWebSocket.instances).toHaveLength(2);
+      const current = MockWebSocket.instances[1];
+      expect(current.readyState).toBe(MockWebSocket.CONNECTING);
+      expect(screen.getByTestId('chat-connected')).toHaveTextContent('false');
+      await act(async () => current.triggerOpen());
+      expect(current.send).toHaveBeenCalledWith(expect.stringContaining('"token":"synthetic-account-b"'));
+      expect(screen.getByTestId('chat-connected')).toHaveTextContent('true');
+      // The cleanup-installed handler must close only A, without sending its
+      // old auth frame or disrupting B. Replay the archived close defensively.
+      await act(async () => old.triggerOpen());
+      expect(old.close).toHaveBeenCalledTimes(1);
+      expect(old.send).not.toHaveBeenCalled();
+      expect(current.close).not.toHaveBeenCalled();
+      await act(async () => archivedClose?.({ code: 4008 }));
+      expect(screen.getByTestId('chat-connected')).toHaveTextContent('true');
+      await act(async () => { await vi.advanceTimersByTimeAsync(70_000); });
+      expect(MockWebSocket.instances).toHaveLength(2);
+      expect(current.close).not.toHaveBeenCalled();
+      expect(screen.getByTestId('chat-connected')).toHaveTextContent('true');
+    } finally {
+      view.unmount();
+      generationMock.mockReturnValue(1);
+      tokenManagerMock.getAccessToken.mockReturnValue('token-1');
+    }
+  });
+
   it('hydrates the inbox immediately after auth is available, before websocket open', async () => {
     renderChat(true);
 

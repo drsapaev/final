@@ -600,6 +600,11 @@ export const ChatProvider = ({ children }: ChatProviderProps) => {
       isMounted = false;
       if (reconnectTimeoutRef.current) clearTimeout(reconnectTimeoutRef.current);
       if (activeSocket) {
+        // The retired effect may still have a CONNECTING socket whose close
+        // callback is detached. Release only its own shared reference now,
+        // so the replacement effect does not mistake it for a live socket.
+        // Its existing delayed-open handler still closes that old socket.
+        if (wsRef.current === activeSocket) wsRef.current = null;
         if (activeSocket.readyState === WebSocket.OPEN) {
           activeSocket.close(1000, 'Unmount');
         } else if (activeSocket.readyState === WebSocket.CONNECTING) {
