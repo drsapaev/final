@@ -35,6 +35,8 @@ const {
   };
 
   const notifyMock = {
+    onRemoval: vi.fn(() => () => {}),
+    dismiss: vi.fn(),
     info: vi.fn(),
     warning: vi.fn(),
     error: vi.fn(),

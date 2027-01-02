@@ -1,5 +1,7 @@
-import { toast, type ToastContent } from 'react-toastify';
+import { toast, type Id, type ToastContent } from 'react-toastify';
 import { getErrorMessage } from '../utils/type-guards';
+
+export type ToastId = Id;
 
 type ToastOptions = Record<string, unknown>;
 
@@ -16,6 +18,16 @@ const buildOptions = (options: ToastOptions = {}): ToastOptions => ({
 });
 
 export const notify = {
+  onRemoval(onRemoved: (id: ToastId) => void): () => void {
+    return toast.onChange(({ id, status }) => {
+      if (status === 'removed') onRemoved(id);
+    });
+  },
+
+  dismiss(id: ToastId): void {
+    toast.dismiss(id);
+  },
+
   success(message: ToastContent, options: ToastOptions = {}): ReturnType<typeof toast.success> {
     return toast.success(message, buildOptions(options) as never);
   },

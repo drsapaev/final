@@ -1,9 +1,8 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, useMemo, useSyncExternalStore, type ReactNode, type MutableRefObject } from 'react';
 import { useLocation } from 'react-router-dom';
-import { toast, type Id } from 'react-toastify';
 import { buildWsUrl } from '../api/runtime';
 import { getAuthSessionGeneration } from '../api/client';
-import notify from '../services/notify';
+import notify, { type ToastId } from '../services/notify';
 import i18n from '../i18n';
 import { tokenManager } from '../utils/tokenManager';
 import logger from '../utils/logger';
@@ -116,7 +115,7 @@ export function NotificationWebSocketProvider({ children }: NotificationWebSocke
   // identity between socket changes.
   const ws = useRef<WebSocket | null>(null);
   const [wsState, setWsState] = useState<WebSocket | null>(null);
-  const ownedToastIds = useRef(new Map<Id, number>());
+  const ownedToastIds = useRef(new Map<ToastId, number>());
   const handleMessageRef = useRef<(data: WsPayload) => void>(() => {});
   // One server-owned inbox catch-up per authenticated WebSocket session.
   const replayRequestedForRef = useRef<WebSocket | null>(null);
@@ -140,15 +139,13 @@ export function NotificationWebSocketProvider({ children }: NotificationWebSocke
   // for a superseded login, independently of socket cleanup or navigation.
   useEffect(() => {
     const ids = ownedToastIds.current;
-    const unsubscribeRemoved = toast.onChange(({ id, status }) => {
-      if (status === 'removed') ids.delete(id);
-    });
+    const unsubscribeRemoved = notify.onRemoval(id => { ids.delete(id); });
     const retireOldToasts = () => {
       const generation = getAuthSessionGeneration();
       for (const [id, owner] of ids) {
         if (owner !== generation) {
           ids.delete(id);
-          toast.dismiss(id);
+          notify.dismiss(id);
         }
       }
     };
@@ -157,7 +154,7 @@ export function NotificationWebSocketProvider({ children }: NotificationWebSocke
     return () => {
       unsubscribeAuth();
       unsubscribeRemoved();
-      for (const id of ids.keys()) toast.dismiss(id);
+      for (const id of ids.keys()) notify.dismiss(id);
       ids.clear();
     };
   }, []);
