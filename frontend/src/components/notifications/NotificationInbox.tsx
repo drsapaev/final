@@ -19,7 +19,7 @@ import { useNotificationCenter } from '../../contexts/NotificationCenterContext'
 import { getAuthSessionGeneration } from '../../api/client';
 import logger from '../../utils/logger';
 import { useTranslation } from '../../i18n/useTranslation';
-import { useGuardedLabNavigate } from '../laboratory/LabDirtyGuardContext';
+import { useGuardedLabNavigate, useLabDirtyGuard } from '../laboratory/LabDirtyGuardContext';
 import React from 'react';
 import { safeJsonParse } from '../../utils/safeJsonParse';
 
@@ -197,6 +197,7 @@ export default function NotificationInbox({ userRole, notificationRole, onClose 
   } = useNotificationCenter();
   const location = useLocation();
   const navigateToNotificationTarget = useGuardedLabNavigate();
+  const { isDialogOpen: leaveGuardOpen } = useLabDirtyGuard();
   const [statusFilter, setStatusFilter] = useState('all');
   const [searchText, setSearchText] = useState('');
 
@@ -356,15 +357,20 @@ export default function NotificationInbox({ userRole, notificationRole, onClose 
   React.useEffect(() => {
     closeButton.current?.focus({ preventScroll: true });
   }, []);
-  React.useEffect(() => {
+  React.useLayoutEffect(() => {
     const trigger = document.querySelector<HTMLElement>('[data-inbox-trigger]');
     const escape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
+      // A dirty-leave guard owns Escape even while its save is pending
+      // and intentionally cannot be cancelled. Keep its opener mounted.
+      if (event.key === 'Escape' && !leaveGuardOpen) {
         closeAndRestore();
       }
     };
     const outside = (event: Event) => {
       const target = event.target as Node;
+      // A pending dirty-leave modal must own focus and its controls without
+      // dismissing the inbox. Its guarded onLeave closes only on confirmation.
+      if (leaveGuardOpen && target instanceof Element && target.closest('[aria-modal="true"]')) return;
       // Select renders its listbox in a body portal, outside the inbox DOM.
       const popupId = filterTrigger.current?.getAttribute('aria-controls');
       if (popupId && document.getElementById(popupId)?.contains(target)) return;
@@ -378,7 +384,7 @@ export default function NotificationInbox({ userRole, notificationRole, onClose 
       document.removeEventListener('pointerdown', outside);
       document.removeEventListener('focusin', outside);
     };
-  }, [onClose, closeAndRestore]);
+  }, [onClose, closeAndRestore, leaveGuardOpen]);
 
   return (
     <div

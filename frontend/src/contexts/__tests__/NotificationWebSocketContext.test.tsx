@@ -443,6 +443,7 @@ describe('NotificationWebSocketContext', () => {
             event_type: eventType,
             title,
             message: 'Синтетическое уведомление',
+            severity: 'info',
             role: 'doctor',
           },
         });
@@ -465,6 +466,51 @@ describe('NotificationWebSocketContext', () => {
       expect(notifyMock[toastLevel]).toHaveBeenCalledWith(
         `${title}: Синтетическое уведомление`,
       );
+    },
+  );
+
+  it.each(['lab_critical_result', 'lab_results'])(
+    'presents a synthetic canonical critical %s notification as an error-class toast',
+    async (eventType) => {
+      renderProvider('/doctor/cardiology');
+      await act(async () => {
+        vi.runAllTimers();
+      });
+
+      const deliveryId = 'synthetic-critical-toast-1';
+      const title = 'Synthetic critical notice';
+      const message = 'Synthetic presentation-only fixture';
+      await act(async () => {
+        MockWebSocket.instances[0].triggerMessage({
+          type: 'notification',
+          event_type: eventType,
+          delivery_id: deliveryId,
+          notification: {
+            delivery_id: deliveryId,
+            event_type: eventType,
+            severity: 'critical',
+            priority: 'urgent',
+            role: 'cardiologist',
+            title,
+            message,
+          },
+        });
+      });
+
+      expect(notificationCenterMockTyped.appendNotification).toHaveBeenCalledTimes(1);
+      expect(notificationCenterMockTyped.appendNotification).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: eventType,
+          delivery_id: deliveryId,
+          severity: 'critical',
+          priority: 'urgent',
+        }),
+        'ws',
+      );
+      expect(notifyMock.error.mock.calls).toEqual([[`${title}: ${message}`]]);
+      expect(notifyMock.warning).not.toHaveBeenCalled();
+      expect(notifyMock.info).not.toHaveBeenCalled();
+      expect(notifyMock.success).not.toHaveBeenCalled();
     },
   );
 

@@ -1,5 +1,5 @@
-import { useState, type ReactNode } from 'react';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { useEffect, useState, type ReactNode } from 'react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Routes, Route, useLocation } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -729,5 +729,215 @@ describe('NotificationInbox routing', () => {
       expect(screen.getByTestId('location')).toHaveTextContent('/registrar/queue');
     }, { timeout: 5_000 });
     expect(screen.queryByRole('button', { name: 'Выйти без сохранения' })).not.toBeInTheDocument();
+  });
+
+  it.each(['button', 'Escape'] as const)('keeps the stateful inbox usable after cancelling a dirty leave with modal focus (%s)', async cancelMethod => {
+    const user = userEvent.setup();
+    const saveDraft = vi.fn().mockResolvedValue(undefined);
+    const discardDraft = vi.fn();
+    store.notifications = [createNotification({
+      id: 'notification-guarded-parent',
+      type: 'queue_update',
+      eventType: 'queue_update',
+      deepLink: '/queue',
+    })];
+
+    function SyntheticDraft() {
+      const [draft, setDraft] = useState('');
+      const { registerDirtySource } = useLabDirtyGuard();
+      useEffect(() => registerDirtySource({
+        id: 'synthetic-report',
+        isDirty: () => draft !== '',
+        save: saveDraft,
+        discard: () => { discardDraft(); setDraft(''); },
+      }), [draft, registerDirtySource]);
+      return <input aria-label="Synthetic draft" value={draft} onChange={event => setDraft(event.target.value)} />;
+    }
+
+    // Same actual mount/unmount semantics as GlobalNotificationCenter's
+    // inboxOpen + onClose: unlike a bare spy, closing removes the opener DOM.
+    function StatefulInboxHost() {
+      const [open, setOpen] = useState(false);
+      return <>
+        <button data-inbox-trigger="true" aria-expanded={open} onClick={() => setOpen(value => !value)}>Inbox trigger</button>
+        {open && <NotificationInbox userRole="admin" onClose={() => setOpen(false)} />}
+      </>;
+    }
+
+    render(
+      <ThemeProvider>
+        <MemoryRouter initialEntries={['/lab']}>
+          <LabDirtyGuardProvider>
+            <LocationProbe />
+            <Routes>
+              <Route path="/lab" element={<SyntheticDraft />} />
+              <Route path="/registrar/queue" element={<div>Queue destination</div>} />
+            </Routes>
+            <StatefulInboxHost />
+          </LabDirtyGuardProvider>
+        </MemoryRouter>
+      </ThemeProvider>,
+    );
+
+    const draft = screen.getByRole('textbox', { name: 'Synthetic draft' });
+    fireEvent.change(draft, { target: { value: 'synthetic unsaved value' } });
+    const trigger = screen.getByRole('button', { name: 'Inbox trigger' });
+    await user.click(trigger);
+    const inbox = screen.getByRole('dialog', { name: 'Центр уведомлений' });
+    const opener = within(inbox).getByRole('button', { name: /Открыть уведомление:/i });
+    await user.click(opener);
+    const cancel = await screen.findByRole('button', { name: 'Отмена' });
+    const modal = cancel.closest('[aria-modal="true"]');
+    expect(modal).not.toBeNull();
+    // Respect the Modal primitive's focus transfer. Do not dictate which
+    // control is initially selected (its backdrop is also focusable).
+    await waitFor(() => expect(modal).toContainElement(document.activeElement as HTMLElement));
+    act(() => cancel.focus());
+    expect(cancel).toHaveFocus();
+    expect(screen.getByTestId('location')).toHaveTextContent('/lab');
+    if (cancelMethod === 'Escape') await user.keyboard('{Escape}');
+    else await user.click(cancel);
+    await waitFor(() => expect(cancel).not.toBeInTheDocument());
+    expect(screen.getByTestId('location')).toHaveTextContent('/lab');
+    expect(draft).toHaveValue('synthetic unsaved value');
+    expect(saveDraft).not.toHaveBeenCalled();
+    expect(discardDraft).not.toHaveBeenCalled();
+    expect(trigger).toHaveAttribute('aria-expanded', 'true');
+    expect(inbox).toBeVisible();
+    await waitFor(() => expect(opener).toHaveFocus());
+
+    if (cancelMethod === 'Escape') {
+      // First Escape belonged only to the dirty guard. Once it is gone, a
+      // second Escape belongs to the still-open inbox, not the draft.
+      await user.keyboard('{Escape}');
+      expect(inbox).not.toBeInTheDocument();
+      expect(trigger).toHaveAttribute('aria-expanded', 'false');
+      expect(trigger).toHaveFocus();
+      expect(screen.getByTestId('location')).toHaveTextContent('/lab');
+      expect(draft).toHaveValue('synthetic unsaved value');
+      expect(saveDraft).not.toHaveBeenCalled();
+      expect(discardDraft).not.toHaveBeenCalled();
+      return;
+    }
+
+    // A second activation needs no reopening of the inbox; only confirmed
+    // navigation is allowed to close it and unmount the synthetic draft.
+    await user.click(opener);
+    const discard = await screen.findByRole('button', { name: 'Выйти без сохранения' });
+    await user.click(discard);
+    await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent('/registrar/queue'));
+    expect(screen.getByText('Queue destination')).toBeVisible();
+    expect(inbox).not.toBeInTheDocument();
+    expect(trigger).toHaveAttribute('aria-expanded', 'false');
+    expect(draft).not.toBeInTheDocument();
+    expect(saveDraft).not.toHaveBeenCalled();
+    expect(discardDraft).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the inbox opener after Escape during pending save and a rejected dirty leave', async () => {
+    const user = userEvent.setup();
+    let rejectSave!: (error: Error) => void;
+    const pendingSave = new Promise<void>((_, reject) => { rejectSave = reject; });
+    const saveDraft = vi.fn(() => pendingSave);
+    const discardDraft = vi.fn();
+    store.notifications = [createNotification({
+      id: 'notification-guarded-busy-save',
+      type: 'queue_update',
+      eventType: 'queue_update',
+      deepLink: '/queue',
+    })];
+
+    function SyntheticDraft() {
+      const [draft, setDraft] = useState('');
+      const { registerDirtySource } = useLabDirtyGuard();
+      useEffect(() => registerDirtySource({
+        id: 'synthetic-report',
+        isDirty: () => draft !== '',
+        save: saveDraft,
+        discard: () => { discardDraft(); setDraft(''); },
+      }), [draft, registerDirtySource]);
+      return <input aria-label="Synthetic draft" value={draft} onChange={event => setDraft(event.target.value)} />;
+    }
+
+    function StatefulInboxHost() {
+      const [open, setOpen] = useState(false);
+      return <>
+        <button data-inbox-trigger="true" aria-expanded={open} onClick={() => setOpen(value => !value)}>Inbox trigger</button>
+        {open && <NotificationInbox userRole="admin" onClose={() => setOpen(false)} />}
+      </>;
+    }
+
+    render(
+      <ThemeProvider>
+        <MemoryRouter initialEntries={['/lab']}>
+          <LabDirtyGuardProvider>
+            <LocationProbe />
+            <Routes>
+              <Route path="/lab" element={<SyntheticDraft />} />
+              <Route path="/registrar/queue" element={<div>Queue destination</div>} />
+            </Routes>
+            <StatefulInboxHost />
+          </LabDirtyGuardProvider>
+        </MemoryRouter>
+      </ThemeProvider>,
+    );
+
+    const draft = screen.getByRole('textbox', { name: 'Synthetic draft' });
+    fireEvent.change(draft, { target: { value: 'synthetic unsaved value' } });
+    const trigger = screen.getByRole('button', { name: 'Inbox trigger' });
+    await user.click(trigger);
+    const inbox = screen.getByRole('dialog', { name: 'Центр уведомлений' });
+    const opener = within(inbox).getByRole('button', { name: /Открыть уведомление:/i });
+    await user.click(opener);
+
+    const save = await screen.findByRole('button', { name: 'Сохранить и перейти' });
+    const cancel = screen.getByRole('button', { name: 'Отмена' });
+    const modal = save.closest('[aria-modal="true"]');
+    expect(modal).not.toBeNull();
+    await waitFor(() => expect(modal).toContainElement(document.activeElement as HTMLElement));
+    await user.click(save);
+    await waitFor(() => expect(saveDraft).toHaveBeenCalledTimes(1));
+    expect(save).toBeDisabled();
+    expect(cancel).toBeDisabled();
+
+    // The shared guard does not cancel a save already in progress. The
+    // inbox also must not interpret this Escape as its own dismissal.
+    await user.keyboard('{Escape}');
+    expect(cancel).toBeVisible();
+    expect(cancel).toBeDisabled();
+    expect(screen.getByTestId('location')).toHaveTextContent('/lab');
+    expect(draft).toHaveValue('synthetic unsaved value');
+    const openDuringSave = trigger.getAttribute('aria-expanded') === 'true' && inbox.isConnected;
+    const focusStolenDuringSave = trigger === document.activeElement;
+
+    // A rejected save is still a pending guard decision. Cancellation
+    // afterwards must keep the draft and restore the actual connected opener.
+    await act(async () => {
+      rejectSave(new Error('SYNTHETIC save failed'));
+      await pendingSave.catch(() => undefined);
+    });
+    await waitFor(() => expect(cancel).toBeEnabled());
+    expect(cancel).toBeVisible();
+    expect(saveDraft).toHaveBeenCalledTimes(1);
+    expect(discardDraft).not.toHaveBeenCalled();
+    await user.click(cancel);
+    await waitFor(() => expect(cancel).not.toBeInTheDocument());
+    expect(screen.getByTestId('location')).toHaveTextContent('/lab');
+    expect(draft).toHaveValue('synthetic unsaved value');
+    if (opener.isConnected) await waitFor(() => expect(opener).toHaveFocus());
+    expect({
+      openDuringSave,
+      focusStolenDuringSave,
+      openAfterCancel: trigger.getAttribute('aria-expanded') === 'true' && inbox.isConnected,
+      openerRestored: opener.isConnected && opener === document.activeElement,
+    }).toEqual({ openDuringSave: true, focusStolenDuringSave: false, openAfterCancel: true, openerRestored: true });
+
+    // Escape after the guard is finally gone is again the inbox's action.
+    await user.keyboard('{Escape}');
+    expect(inbox).not.toBeInTheDocument();
+    expect(trigger).toHaveFocus();
+    expect(draft).toHaveValue('synthetic unsaved value');
+    expect(saveDraft).toHaveBeenCalledTimes(1);
+    expect(discardDraft).not.toHaveBeenCalled();
   });
 });
