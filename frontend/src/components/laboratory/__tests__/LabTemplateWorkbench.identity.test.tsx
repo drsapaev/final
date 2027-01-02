@@ -182,8 +182,14 @@ function referenceTextInput(label: string): HTMLInputElement {
   return screen.getAllByLabelText('Текст нормы')[0] as HTMLInputElement;
 }
 
+function headerAction(header: HTMLElement, name: string) {
+  const row = header.closest<HTMLElement>('.ltw-section-header, .ltw-field-header');
+  if (!row) throw new Error('Missing template editor header');
+  return within(row).getByRole('button', { name });
+}
+
 function sectionActionButton(title: string, action: string): HTMLElement {
-  return within(sectionHeader(title)).getByRole('button', { name: action });
+  return headerAction(sectionHeader(title), action);
 }
 
 async function confirmDialogButton(name: string): Promise<HTMLElement> {
@@ -202,7 +208,7 @@ beforeEach(() => {
 it('keeps section and field actions independently reachable by keyboard', async () => {
   const user = userEvent.setup();
   const { container } = render(workbench(TEMPLATE_A));
-  const section = screen.getByRole('button', { name: 'Секция: Секция 1' });
+  const section = labeledHeader('Секция: Секция 1');
   expect(container.querySelector('button button')).toBeNull();
   section.focus();
   await user.keyboard('{Enter}');
@@ -210,13 +216,13 @@ it('keeps section and field actions independently reachable by keyboard', async 
   await user.keyboard(' ');
   expect(section.getAttribute('aria-expanded')).toBe('true');
   await user.tab();
-  expect(document.activeElement).toBe(screen.getAllByRole('button', { name: 'Переместить секцию вниз' })[0]);
-  const field = screen.getByRole('button', { name: 'Поле: Гемоглобин' });
+  expect(document.activeElement).toBe(headerAction(section, 'Переместить секцию вниз'));
+  const field = labeledHeader('Поле: Гемоглобин');
   field.focus();
   await user.keyboard('{Enter}');
   expect(field.getAttribute('aria-expanded')).toBe('true');
   await user.tab();
-  expect(document.activeElement).toBe(screen.getAllByRole('button', { name: 'Переместить поле вниз' })[0]);
+  expect(document.activeElement).toBe(headerAction(field, 'Переместить поле вниз'));
   expect(section.getAttribute('aria-expanded')).toBe('true');
 });
 
@@ -274,7 +280,7 @@ describe('TEMPL-FE-001 — a deferred catalog range applies only to its initiati
 
     // The operator moves Лейкоциты up: it now occupies index 0.
     const field = labeledHeader('Поле: Лейкоциты');
-    fireEvent.click(within(field).getByRole('button', { name: 'Переместить поле вверх' }));
+    fireEvent.click(headerAction(field, 'Переместить поле вверх'));
 
     // HGB's ranges resolve late — they must not land in Лейкоциты.
     await act(async () => {
