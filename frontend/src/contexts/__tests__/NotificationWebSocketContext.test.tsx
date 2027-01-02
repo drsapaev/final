@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
-import { MemoryRouter, useNavigate } from 'react-router-dom';
+import { MemoryRouter, useLocation, useNavigate } from 'react-router-dom';
 import { isValidElement } from 'react';
 import { NotificationWebSocketProvider } from '../NotificationWebSocketContext';
 
@@ -232,6 +232,70 @@ describe('NotificationWebSocketContext', () => {
 
     expect(MockWebSocket.instances).toHaveLength(0);
     expect(tokenManagerMockTyped.isTokenValid).not.toHaveBeenCalled();
+  });
+
+  it('keeps a healthy notification connection when one synthetic user navigates between two protected pages', async () => {
+    function NavigateHarness() {
+      const navigate = useNavigate();
+      const location = useLocation();
+      return <>
+        <span data-testid="route">{location.pathname}</span>
+        <button onClick={() => navigate('/admin/settings')}>Open settings</button>
+      </>;
+    }
+    render(
+      <MemoryRouter initialEntries={['/admin/users']}>
+        <NotificationWebSocketProvider>
+          <NavigateHarness />
+        </NotificationWebSocketProvider>
+      </MemoryRouter>
+    );
+    await act(async () => { vi.runAllTimers(); });
+    const first = MockWebSocket.instances[0];
+    await act(async () => {
+      first.triggerOpen();
+      first.triggerMessage({ type: 'connection_established', user_id: 41, unread_count: 2 });
+    });
+    expect(first.send).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('route')).toHaveTextContent('/admin/users');
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Open settings' }));
+    });
+    await act(async () => { vi.runAllTimers(); });
+    expect(screen.getByTestId('route')).toHaveTextContent('/admin/settings');
+    expect(first.close).not.toHaveBeenCalled();
+    expect(first.readyState).toBe(MockWebSocket.OPEN);
+    expect(MockWebSocket.instances).toHaveLength(1);
+    expect(first.send).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a connecting socket during protected navigation and still closes it when the provider unmounts', async () => {
+    function NavigateHarness() {
+      const navigate = useNavigate();
+      return <button onClick={() => navigate('/admin/settings')}>Open settings</button>;
+    }
+    const view = render(
+      <MemoryRouter initialEntries={['/admin/users']}>
+        <NotificationWebSocketProvider>
+          <NavigateHarness />
+        </NotificationWebSocketProvider>
+      </MemoryRouter>
+    );
+    await act(async () => { vi.runAllTimers(); });
+    const first = MockWebSocket.instances[0];
+    expect(first.readyState).toBe(MockWebSocket.CONNECTING);
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Open settings' }));
+    });
+    await act(async () => { vi.runAllTimers(); });
+    await act(async () => { first.triggerOpen(); });
+    expect(first.close).not.toHaveBeenCalled();
+    expect(MockWebSocket.instances).toHaveLength(1);
+    view.unmount();
+    expect(first.close).toHaveBeenCalledTimes(1);
+    await act(async () => { vi.advanceTimersByTime(6000); });
+    expect(MockWebSocket.instances).toHaveLength(1);
   });
 
   it('closes the notification socket when navigating from protected to public and does not reconnect there', async () => {
