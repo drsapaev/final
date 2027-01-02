@@ -69,6 +69,8 @@ vi.mock('../../stores/auth', () => ({
 
 vi.mock('../../api/messages', () => messagesApiMock);
 
+vi.mock('../../api/client', () => ({ getAuthSessionGeneration: () => 1 }));
+
 vi.mock('../../services/pushNotifications', () => ({
   pushNotifications: pushNotificationsMock,
 }));

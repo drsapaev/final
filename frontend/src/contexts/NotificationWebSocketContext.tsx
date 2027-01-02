@@ -54,7 +54,13 @@ const NotificationWebSocketContext = createContext<NotificationWebSocketContextV
 
 function subscribeAuthSession(onChange: () => void): () => void {
   window.addEventListener('authStateChanged', onChange);
-  return () => window.removeEventListener('authStateChanged', onChange);
+  // A credential-only chat rejection must also re-read the existing
+  // generation, without broadcasting a stale auth-store profile.
+  window.addEventListener('authSessionEnded', onChange);
+  return () => {
+    window.removeEventListener('authStateChanged', onChange);
+    window.removeEventListener('authSessionEnded', onChange);
+  };
 }
 
 // Toastify can keep the dismissed shell mounted during its exit animation.

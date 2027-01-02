@@ -1,6 +1,7 @@
 import { createContext, useContext, useEffect, useState, useRef, useCallback, useMemo, type ReactNode, type Dispatch, type SetStateAction } from 'react';
 import { useLocation } from 'react-router-dom';
 import { getWsBaseUrl } from '../api/runtime';
+import { getAuthSessionGeneration } from '../api/client';
 import auth from '../stores/auth';
 import * as messagesApi from '../api/messages';
 import { pushNotifications } from '../services/pushNotifications';
@@ -441,6 +442,7 @@ export const ChatProvider = ({ children }: ChatProviderProps) => {
 
       const wsUrl = `${wsBase}/ws/chat`;
 
+      const generation = getAuthSessionGeneration();
       const ws = new WebSocket(wsUrl);
       activeSocket = ws;
 
@@ -529,6 +531,9 @@ export const ChatProvider = ({ children }: ChatProviderProps) => {
       };
 
       ws.onclose = (e: CloseEvent) => {
+        // An auth rejection from a retired socket is not a rejection of
+        // the currently connected account or its local chat state.
+        if (e.code === 4001 && (!isMounted || wsRef.current !== ws)) return;
         if (wsRef.current === ws) {
           wsRef.current = null;
         }
@@ -538,19 +543,28 @@ export const ChatProvider = ({ children }: ChatProviderProps) => {
         if (!isMounted) {
           return;
         }
-        // F-001: 4001 = auth rejected (invalid/expired token) — don't reconnect with same token
+        // F-001: 4001 = auth rejected (invalid/expired token) — don't reconnect with same token.
+        let retryRenewedCredentials = false;
         if (e.code === 4001) {
-          logger.warn('[FIX:WS] Chat WebSocket auth rejected (4001), invalidating token');
-          // audit/phase-2, BS-29: previously this branch probed for a
-          // non-existent `tokenManager.invalidateAccessToken()` method via
-          // a structural cast — the cast satisfied TypeScript but the method
-          // was never defined, so the body was a no-op and the rejected
-          // access token survived. Replace with the real SSOT method:
-          // `tokenManager.clearAll()` wipes access_token + refresh_token +
-          // user data, so the next reconnect attempt will be forced through
-          // the full auth flow instead of retrying with the same bad token.
-          tokenManager.clearAll();
-          return;
+          // Only a handshake for the current login can retire credentials.
+          if (getAuthSessionGeneration() !== generation) return;
+          const currentAccess = tokenManager.getAccessToken();
+          if (currentAccess !== latestToken) {
+            // A normal renewal in this login may have replaced the rejected
+            // access token without re-running this React effect. Reuse the
+            // existing bounded backoff for the newest valid token only.
+            if (!currentAccess || !tokenManager.isTokenValid()) return;
+            retryRenewedCredentials = true;
+          } else {
+            logger.warn('[FIX:WS] Chat WebSocket auth rejected (4001), invalidating token');
+            // Keep the existing credential-only retirement; no repeated
+            // logout or additional store/cache cleanup.
+            tokenManager.clearAll();
+            // Only notify the session-observation boundary, without a
+            // possibly stale auth-store profile snapshot.
+            window.dispatchEvent(new Event('authSessionEnded'));
+            return;
+          }
         }
         // Если не нормальное закрытие (1000) - пробуем переподключиться
         if (e.code !== 1000) {
@@ -563,7 +577,13 @@ export const ChatProvider = ({ children }: ChatProviderProps) => {
             code: e.code,
             delay,
           });
-          reconnectTimeoutRef.current = setTimeout(connect, delay) as unknown as TimeoutHandle;
+          reconnectTimeoutRef.current = setTimeout(() => {
+            if (retryRenewedCredentials && (
+              !isMounted || getAuthSessionGeneration() !== generation ||
+              tokenManager.getAccessToken() === latestToken || !tokenManager.isTokenValid()
+            )) return;
+            connect();
+          }, delay) as unknown as TimeoutHandle;
         } else {
           retryCountRef.current = 0;
         }
