@@ -283,8 +283,6 @@ def test_noncanonical_or_parser_divergent_admin_is_refused_before_probe(monkeypa
     "postgresql:///postgres",
     "postgres://synthetic_admin:synthetic@/postgres?host=%2Frun%2Frq24b-synthetic-socket&port=25492",
     "postgresql://synthetic_admin:synthetic@[::1]:25492/postgres",
-    "postgresql://synthetic_admin:synthetic@/postgres?host=localhost,127.0.0.1",
-    "postgresql://synthetic_admin:synthetic@/postgres?host=localhost,127.0.0.1&port=25492,25493",
     f"{ADMIN}?host=localhost&port=25493",
 ])
 def test_equivalent_canonical_uri_forms_keep_scratch_target(monkeypatch, admin):
@@ -298,6 +296,21 @@ def test_equivalent_canonical_uri_forms_keep_scratch_target(monkeypatch, admin):
         assert fixture.process.call_args.kwargs["env"]["DATABASE_URL"] == expected.replace("postgresql://", "postgresql+psycopg://", 1)
     finally:
         generator.close()
+
+
+@pytest.mark.parametrize("admin", [
+    "postgresql://synthetic_admin:synthetic@/postgres?host=localhost,127.0.0.1",
+    "postgresql://synthetic_admin:synthetic@/postgres?host=localhost,127.0.0.1&port=25492,25493",
+])
+def test_equivalent_multiple_uri_forms_preserve_scratch_syntax_only(monkeypatch, admin):
+    fixture = _fixture(monkeypatch, {"RQ24B_PG_ADMIN_URL": admin})
+    assert fixture.scope["_candidate_admin_urls"]() == [admin]
+    expected = admin.replace("/postgres", f"/{SCRATCH}")
+    assert fixture.scope["_scratch_urls"](admin) == (
+        expected, expected.replace("postgresql://", "postgresql+psycopg://", 1),
+    )
+    fixture.connect.assert_not_called()
+    fixture.process.assert_not_called()
 
 
 def test_fallback_implicit_port_disagreement_with_ambient_port_is_refused(monkeypatch):
@@ -331,3 +344,40 @@ def test_explicit_sqlalchemy_uri_normalization_does_not_allow_unsafe_override(mo
         next(fixture.scope["pg_engine"]())
     fixture.connect.assert_not_called()
     fixture.process.assert_not_called()
+
+
+@pytest.mark.parametrize("admin,ambient", [
+    ("postgresql://synthetic_admin:synthetic@/postgres?host=localhost,127.0.0.1", {}),
+    ("postgresql://synthetic_admin:synthetic@/postgres?host=localhost,127.0.0.1&port=25492,25493", {}),
+    ("postgresql://synthetic_admin:synthetic@localhost,127.0.0.1/postgres", {}),
+    ("postgresql://synthetic_admin:synthetic@/postgres?host=localhost%2C127.0.0.1", {}),
+    ("postgresql:///postgres", {"PGHOST": "localhost,127.0.0.1"}),
+    ("postgresql:///postgres", {"PGPORT": "25492,25493"}),
+])
+def test_multiple_effective_targets_are_refused_before_any_provisioning(monkeypatch, admin, ambient):
+    fixture = _fixture(monkeypatch, {"RQ24B_PG_ADMIN_URL": admin, **ambient})
+    # Parser agreement and preservation are not proof of one physical target.
+    assert fixture.scope["_candidate_admin_urls"]() == [admin]
+    fixture.scope["_scratch_urls"](admin)
+    generator = fixture.scope["pg_engine"]()
+    try:
+        with pytest.raises(RuntimeError, match="multiple libpq targets"):
+            next(generator)
+        fixture.connect.assert_not_called()
+        fixture.sql.assert_not_called()
+        fixture.process.assert_not_called()
+        fixture.engine.assert_not_called()
+    finally:
+        generator.close()
+
+
+def test_single_explicit_target_overrides_inert_ambient_lists(monkeypatch):
+    fixture = _fixture(monkeypatch, {"PGHOST": "localhost,127.0.0.1", "PGPORT": "25492,25493"})
+    assert fixture.scope["_candidate_admin_urls"]() == [ADMIN]
+    generator = fixture.scope["pg_engine"]()
+    try:
+        next(generator)
+        assert fixture.connect.call_args_list[0].args[0] == ADMIN
+        fixture.process.assert_called_once()
+    finally:
+        generator.close()

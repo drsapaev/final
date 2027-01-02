@@ -31,7 +31,9 @@ supply the actually dialed address) are rejected, so a remote admin
 DSN must be
 passed explicitly via the test-owned ``RQ24B_PG_ADMIN_URL``. Even explicit
 candidates reject hidden address/database query overrides and inherited
-PGHOSTADDR/PGSERVICE. PGHOST/PGPORT must remain unchanged throughout the fixture. SQLite is
+PGHOSTADDR/PGSERVICE. PGHOST/PGPORT must remain unchanged throughout the fixture.
+Multiple effective hosts or ports can parse equivalently but are not admitted
+for scratch provisioning, because independent connections could fail over. SQLite is
 never a substitute here. The HTTP surfaces run
 through the real FastAPI app (TestClient) against that scratch
 database; the display-board WebSocket is exercised through the real
@@ -357,6 +359,23 @@ def pg_engine():
                 "stop and verify any scratch cleanup separately"
             )
 
+    def _require_single_target(candidate):
+        # Equal connection arguments do not bind independent connections to
+        # the same responder when libpq can fall back to another host/port.
+        # Retain the pure URI parser contract, but do not provision via lists.
+        from psycopg.conninfo import conninfo_to_dict
+
+        try:
+            params = conninfo_to_dict(candidate)
+        except Exception:  # noqa: BLE001 — do not expose a connection string
+            raise RuntimeError("RQ24b libpq query destination is unsafe") from None
+        effective = (
+            params.get("host") or os.getenv("PGHOST") or "",
+            params.get("port") or os.getenv("PGPORT") or "",
+        )
+        if any("," in value for value in effective):
+            raise RuntimeError("RQ24b multiple libpq targets are unsafe for scratch DDL")
+
     # Even a caller replacing the candidate resolver cannot bypass admission.
     _require_no_redirect()
     last_error: Exception | None = None
@@ -365,6 +384,7 @@ def pg_engine():
         _require_no_redirect()
         if _has_unreproducible_query(candidate):
             raise RuntimeError("RQ24b libpq query destination is unsafe")
+        _require_single_target(candidate)
         try:
             with psycopg.connect(candidate, connect_timeout=5, autocommit=True) as c:
                 _require_no_redirect()
@@ -384,6 +404,7 @@ def pg_engine():
     # No pre-drop: the name is unique per run, so a leftover database can
     # never be silently reused — a name collision fails loudly instead.
     _require_no_redirect()
+    _require_single_target(admin_url)
     with psycopg.connect(admin_url, autocommit=True) as c:
         _require_no_redirect()
         c.execute(f'CREATE DATABASE "{SCRATCH_DB}"')
