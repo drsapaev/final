@@ -388,3 +388,199 @@ describe('QMAN-FE-001 (audit 3886): failed current-selection load is fail-closed
     expect(result.current.statistics).toEqual({ total_entries: 0, waiting: 0, completed: 0 });
   });
 });
+
+describe('T18: historical specialty buckets preserve physical doctor ownership', () => {
+  const targetDate = '2026-11-03';
+  const doctorRow = (id: number, owner: number, queueId: number | null, status: string) => ({
+    id,
+    status,
+    queue_owner_kind: 'doctor',
+    queue_owner_id: owner,
+    daily_queue_id: queueId,
+  });
+  const mixedQueue = {
+    ...cardioQueue,
+    entries: [
+      doctorRow(201, CARDIO_DOCTOR_ID, 41, 'waiting'),
+      doctorRow(202, 4, 42, 'served'),
+      doctorRow(203, CARDIO_DOCTOR_ID, 43, 'served'),
+      doctorRow(204, 5, null, 'scheduled'),
+    ],
+    stats: { total_entries: 4, waiting: 1, completed: 2 },
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    apiMock.get.mockResolvedValue({ data: { date: targetDate, queues: [mixedQueue, labQueue] } });
+  });
+
+  it('selects only the first doctor\'s physical entries across distinct historical queue IDs', async () => {
+    const { result } = renderHook(() => useQueueManager());
+    await act(async () => {
+      await result.current.loadQueueSnapshot({ specialistId: CARDIO_DOCTOR_ID, targetDate });
+    });
+    expect(result.current.queueData?.entries?.map(entry => entry.id)).toEqual([201, 203]);
+    expect(result.current.statistics).toEqual({ total_entries: 2, waiting: 1, completed: 1 });
+    expect(result.current.queueData?.queue_id).toBeUndefined();
+  });
+
+  it('selects a second doctor despite a different legacy bucket representative', async () => {
+    const { result } = renderHook(() => useQueueManager());
+    await act(async () => {
+      await result.current.loadQueueSnapshot({ specialistId: 4, targetDate });
+    });
+    expect(result.current.queueData?.entries?.map(entry => entry.id)).toEqual([202]);
+    expect(result.current.statistics).toEqual({ total_entries: 1, waiting: 0, completed: 1 });
+    expect(result.current.queueData?.queue_id).toBe(42);
+  });
+
+  it('does not synthesize a physical queue from an appointment without a queue ticket', async () => {
+    apiMock.get.mockResolvedValue({ data: { date: targetDate, queues: [{
+      ...mixedQueue, specialist_id: 5, entries: [doctorRow(204, 5, null, 'scheduled')],
+      stats: { total_entries: 1, waiting: 0, completed: 0 },
+    }] } });
+    const { result } = renderHook(() => useQueueManager());
+    await act(async () => {
+      await result.current.loadQueueSnapshot({ specialistId: 5, targetDate });
+    });
+    expect(result.current.queueData).toBeNull();
+    expect(result.current.statistics).toEqual({ total_entries: 0, waiting: 0, completed: 0 });
+  });
+
+  it('preserves the registry resource queue even when rows include explicit resource ownership', async () => {
+    const resourceRows = labQueue.entries.map(entry => ({
+      ...entry, queue_owner_kind: 'resource', queue_owner_id: 5, daily_queue_id: 51,
+    }));
+    apiMock.get.mockResolvedValue({ data: { date: targetDate, queues: [{
+      ...labQueue, entries: resourceRows,
+    }] } });
+    const { result } = renderHook(() => useQueueManager());
+    await act(async () => {
+      await result.current.loadQueueSnapshot({ specialistId: LAB_SPECIALIST_ID, targetDate });
+    });
+    expect(result.current.queueData?.entries).toEqual(resourceRows);
+    expect(result.current.statistics).toEqual({ total_entries: 2, waiting: 2, completed: 0 });
+  });
+});
+
+
+describe('T18: mixed ownership axes and ambiguous legacy buckets', () => {
+  const targetDate = '2026-11-03';
+  const mixed = {
+    queue_id: 1, specialist_id: 3, specialty: 'cardiology',
+    queue_resource_id: 5, routing_specialists: [7], specialists: [{ id: 3 }],
+    entries: [
+      { id: 1, status: 'waiting', queue_owner_kind: 'doctor', queue_owner_id: 3, daily_queue_id: 31 },
+      { id: 2, status: 'served', queue_owner_kind: 'resource', queue_owner_id: 5, daily_queue_id: 51 },
+      { id: 3, status: 'waiting', queue_owner_kind: null, queue_owner_id: null, daily_queue_id: null },
+    ], stats: { total_entries: 3, waiting: 2, completed: 1 },
+  };
+  beforeEach(() => vi.clearAllMocks());
+  async function readQueue(bucket: unknown, specialistId: number) {
+    apiMock.get.mockResolvedValue({ data: { date: targetDate, queues: [bucket] } });
+    const { result } = renderHook(() => useQueueManager());
+    await act(async () => { await result.current.loadQueueSnapshot({ specialistId, targetDate }); });
+    return result.current;
+  }
+  it('selects only doctor-owned physical rows in a mixed resource bucket', async () => {
+    const result = await readQueue(mixed, 3);
+    expect(result.queueData?.entries?.map(entry => entry.id)).toEqual([1]);
+    expect(result.queueData?.queue_id).toBe(31);
+    expect(result.queueData?.queue_resource_id).toBeUndefined();
+    expect(result.statistics).toEqual({ total_entries: 1, waiting: 1, completed: 0 });
+  });
+  it('selects only explicitly resource-owned physical rows for a routed specialist', async () => {
+    const result = await readQueue(mixed, 7);
+    expect(result.queueData?.entries?.map(entry => entry.id)).toEqual([2]);
+    expect(result.queueData?.queue_id).toBe(51);
+    expect(result.queueData?.queue_resource_id).toBe(5);
+    expect(result.queueData?.specialist_id).toBeUndefined();
+    expect(result.statistics).toEqual({ total_entries: 1, waiting: 0, completed: 1 });
+  });
+  it('keeps an issued resource queue when a different valid resource has an unissued record', async () => {
+    const result = await readQueue({ ...mixed, entries: [...mixed.entries,
+      { id: 6, status: 'scheduled', queue_owner_kind: 'resource', queue_owner_id: 6, daily_queue_id: null },
+    ] }, 7);
+    expect(result.queueData?.entries?.map(entry => entry.id)).toEqual([2]);
+    expect(result.queueData?.queue_id).toBe(51);
+    expect(result.queueData?.queue_resource_id).toBe(5);
+    expect(result.statistics).toEqual({ total_entries: 1, waiting: 0, completed: 1 });
+  });
+  it('does not fabricate a second physical owner axis from an explicitly unissued resource record', async () => {
+    const result = await readQueue({ ...mixed, routing_specialists: [3], entries: [mixed.entries[0],
+      { id: 6, status: 'scheduled', queue_owner_kind: 'resource', queue_owner_id: 5, daily_queue_id: null },
+    ] }, 3);
+    expect(result.queueData?.entries?.map(entry => entry.id)).toEqual([1]);
+    expect(result.queueData?.queue_id).toBe(31);
+  });
+  it.each([
+    { queue_owner_id: null, daily_queue_id: null },
+    { queue_owner_id: 6, daily_queue_id: undefined },
+    { queue_owner_id: 6, daily_queue_id: 0 },
+  ])('does not treat malformed resource ownership as a known unissued row (%j)', async malformed => {
+    const result = await readQueue({ ...mixed, entries: [...mixed.entries,
+      { id: 6, status: 'scheduled', queue_owner_kind: 'resource', ...malformed },
+    ] }, 7);
+    expect(result.queueData).toBeNull();
+  });
+  it('fails closed if a selected specialist matches both ownership axes', async () => {
+    const result = await readQueue({ ...mixed, routing_specialists: [3] }, 3);
+    expect(result.queueData).toBeNull();
+  });
+  it('fails closed if multiple resource owners make bucket routing ambiguous', async () => {
+    const result = await readQueue({ ...mixed, entries: [...mixed.entries,
+      { id: 4, status: 'waiting', queue_owner_kind: 'resource', queue_owner_id: 6, daily_queue_id: 61 },
+    ] }, 7);
+    expect(result.queueData).toBeNull();
+  });
+  it('fails closed on multiple advertised doctors with no row ownership metadata', async () => {
+    const result = await readQueue({ queue_id: 1, specialist_id: 3, specialists: [{ id: 3 }, { id: 4 }],
+      entries: [{ id: 1, status: 'waiting' }, { id: 2, status: 'waiting' }],
+    }, 3);
+    expect(result.queueData).toBeNull();
+  });
+  it('preserves a clearly single-owner legacy payload without new row fields', async () => {
+    const result = await readQueue({ queue_id: 1, specialist_id: 3, specialists: [{ id: 3 }],
+      entries: [{ id: 1, status: 'waiting' }], stats: { total_entries: 1, waiting: 1, completed: 0 },
+    }, 3);
+    expect(result.queueData?.entries?.map(entry => entry.id)).toEqual([1]);
+    expect(result.statistics?.total_entries).toBe(1);
+  });
+  it('fails closed on contradictory owners for the same physical queue ID', async () => {
+    const result = await readQueue({ ...mixed, entries: [...mixed.entries,
+      { id: 5, status: 'waiting', queue_owner_kind: 'doctor', queue_owner_id: 4, daily_queue_id: 31 },
+    ] }, 3);
+    expect(result.queueData).toBeNull();
+  });
+  it.each([3, 7])('rejects ambiguous legacy doctor/resource overlap for specialist %s', async specialistId => {
+    const result = await readQueue({ ...mixed, entries: [{ id: 1, status: 'waiting' }, { id: 2, status: 'waiting' }] }, specialistId);
+    expect(result.queueData).toBeNull();
+  });
+  it.each([false, true])('uses the proven physical owner, never unknown rows, even if the bucket agrees (%s)', async matchingBucket => {
+    const bucket = { queue_id: matchingBucket ? 31 : 42, specialist_id: matchingBucket ? 3 : 4,
+      entries: [
+        { id: 1, status: 'waiting', queue_owner_kind: 'doctor', queue_owner_id: 3, daily_queue_id: 31 },
+        { id: 404, status: 'waiting' },
+      ], stats: { total_entries: 2, waiting: 2, completed: 0 },
+    };
+    const actualOwner = await readQueue(bucket, 3);
+    expect(actualOwner.queueData?.queue_id).toBe(31);
+    expect(actualOwner.queueData?.entries?.map(entry => entry.id)).toEqual([1]);
+    expect(actualOwner.statistics?.waiting).toBe(1);
+    const otherOwner = await readQueue(bucket, 4);
+    expect(otherOwner.queueData).toBeNull();
+  });
+
+  it('rejects a nonempty legacy bucket whose representative is the only ownership clue', async () => {
+    const result = await readQueue({ queue_id: 1, specialist_id: 3,
+      entries: [{ id: 1, status: 'waiting' }, { id: 2, status: 'waiting' }],
+    }, 3);
+    expect(result.queueData).toBeNull();
+  });
+  it('preserves a legacy bucket when every row identifies the selected specialist', async () => {
+    const result = await readQueue({ queue_id: 1, specialist_id: 3,
+      entries: [{ id: 1, status: 'waiting', specialist_id: 3 }],
+    }, 3);
+    expect(result.queueData?.entries?.map(entry => entry.id)).toEqual([1]);
+  });
+});

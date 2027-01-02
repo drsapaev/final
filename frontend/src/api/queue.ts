@@ -184,9 +184,36 @@ const validOpening = (value: unknown): value is string =>
   typeof value === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/.test(value)
   && Number.isFinite(Date.parse(value));
 
-export async function fetchReceptionState({ targetDate, specialistId }: ReceptionSlotArgs): Promise<ReceptionState> {
+function isProvenSameOriginReception(params: Record<string, unknown>): boolean {
+  // Axios resolves the real configured API base and params. If it cannot
+  // resolve an absolute same-origin HTTP(S) URL, do not add a non-simple
+  // request header: cross-origin deployments must keep their CORS contract.
+  try {
+    const browserOrigin = globalThis.location?.origin;
+    if (!browserOrigin || typeof api.getUri !== 'function') return false;
+    const target = new URL(api.getUri({ url: '/registrar/reception', params }));
+    return ['http:', 'https:'].includes(target.protocol) && target.origin === browserOrigin
+      && !target.username && !target.password;
+  } catch { return false; }
+}
+
+export async function fetchReceptionState({
+  targetDate, specialistId, freshRead = false,
+}: ReceptionSlotArgs & { freshRead?: boolean }): Promise<ReceptionState> {
+  // The existing stock service worker keys its fallback by the full Request
+  // URL. A date/specialist-only GET can replay an older confirmation after a
+  // network failure. Only the click-time implicit QR read needs a new key.
+  // Use independent randomness (not a clock); if unavailable, fail closed.
+  // No persistent client state or backend contract change; the no-store
+  // request header is only added for a proven same-origin Axios target.
+  const freshKey = freshRead
+    ? Array.from(globalThis.crypto.getRandomValues(new Uint8Array(16)),
+        byte => byte.toString(16).padStart(2, '0')).join('')
+    : undefined;
+  const params = { day: targetDate, specialist_id: specialistId, ...(freshKey ? { _reception_fresh: freshKey } : {}) };
   const { data } = await api.get<ReceptionState>('/registrar/reception', {
-    params: { day: targetDate, specialist_id: specialistId },
+    params,
+    ...(freshKey && isProvenSameOriginReception(params) ? { headers: { 'Cache-Control': 'no-store' } } : {}),
   });
   if (typeof data?.clinic_date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(data.clinic_date)
     || !Array.isArray(data.queues)) throw new Error('Invalid reception state');

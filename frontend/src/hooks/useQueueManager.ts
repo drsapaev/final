@@ -103,59 +103,89 @@ const pickQueueForDoctor = (
     }))
   });
 
-  // ✅ ИСПРАВЛЕНО: Проверяем только по specialist_id (точное совпадение)
-  // Это гарантирует, что для врача с ID=1,2,3 будет найдена именно его очередь
-  const foundQueue = payload.queues.find((queue) => {
-    // Приоритет 1: Точное совпадение по specialist_id
-    if (queue.specialist_id !== undefined && queue.specialist_id !== null) {
-      const queueSpecialistId = Number(queue.specialist_id);
-      if (queueSpecialistId === doctorId || (doctor?.id && queueSpecialistId === Number(doctor.id))) {
-        logger.debug('[useQueueManager] ✅ Найдена очередь по specialist_id:', {
-          queueSpecialistId,
-          doctorId,
-          doctorIdFromDoctor: doctor?.id,
-          specialty: queue.specialty
-        });
-        return true;
-      }
-    }
-    // QD-2C (Codex round-17 P1): ресурсная ось — чистая очередь реестра
-    // (specialist_id null, queue_resource_id задан) маршрутизируется
-    // через routing_specialists: легаси-специалисты, чья специальность
-    // ведёт в тег реестра. Без этой оси выбор легаси lab/ЭКГ специалиста
-    // подменял живую ресурсную очередь пустой и скрывал ожидающих
-    // пациентов; владение остаётся на оси ресурса (specialist_id null).
-    const routing = queue.routing_specialists;
-    if (Array.isArray(routing) && routing.length > 0) {
-      const matched = routing.some(
-        (rid) => Number(rid) === doctorId || (doctor?.id && Number(rid) === Number(doctor.id))
-      );
-      if (matched) {
-        logger.debug('[useQueueManager] ✅ Найдена очередь по routing_specialists (ресурсная ось):', {
-          doctorId,
-          doctorIdFromDoctor: doctor?.id,
-          queueResourceId: queue.queue_resource_id,
-          specialty: queue.specialty
-        });
-        return true;
-      }
-    }
-    return false;
-  });
+  // Specialty buckets may mix doctor and resource rows. Their representative
+  // specialist_id, resource metadata and ordinal queue_id are not row owners.
+  // Never fall back to a bucket-wide view when any row ownership is present.
+  if (!Number.isSafeInteger(doctorId) || doctorId <= 0) return null;
+  const positiveId = (value: unknown): value is number =>
+    typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
+  for (const queue of payload.queues) {
+    const rows = queue.entries ?? [];
+    const routing = queue.routing_specialists ?? [];
+    const routed = routing.some(id => Number(id) === doctorId);
+    const representativeMatches = Number(queue.specialist_id) === doctorId;
+    const resourceId = Number(queue.queue_resource_id);
+    const hasRowOwnership = rows.some(entry =>
+      'queue_owner_kind' in entry || 'queue_owner_id' in entry || 'daily_queue_id' in entry);
 
-  if (!foundQueue) {
-    logger.warn('[useQueueManager] ❌ Очередь не найдена для врача:', {
-      specialistId,
-      doctorId,
-      doctorIdFromDoctor: doctor?.id,
-      availableQueues: payload.queues.map(q => ({
-        specialist_id: q.specialist_id,
-        specialty: q.specialty
-      }))
-    });
+    if (hasRowOwnership) {
+      const doctorRows = rows.filter(entry => entry.queue_owner_kind === 'doctor' &&
+        entry.queue_owner_id === doctorId && positiveId(entry.daily_queue_id));
+      // The server explicitly serializes a resource-owned, unissued record
+      // with a positive owner ID and null daily_queue_id. It establishes
+      // no physical queue owner. Keep malformed/missing identities in the
+      // ambiguity check rather than treating them as legitimate unissued rows.
+      const resourceOwners = new Set(rows.filter(entry => entry.queue_owner_kind === 'resource' &&
+        !(entry.daily_queue_id === null && positiveId(entry.queue_owner_id)))
+        .map(entry => entry.queue_owner_id));
+      // A bucket has only one routing list/resource field. If multiple row
+      // resource owners disagree, it cannot establish the selected route.
+      const resourceRows = routed && positiveId(resourceId)
+        && resourceOwners.size === 1 && resourceOwners.has(resourceId)
+        ? rows.filter(entry => entry.queue_owner_kind === 'resource' &&
+            entry.queue_owner_id === resourceId && positiveId(entry.daily_queue_id)) : [];
+      if (doctorRows.length && routed && resourceOwners.size) return null;
+      if (routed && resourceOwners.size && (!positiveId(resourceId) ||
+          resourceOwners.size !== 1 || !resourceOwners.has(resourceId))) return null;
+      const selectedRows = doctorRows.length ? doctorRows : resourceRows;
+      if (!selectedRows.length) continue;
+
+      const kind = doctorRows.length ? 'doctor' : 'resource';
+      const ownerId = kind === 'doctor' ? doctorId : resourceId;
+      const ids = new Set(selectedRows.map(entry => entry.daily_queue_id));
+      // A physical queue cannot attest two owner axes or IDs. Fail closed
+      // rather than silently showing one subset of contradicting server rows.
+      if (rows.some(entry => ids.has(entry.daily_queue_id) &&
+        (entry.queue_owner_kind !== kind || entry.queue_owner_id !== ownerId))) return null;
+      const entries = selectedRows.map(entry =>
+        entry.status === 'served' ? { ...entry, status: 'completed' as const } : entry);
+      return {
+        entries,
+        ...(kind === 'doctor' ? { specialist_id: ownerId } : {
+          queue_resource_id: ownerId, routing_specialists: routing,
+        }),
+        specialty: queue.specialty,
+        queue_id: ids.size === 1 ? entries[0]?.daily_queue_id ?? undefined : undefined,
+        stats: buildStatsFromEntries(entries),
+      };
+    }
+
+    // Legacy snapshots without row ownership are compatible only where the
+    // server supplies one clear owner axis. Multiple advertised doctors,
+    // contradictory specialist fields or doctor+resource axes are ambiguous.
+    if (!representativeMatches && !routed) continue;
+    const advertised = 'specialists' in queue ? queue.specialists : undefined;
+    const advertisedIds = advertised === undefined ? [] : Array.isArray(advertised)
+      ? advertised.map(item => Number(item?.id)) : [NaN];
+    if (advertisedIds.some(id => !positiveId(id)) || new Set(advertisedIds).size > 1) return null;
+    if (positiveId(resourceId)) {
+      if (!routed || queue.specialist_id != null || advertisedIds.length ||
+        rows.some(entry => entry.specialist_id != null)) return null;
+      return queue;
+    }
+    if (!representativeMatches || routing.length ||
+      advertisedIds.some(id => id !== doctorId) ||
+      rows.some(entry => entry.specialist_id != null && Number(entry.specialist_id) !== doctorId)) return null;
+    // Without an advertised single doctor, a nonempty legacy bucket needs
+    // explicit matching row specialist IDs. The representative alone cannot
+    // establish ownership of every patient in a specialty grouping.
+    if (rows.length && !advertisedIds.length &&
+      rows.some(entry => Number(entry.specialist_id) !== doctorId)) return null;
+    return queue;
   }
 
-  return foundQueue || null;
+  logger.warn('[useQueueManager] Очередь не найдена для врача:', { specialistId, doctorId });
+  return null;
 };
 
 const buildStatsFromEntries = (entries: QueueEntry[] = []): QueueStats => ({
@@ -169,7 +199,16 @@ const buildStatsFromEntries = (entries: QueueEntry[] = []): QueueStats => ({
 function dailyQueueSnapshot(payload: QueuePayload, selected: ReceptionQueue, specialistId: string | number): QueueData {
   const entries = (payload.queues ?? []).flatMap(bucket => bucket.entries ?? [])
     .filter(entry => entry.daily_queue_id === selected.id);
-  if (entries.some(entry => entry.queue_owner_kind === 'doctor' && Number(entry.queue_owner_id) !== Number(specialistId))) {
+  // A physical queue has exactly one owner axis and ID. The reception
+  // response proves the selected physical queue, not contradictory row
+  // identities within it. Reject the entire view before enabling commands.
+  // A resource owner ID is not a specialist ID; reception proves routing.
+  const owner = entries[0];
+  if (owner && entries.some(entry =>
+    (entry.queue_owner_kind !== 'doctor' && entry.queue_owner_kind !== 'resource') ||
+    typeof entry.queue_owner_id !== 'number' || !Number.isSafeInteger(entry.queue_owner_id) || entry.queue_owner_id <= 0 ||
+    entry.queue_owner_kind !== owner.queue_owner_kind || entry.queue_owner_id !== owner.queue_owner_id ||
+    (entry.queue_owner_kind === 'doctor' && entry.queue_owner_id !== Number(specialistId)))) {
     throw new Error('Queue owner mismatch');
   }
   // The registrar API uses `served` for a completed ticket. Normalize only
@@ -323,6 +362,9 @@ export const useQueueManager = (): UseQueueManagerReturn => {
     []
   );
 
+  // Doctor QR publication and pending state belong to the caller's active
+  // doctor/date selection. Return the requested calendar day for presentation;
+  // the response contract does not independently confirm that day.
   const generateDoctorQRCode = useCallback(
     async ({
       specialistId,
@@ -330,12 +372,11 @@ export const useQueueManager = (): UseQueueManagerReturn => {
       department,
       specialistName,
       expiresHours = 24,
-    }: GenerateDoctorQRCodeArgs) => {
+    }: GenerateDoctorQRCodeArgs): Promise<QrData> => {
       if (!specialistId || !targetDate) {
         throw new Error('Выберите врача и дату');
       }
 
-      setLoading(true);
       try {
         const payload = (await generateDoctorQrToken({
           specialistId,
@@ -343,17 +384,15 @@ export const useQueueManager = (): UseQueueManagerReturn => {
           targetDate,
           expiresHours,
         })) as QrData;
-        setQrData({
+        return {
           ...payload,
           specialist_name: payload.specialist_name || specialistName || 'Врач',
-          day: payload.day || targetDate,
+          day: targetDate,
+          target_date: targetDate,
           is_clinic_wide: false,
-        });
-        return payload;
+        };
       } catch (err: unknown) {
         throw toError(err, 'Ошибка генерации QR кода');
-      } finally {
-        setLoading(false);
       }
     },
     []

@@ -1,5 +1,5 @@
 import { useTranslation } from '../../i18n/useTranslation';
-import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef } from 'react';
 import type { CSSProperties } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 import ModernDialog from '../dialogs/ModernDialog';
@@ -18,7 +18,8 @@ import {
   Input } from '../ui/macos';
 import { getLocalDateString } from '../../utils/dateUtils';
 import { useQueueManager } from '../../hooks/useQueueManager';
-import type { QueueActionResponse, ReceptionQueue } from '../../types/domain/queue';
+import { fetchReceptionState } from '../../api/queue';
+import type { QrData, QueueActionResponse, ReceptionQueue } from '../../types/domain/queue';
 import { queueService } from '../../services/queue';
 // UX Audit Stage 3 (Queue issue 7.1):
 // WebSocket подписка для мгновенных обновлений очереди вместо 30s polling.
@@ -118,11 +119,11 @@ const ModernQueueManager = ({
 }: ModernQueueManagerProps) => {
   const isRegistrarMode = mode === 'registrar';
   const {
-    loading,
+    loading: queueLoading,
     queueData: snapshot,
     statistics: snapshotStats,
     receptionState,
-    qrData,
+    qrData: clinicQrData,
     specialists,
     loadQueueSnapshot,
     generateDoctorQRCode,
@@ -138,6 +139,9 @@ const ModernQueueManager = ({
   // date remains selected when a refresh brings a newer clinic day.
   const [internalDate, setInternalDate] = useState('');
   const [verifiedClinicDay, setVerifiedClinicDay] = useState<{ owner: string; date: string } | null>(null);
+  // Registrar calendar is clinic-wide, unlike the authenticated doctor
+  // action snapshot. Keep it independent of the selected physical queue.
+  const [verifiedRegistrarClinicDay, setVerifiedRegistrarClinicDay] = useState<string | null>(null);
   const browserDefaultDate = getLocalDateString();
   // PR-3856 review follow-up (controlled vs uncontrolled): when the parent
   // passes `selectedDoctor`, the prop is authoritative INCLUDING the empty
@@ -149,14 +153,60 @@ const ModernQueueManager = ({
   const clinicDayOwner = JSON.stringify([effectiveDoctor, actionSpecialty]);
   const clinicDay = actionSpecialty && verifiedClinicDay?.owner === clinicDayOwner
     ? verifiedClinicDay.date : undefined;
-  const effectiveDate = selectedDate || internalDate || clinicDay || browserDefaultDate;
-  const [showQrDialog, setShowQrDialog] = useState(false);
+  // QueueView marks an implicit URL date via clinicQrUsesServerDay; the
+  // parent-provided date is only a bootstrap fallback in that mode.
+  const registrarClinicDay = isRegistrarMode ? verifiedRegistrarClinicDay : null;
+  const effectiveDate = (clinicQrUsesServerDay ? registrarClinicDay : null)
+    || selectedDate || internalDate || clinicDay || browserDefaultDate;
+  const [showClinicQrDialog, setShowClinicQrDialog] = useState(false);
   const [autoRefresh, setAutoRefresh] = useState(true);
   const scope = JSON.stringify([mode, effectiveDoctor, effectiveDate, actionSpecialty]);
+  // A Doctor QR is owned by a single committed selection and request epoch.
+  // Moving A → B → A must not revive A's old in-flight response or download.
+  // Its busy state is separate from polling and from clinic-wide QR generation.
+  const doctorQrEpoch = useRef(0);
+  const doctorQrPendingRef = useRef<number | null>(null);
+  const [doctorQrPending, setDoctorQrPending] = useState<{ scope: string; epoch: number } | null>(null);
+  const [doctorQrPresentation, setDoctorQrPresentation] = useState<{
+    scope: string; epoch: number; data: QrData;
+  } | null>(null);
+  useLayoutEffect(() => {
+    setDoctorQrPending(null);
+    setDoctorQrPresentation(null);
+    return () => {
+      doctorQrEpoch.current += 1;
+      doctorQrPendingRef.current = null;
+    };
+  }, [scope]);
+  const currentDoctorQr = doctorQrPresentation?.scope === scope ? doctorQrPresentation : null;
+  const qrData = currentDoctorQr?.data ?? clinicQrData;
+  const showQrDialog = Boolean(currentDoctorQr) || showClinicQrDialog;
+  const loading = queueLoading || doctorQrPending?.scope === scope;
+  const clearDoctorQr = () => {
+    doctorQrEpoch.current += 1;
+    doctorQrPendingRef.current = null;
+    setDoctorQrPending(null);
+    setDoctorQrPresentation(null);
+  };
+  const closeQrDialog = () => {
+    clearDoctorQr();
+    setShowClinicQrDialog(false);
+  };
+
   const [choice, setChoice] = useState<{ scope: string; id: number } | null>(null);
   const chosenId = choice?.scope === scope ? choice.id : null;
   const selectionKey = JSON.stringify([scope, chosenId]);
   const reception = receptionState?.key === selectionKey ? receptionState : null;
+  const receptionClinicDay = reception?.clinic_date;
+  useEffect(() => {
+    if (!isRegistrarMode || !receptionClinicDay) return;
+    // useQueueManager validates the server day and owns request epochs.
+    // Do not let an older reported day undo a newer one; existing mutation
+    // guards still require the reception response to agree with effectiveDate.
+    setVerifiedRegistrarClinicDay(previous =>
+      previous && previous >= receptionClinicDay ? previous : receptionClinicDay
+    );
+  }, [isRegistrarMode, receptionClinicDay]);
   const selected = reception?.selected;
   const needsChoice = reception?.needsChoice;
   const showSnapshot = !isRegistrarMode || (reception && !needsChoice);
@@ -167,7 +217,14 @@ const ModernQueueManager = ({
   const selectionKeyRef = useRef(selectionKey);
   selectionKeyRef.current = selectionKey;
   const loadEpoch = useRef(0);
-  useEffect(() => {
+  // Preserve the original #4198 committed-selection consent lifetime alongside
+  // the newer loadEpoch guard. Layout cleanup invalidates even A → B → A or
+  // unmount before the next passive load/cleanup, without changing the API.
+  const receptionConsentGeneration = useRef(0);
+  useLayoutEffect(() => () => {
+    receptionConsentGeneration.current += 1;
+  }, [selectionKey, receptionClinicDay, selected?.id, selected?.opened_at, selected?.active, needsChoice]);
+  useLayoutEffect(() => {
     setChoice(null);
   }, [scope]);
   const startingRef = useRef(false);
@@ -407,28 +464,72 @@ const ModernQueueManager = ({
     return () => window.removeEventListener('queueUpdated', handleQueueUpdate);
   }, [actionSpecialty, loadQueue]);
 
+  // An implicit today must never issue a dated Doctor QR from the
+  // bootstrap date or from another selection's stale confirmation.
+  // Explicit URL dates and clinic-wide QR retain their existing paths.
+  const implicitDoctorQrUnverified = Boolean(
+    isRegistrarMode && clinicQrUsesServerDay
+    && (!online || queueLoadError || reception?.clinic_date !== effectiveDate)
+  );
+
   // Генерация QR кода для одного специалиста
   const generateQR = async () => {
     if (!effectiveDoctor || !effectiveDate) {
       toast.error(t('misc.mqm_select_doctor_and_date'));
       return;
     }
+    if (doctorQrPendingRef.current !== null) return;
+    if (isRegistrarMode && clinicQrUsesServerDay
+      && (implicitDoctorQrUnverified || loading || !navigator.onLine)) return;
 
     const doctor = doctors.find(
       (item) => String(item.id) === String(effectiveDoctor)
     );
 
+    const epoch = ++doctorQrEpoch.current;
+    const snapshotEpoch = loadEpoch.current;
+    doctorQrPendingRef.current = epoch;
+    setDoctorQrPending({ scope, epoch });
+    setDoctorQrPresentation(null);
     try {
-      await generateDoctorQRCode({
+      if (isRegistrarMode && clinicQrUsesServerDay) {
+        // A previously confirmed clinic day can expire before the next
+        // polling tick (or while polling is disabled). Ask the existing
+        // authoritative reception read immediately before implicit issuance.
+        // Keep the explicit date parameter: omission has different cutoff
+        // semantics on the server and is not equivalent to clinic today.
+        const fresh = await fetchReceptionState({
+          specialistId: effectiveDoctor, targetDate: effectiveDate, freshRead: true,
+        });
+        if (doctorQrEpoch.current !== epoch || selectionKeyRef.current !== selectionKey
+          || loadEpoch.current !== snapshotEpoch || !navigator.onLine) return;
+        if (fresh.clinic_date !== effectiveDate) {
+          // Never issue for a different day under an old click. Refresh the
+          // selection via its normal owner and require a fresh user action.
+          toast.info(t('misc.mqm_reception_changed'));
+          await loadQueue();
+          return;
+        }
+      }
+      const data = await generateDoctorQRCode({
         specialistId: effectiveDoctor,
         targetDate: effectiveDate,
         department: doctor?.department || doctor?.specialty || 'general',
         specialistName: doctor?.full_name || doctor?.name
       });
-      setShowQrDialog(true);
+      if (doctorQrEpoch.current !== epoch) return;
+      setShowClinicQrDialog(false);
+      setDoctorQrPresentation({ scope, epoch, data });
       toast.success(t('misc.mqm_qr_generated'));
     } catch (error) {
-      toast.error(getErrorMessage(error) || t('misc.mqm_qr_gen_error'));
+      if (doctorQrEpoch.current === epoch) {
+        toast.error(getErrorMessage(error) || t('misc.mqm_qr_gen_error'));
+      }
+    } finally {
+      if (doctorQrPendingRef.current === epoch) {
+        doctorQrPendingRef.current = null;
+        setDoctorQrPending(null);
+      }
     }
   };
 
@@ -439,9 +540,10 @@ const ModernQueueManager = ({
       return;
     }
 
+    clearDoctorQr();
     try {
       await generateClinicQRCode({ targetDate: clinicQrUsesServerDay ? undefined : effectiveDate });
-      setShowQrDialog(true);
+      setShowClinicQrDialog(true);
       toast.success(t('misc.mqm_clinic_qr_generated'));
     } catch (error) {
       const detail = error instanceof RangeError ? undefined : getErrorMessage(error);
@@ -462,6 +564,7 @@ const ModernQueueManager = ({
   const changeReception = async () => {
     if (!canManage || !navigator.onLine) return;
     const epoch = loadEpoch.current;
+    const consentGeneration = receptionConsentGeneration.current;
     const expectedOpenedAt = selected?.opened_at;
     const doctorName = doctorOptions.find(item => String(item.id) === effectiveDoctor)?.label;
     const target = [doctorName, effectiveDate, selected && queueLabel(selected)].filter(Boolean).join(' · ');
@@ -473,7 +576,7 @@ const ModernQueueManager = ({
       cancelLabel: t('misc.cancel'),
       intent: expectedOpenedAt ? 'primary' : 'warning',
     });
-    if (!confirmed) return;
+    if (!confirmed || consentGeneration !== receptionConsentGeneration.current) return;
     // Never apply an earlier confirmation to another queue or a newer opening.
     if (!navigator.onLine || selectionKeyRef.current !== selectionKey || epoch !== loadEpoch.current) {
       toast.info(t('misc.mqm_reception_changed'));
@@ -577,7 +680,11 @@ const ModernQueueManager = ({
       },
     });
 
+    // Image decoding is asynchronous. Do not finish an old Doctor QR
+    // download (including the raw fallback) after its dialog/owner changed.
+    const downloadEpoch = currentDoctorQr?.epoch;
     const finishDownload = (dataUrl: string) => {
+      if (downloadEpoch !== undefined && doctorQrEpoch.current !== downloadEpoch) return;
       const link = document.createElement('a');
       link.download = `qr-queue-${qrData.day}-${(qrData.specialist_name || 'doctor').replace(/\s+/g, '_')}.png`;
       link.href = dataUrl;
@@ -717,7 +824,7 @@ const ModernQueueManager = ({
                 // Min удален, чтобы можно было смотреть историю и текущий день в любое время.
                 // Max добавлен — без него можно создать очередь на 2030 год.
                 // Раньше: только комментарий, без max.
-                max={clinicDay || browserDefaultDate}
+                max={registrarClinicDay || clinicDay || browserDefaultDate}
                 onChange={(e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) => {
                   const newDate = e.target.value;
                   setInternalDate(newDate === clinicDay ? '' : newDate);
@@ -782,7 +889,7 @@ const ModernQueueManager = ({
                 variant="primary"
                 size="default"
                 onClick={generateQR}
-                disabled={!effectiveDoctor || loading}
+                disabled={!effectiveDoctor || loading || implicitDoctorQrUnverified}
                 className="mqm-button-icon"
                 title={t('misc.mqm_title_gen_doctor_qr')}>
 
@@ -1024,7 +1131,7 @@ const ModernQueueManager = ({
       {/* Диалог QR кода */}
       {isRegistrarMode && <ModernDialog
         isOpen={showQrDialog}
-        onClose={() => setShowQrDialog(false)}
+        onClose={closeQrDialog}
         title={qrData?.is_clinic_wide ? t('misc.mqm_dialog_title_clinic_qr') : t('misc.mqm_dialog_title_doctor_qr')}
         maxWidth="32rem"
         maxHeight="calc(100dvh - 2rem)"
@@ -1071,7 +1178,7 @@ const ModernQueueManager = ({
                   day: 'numeric',
                   month: 'long',
                   year: 'numeric',
-                  timeZone: qrData.is_clinic_wide ? 'UTC' : undefined
+                  timeZone: 'UTC'
                 })}
                 </span>
               </div>
@@ -1143,7 +1250,7 @@ const ModernQueueManager = ({
             </Button>
             <Button
               variant="secondary"
-              onClick={() => setShowQrDialog(false)}
+              onClick={closeQrDialog}
               className="mqm-qr-action-btn">
 
               {t('misc.mqm_close')}

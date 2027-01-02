@@ -15,11 +15,12 @@ const day = '2026-12-24';
 const version = '2026-12-24T07:00:00.123456+05:00';
 const first = { id: 701, tag: 'A1', cabinet: '11', opened_at: null, active: true };
 const second = { ...first, id: 702, tag: 'A2', cabinet: '12' };
+const otherDoctorQueue = { ...first, id: 703, tag: 'B1', cabinet: '13' };
 let rows: ReceptionQueue[];
 let clinicDate: string;
-const view = (doctor = '7') => (
+const view = (doctor = '7', selectedDay = day) => (
   <ThemeProvider>
-    <ModernQueueManager mode="registrar" selectedDoctor={doctor} selectedDate={day} />
+    <ModernQueueManager mode="registrar" selectedDoctor={doctor} selectedDate={selectedDay} />
   </ThemeProvider>
 );
 const button = (key: string) => screen.getByRole('button', { name: 'misc.mqm_' + key });
@@ -38,12 +39,12 @@ beforeEach(() => {
   rows = [first, second];
   clinicDate = day;
   mock.confirm.mockResolvedValue(true);
-  mock.get.mockImplementation(async (url: string) => {
+  mock.get.mockImplementation(async (url: string, config?: { params?: { target_date?: string } }) => {
     if (url === '/queue/available-specialists') return { data: [{ id: 7, full_name: 'SYNTHETIC-A' }, { id: 8, full_name: 'SYNTHETIC-B' }] };
     if (url === '/registrar/reception') return { data: { clinic_date: clinicDate, queues: rows } };
-    if (url === '/registrar/queues/today') return { data: { date: day, queues: [{
+    if (url === '/registrar/queues/today') return { data: { date: config?.params?.target_date ?? day, queues: [{
       queue_id: 2, specialist_id: 7, is_open: true,
-      entries: [{ id: 3, daily_queue_id: 701, patient_name: 'SYNTHETIC-A1', status: 'waiting' }],
+      entries: [{ id: 3, daily_queue_id: 701, queue_owner_kind: 'doctor', queue_owner_id: 7, patient_name: 'SYNTHETIC-A1', status: 'waiting' }],
     }] } };
     throw new Error('Unexpected request');
   });
@@ -71,6 +72,67 @@ describe('registrar reception on the selected physical queue', () => {
     expect(screen.getByText('misc.mqm_completed').previousElementSibling).toHaveTextContent('2');
     expect(screen.getByText('misc.mqm_waiting').previousElementSibling).toHaveTextContent('1');
     expect(screen.getAllByText('Завершен')).toHaveLength(2);
+    expect(mock.post).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['mixed doctor/resource', { queue_owner_kind: 'resource', queue_owner_id: 55 }],
+    ['unknown null owner', { queue_owner_kind: null, queue_owner_id: null }],
+    ['absent owner fields', {}],
+    ['invalid owner kind', { queue_owner_kind: 'unknown', queue_owner_id: 7 }],
+    ['foreign doctor', { queue_owner_kind: 'doctor', queue_owner_id: 8 }],
+    ['invalid owner ID', { queue_owner_kind: 'doctor', queue_owner_id: 0 }],
+  ])('fails closed on %s in a selected physical queue and disables commands', async (_label, conflicting) => {
+    rows = [{ ...first, can_call_next: true }];
+    render(view());
+    await screen.findByText('SYNTHETIC-A1');
+    expect(button('call')).toBeEnabled();
+    const get = mock.get.getMockImplementation()!;
+    mock.get.mockImplementation(async (url: string) => {
+      if (url === '/registrar/queues/today') return { data: { date: day, queues: [{
+        queue_id: 2, specialist_id: 7, entries: [
+          { ...conflicting, id: 4, daily_queue_id: 701, patient_name: 'SYNTHETIC-CONFLICT', status: 'waiting' },
+          { id: 3, daily_queue_id: 701, queue_owner_kind: 'doctor', queue_owner_id: 7, patient_name: 'SYNTHETIC-A1', status: 'waiting' },
+        ],
+      }] } };
+      return get(url);
+    });
+    await userEvent.setup().click(button('refresh_queue'));
+    expect(await screen.findByText(/mqm_queue_load_failed/)).toBeVisible();
+    expect(screen.queryByText('SYNTHETIC-A1')).toBeNull();
+    expect(screen.queryByText('SYNTHETIC-CONFLICT')).toBeNull();
+    expect(button('call')).toBeDisabled();
+    expect(open()).toBeDisabled();
+    fireEvent.click(button('call'));
+    fireEvent.click(open());
+    expect(mock.post).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])('preserves a consistent resource queue and rejects two different resource owners (%s)', async mixed => {
+    rows = [{ ...first, can_call_next: true }];
+    const get = mock.get.getMockImplementation()!;
+    mock.get.mockImplementation(async (url: string) => {
+      if (url === '/registrar/queues/today') return { data: { date: day, queues: [{
+        queue_id: 2, specialist_id: null, queue_resource_id: 55, routing_specialists: [7], entries: [
+          { id: 3, daily_queue_id: 701, queue_owner_kind: 'resource', queue_owner_id: 55, patient_name: 'SYNTHETIC-R1', status: 'waiting' },
+          { id: 4, daily_queue_id: 701, queue_owner_kind: 'resource', queue_owner_id: mixed ? 56 : 55, patient_name: 'SYNTHETIC-R2', status: 'waiting' },
+        ],
+      }] } };
+      return get(url);
+    });
+    render(view());
+    if (mixed) {
+      expect(await screen.findByText(/mqm_queue_load_failed/)).toBeVisible();
+      expect(screen.queryByText('SYNTHETIC-R1')).toBeNull();
+      expect(screen.queryByText('SYNTHETIC-R2')).toBeNull();
+      expect(button('call')).toBeDisabled();
+      expect(open()).toBeDisabled();
+      fireEvent.click(button('call'));
+    } else {
+      expect(await screen.findByText('SYNTHETIC-R1')).toBeVisible();
+      expect(screen.getByText('SYNTHETIC-R2')).toBeVisible();
+      expect(button('call')).toBeEnabled();
+    }
     expect(mock.post).not.toHaveBeenCalled();
   });
 
@@ -206,10 +268,176 @@ describe('registrar reception on the selected physical queue', () => {
     const page = render(view());
     await waitFor(() => expect(open()).toBeEnabled());
     await userEvent.setup().click(open());
-    rows = [first];
+    rows = [otherDoctorQueue];
     page.rerender(view('8'));
     await waitFor(() => expect(open()).toBeEnabled());
     await act(async () => finish(true));
+    expect(mock.post).not.toHaveBeenCalled();
+  });
+
+  it('changes from A2 to an independently owned B1 row, rejects stale A consent, and opens only fresh B', async () => {
+    const fallback = mock.get.getMockImplementation()!;
+    const a2 = { id: 32, queue_entry_id: 32, daily_queue_id: 702, queue_owner_kind: 'doctor',
+      queue_owner_id: 7, number: 7, queue_cabinet: '12', patient_name: 'SYNTHETIC-A2', status: 'waiting' };
+    const b1 = { id: 33, queue_entry_id: 33, daily_queue_id: 703, queue_owner_kind: 'doctor',
+      queue_owner_id: 8, number: 7, queue_cabinet: '13', patient_name: 'SYNTHETIC-B1', status: 'waiting' };
+    mock.get.mockImplementation(async (url: string, config?: {
+      params?: { specialist_id?: string; day?: string; target_date?: string }
+    }) => {
+      if (url === '/registrar/reception') {
+        if (config?.params?.day !== day) throw new Error('unexpected reception day');
+        if (config.params.specialist_id === '7') return { data: { clinic_date: day, queues: [second] } };
+        if (config.params.specialist_id === '8') return { data: { clinic_date: day, queues: [otherDoctorQueue] } };
+        throw new Error('unexpected reception owner');
+      }
+      if (url === '/registrar/queues/today') {
+        if (config?.params?.target_date !== day) throw new Error('unexpected queue day');
+        // Same specialty bucket, same displayed number, different persisted owners.
+        return { data: { date: day, queues: [{ queue_id: 2, specialty: 'cardiology',
+          specialist_id: 7, entries: [a2, b1] }] } };
+      }
+      return fallback(url, config);
+    });
+    let finish!: (value: boolean) => void;
+    mock.confirm.mockImplementationOnce(() => new Promise<boolean>(resolve => { finish = resolve; }));
+    mock.post.mockResolvedValueOnce({ data: { success: true } });
+
+    const page = await act(async () => render(view('7')));
+    expect(await screen.findByText(a2.patient_name)).toBeVisible();
+    expect(screen.queryByText(b1.patient_name)).toBeNull();
+    expect(mock.get).toHaveBeenCalledWith('/registrar/reception', {
+      params: { day, specialist_id: '7' },
+    });
+    expect(mock.get).toHaveBeenCalledWith('/registrar/queues/today', { params: { target_date: day } });
+    expect(screen.getByText('misc.mqm_total_entries').previousElementSibling).toHaveTextContent('1');
+    await waitFor(() => expect(open()).toBeEnabled());
+    await userEvent.setup().click(open());
+    expect(mock.confirm).toHaveBeenCalledTimes(1);
+    expect(mock.post).not.toHaveBeenCalled();
+
+    const callsBeforeSwitch = mock.get.mock.calls.length;
+    await act(async () => page.rerender(view('8')));
+    expect(await screen.findByText(b1.patient_name)).toBeVisible();
+    expect(screen.queryByText(a2.patient_name)).toBeNull();
+    expect(mock.get.mock.calls.slice(callsBeforeSwitch)).toContainEqual([
+      '/registrar/reception', { params: { day, specialist_id: '8' } },
+    ]);
+    expect(mock.get.mock.calls.slice(callsBeforeSwitch)).toContainEqual([
+      '/registrar/queues/today', { params: { target_date: day } },
+    ]);
+    expect(screen.getByText('misc.mqm_total_entries').previousElementSibling).toHaveTextContent('1');
+    await waitFor(() => expect(open()).toBeEnabled());
+
+    await act(async () => finish(true));
+    expect(mock.confirm).toHaveBeenCalledTimes(1);
+    expect(mock.post).not.toHaveBeenCalled();
+    expect(screen.getByText(b1.patient_name)).toBeVisible();
+    expect(screen.queryByText(a2.patient_name)).toBeNull();
+
+    // No blanket "never POST" guard can satisfy this positive control.
+    await userEvent.setup().click(open());
+    await waitFor(() => expect(mock.post).toHaveBeenCalledTimes(1));
+    expect(mock.confirm).toHaveBeenCalledTimes(2);
+    expect(mock.post).toHaveBeenCalledWith('/registrar/open-reception', null, {
+      params: { day, specialist_id: '8', daily_queue_id: 703 },
+    });
+    expect(await screen.findByText(b1.patient_name)).toBeVisible();
+    expect(screen.queryByText(a2.patient_name)).toBeNull();
+    expect(mock.post).toHaveBeenCalledTimes(1);
+  });
+
+  describe.each([false, true])('committed reception consent (close=%s)', isOpen => {
+    it.each(['doctor', 'round-trip', 'date', 'unmount', 'unchanged', 'cancelled'] as const)(
+      'never reuses original consent after %s',
+      async change => {
+        const original = { ...second, opened_at: isOpen ? version : null };
+        rows = [original];
+        let finish!: (value: boolean) => void;
+        mock.confirm.mockImplementationOnce(() => new Promise<boolean>(resolve => { finish = resolve; }));
+        mock.post.mockResolvedValue({ data: { success: true } });
+        const action = isOpen ? close : open;
+        const page = await act(async () => render(view()));
+        await waitFor(() => expect(action()).toBeEnabled());
+        await userEvent.setup().click(action());
+        expect(mock.confirm).toHaveBeenCalledTimes(1);
+
+        if (change === 'doctor' || change === 'round-trip') {
+          rows = [{ ...otherDoctorQueue, opened_at: null }];
+          await act(async () => page.rerender(view('8')));
+          await waitFor(() => expect(open()).toBeEnabled());
+        }
+        if (change === 'round-trip') {
+          rows = [original];
+          await act(async () => page.rerender(view()));
+          await waitFor(() => expect(action()).toBeEnabled());
+        }
+        if (change === 'date') {
+          await act(async () => page.rerender(view('7', '2026-12-23')));
+          await waitFor(() => expect(mock.get).toHaveBeenCalledWith('/registrar/reception', {
+            params: { day: '2026-12-23', specialist_id: '7' },
+          }));
+          const staleAction = screen.queryByRole('button', { name: isOpen
+            ? 'misc.mqm_btn_close_reception' : 'misc.mqm_open_reception' });
+          if (staleAction) expect(staleAction).toBeDisabled();
+        }
+        if (change === 'unmount') page.unmount();
+
+        await act(async () => finish(change !== 'cancelled'));
+        if (change === 'unchanged') {
+          expect(mock.post).toHaveBeenCalledTimes(1);
+          expect(mock.post).toHaveBeenCalledWith(
+            isOpen ? '/queue/legacy/close' : '/registrar/open-reception',
+            null,
+            { params: {
+              day, specialist_id: '7', daily_queue_id: 702,
+              ...(isOpen ? { expected_opened_at: version } : {}),
+            } },
+          );
+        } else {
+          expect(mock.post).not.toHaveBeenCalled();
+        }
+      },
+    );
+  });
+
+  it('discards a delayed A reception read after selecting B, then opens only B physical queue', async () => {
+    const fallback = mock.get.getMockImplementation()!;
+    let resolveOld!: (data: { data: { clinic_date: string; queues: ReceptionQueue[] } }) => void;
+    const pending = new Promise<{ data: { clinic_date: string; queues: ReceptionQueue[] } }>(
+      resolve => { resolveOld = resolve; }
+    );
+    mock.get.mockImplementation(async (url: string, config?: { params?: { specialist_id?: string; target_date?: string } }) => {
+      if (url === '/registrar/reception' && config?.params?.specialist_id === '7') return pending;
+      if (url === '/registrar/reception' && config?.params?.specialist_id === '8') {
+        return { data: { clinic_date: day, queues: [otherDoctorQueue] } };
+      }
+      return fallback(url, config);
+    });
+    const page = render(view());
+    await waitFor(() => expect(mock.get).toHaveBeenCalledWith('/registrar/reception', {
+      params: { day, specialist_id: '7' },
+    }));
+    await act(async () => page.rerender(view('8')));
+    await waitFor(() => expect(open()).toBeEnabled());
+    await act(async () => resolveOld({ data: { clinic_date: day, queues: [{ ...first, opened_at: version }] } }));
+    expect(screen.queryByRole('button', { name: 'misc.mqm_btn_close_reception' })).toBeNull();
+    mock.post.mockResolvedValueOnce({ data: { success: true } });
+    await userEvent.setup().click(open());
+    expect(mock.post).toHaveBeenCalledTimes(1);
+    expect(mock.post).toHaveBeenCalledWith('/registrar/open-reception', null, {
+      params: { day, specialist_id: '8', daily_queue_id: 703 },
+    });
+  });
+
+  it('does not read registrar reception state in doctor mode', async () => {
+    render(<ThemeProvider>
+      <ModernQueueManager mode="doctor" selectedDoctor="7" selectedDate={day} />
+    </ThemeProvider>);
+    await waitFor(() => expect(mock.get).toHaveBeenCalledWith('/registrar/queues/today', {
+      params: { target_date: day },
+    }));
+    await act(async () => {});
+    expect(mock.get.mock.calls.some(([url]) => url === '/registrar/reception')).toBe(false);
     expect(mock.post).not.toHaveBeenCalled();
   });
 

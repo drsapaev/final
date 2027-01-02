@@ -585,6 +585,9 @@ test.describe('Visual regression — PR-UI-12-4 five clinical screens', () => {
   const receptionQueue = { id: 701, tag: 'A1', cabinet: '12', active: true, opened_at: queueDay + 'T09:00:00+05:00' };
   const queueEntry = (i: number) => ({
     daily_queue_id: receptionQueue.id,
+    // All fixture entries belong to the selected doctor's physical queue.
+    queue_owner_kind: 'doctor',
+    queue_owner_id: 1,
     id: 2000 + i,
     number: i + 1,
     patient_id: 100 + i,
