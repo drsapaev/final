@@ -472,9 +472,8 @@ self.addEventListener('fetch', event => {
         });
         await page.goto(origin + '/synthetic-chat-sw');
         await page.evaluate(() => {
-          const observe = (window as Window & {
-            observeSyntheticWorkerCache: (metadata: unknown) => Promise<void>;
-          }).observeSyntheticWorkerCache;
+          const observe: unknown = Reflect.get(window, 'observeSyntheticWorkerCache');
+          if (typeof observe !== 'function') throw new Error('Synthetic worker observation binding is unavailable');
           navigator.serviceWorker.addEventListener('message', event => {
             if (event.source !== navigator.serviceWorker.controller ||
                 event.data?.kind !== 'SYNTHETIC-cache-observation') return;
