@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter, useNavigate } from 'react-router-dom';
+import { isValidElement } from 'react';
 import { NotificationWebSocketProvider } from '../NotificationWebSocketContext';
 
 const {
@@ -34,6 +35,8 @@ const {
   };
 
   const notifyMock = {
+    onRemoval: vi.fn(() => () => {}),
+    dismiss: vi.fn(),
     info: vi.fn(),
     warning: vi.fn(),
     error: vi.fn(),
@@ -84,6 +87,19 @@ vi.mock('../../services/notify', () => ({
 vi.mock('../../api/services', () => ({
   clearNotificationQueryCache: cacheMock.clearNotificationQueryCache,
 }));
+
+// The provider now passes a session-bound element. Assert its actual rendered
+// text (not its implementation props), preserving the original display checks.
+function expectNotificationText(content: unknown, text: string) {
+  expect(isValidElement(content)).toBe(true);
+  if (!isValidElement(content)) throw new Error('Expected a session notification element');
+  const rendered = render(content);
+  try {
+    expect(rendered.getByText(text)).toBeTruthy();
+  } finally {
+    rendered.unmount();
+  }
+}
 
 // Cast the notification center mock through unknown so we can read
 // mock.calls without fighting the original signature.
@@ -463,9 +479,8 @@ describe('NotificationWebSocketContext', () => {
         delivery_id: deliveryId,
       });
       expect(cacheMock.clearNotificationQueryCache).toHaveBeenCalledTimes(1);
-      expect(notifyMock[toastLevel]).toHaveBeenCalledWith(
-        `${title}: Синтетическое уведомление`,
-      );
+      expect(notifyMock[toastLevel]).toHaveBeenCalledTimes(1);
+      expectNotificationText(notifyMock[toastLevel].mock.calls[0][0], `${title}: Синтетическое уведомление`);
     },
   );
 
@@ -507,7 +522,9 @@ describe('NotificationWebSocketContext', () => {
         }),
         'ws',
       );
-      expect(notifyMock.error.mock.calls).toEqual([[`${title}: ${message}`]]);
+      expect(notifyMock.error).toHaveBeenCalledTimes(1);
+      expect(notifyMock.error.mock.calls[0]).toHaveLength(1);
+      expectNotificationText(notifyMock.error.mock.calls[0][0], `${title}: ${message}`);
       expect(notifyMock.warning).not.toHaveBeenCalled();
       expect(notifyMock.info).not.toHaveBeenCalled();
       expect(notifyMock.success).not.toHaveBeenCalled();
@@ -677,7 +694,8 @@ describe('NotificationWebSocketContext', () => {
       notificationCenterMockTyped.appendNotification.mockReturnValueOnce({ ...frame.notification, isRead: true });
       socket.triggerMessage(frame);
     });
-    expect(notifyMock.info).toHaveBeenCalledExactlyOnceWith('Synthetic: Ready');
+    expect(notifyMock.info).toHaveBeenCalledTimes(1);
+    expectNotificationText(notifyMock.info.mock.calls[0][0], 'Synthetic: Ready');
   });
 
   it('leaves message desktop alerts to chat and omits clinical text in other OS notifications', async () => {

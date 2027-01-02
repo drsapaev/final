@@ -2,7 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useRef, useState, us
 import { useLocation } from 'react-router-dom';
 import { buildWsUrl } from '../api/runtime';
 import { getAuthSessionGeneration } from '../api/client';
-import notify from '../services/notify';
+import notify, { type ToastId } from '../services/notify';
 import i18n from '../i18n';
 import { tokenManager } from '../utils/tokenManager';
 import logger from '../utils/logger';
@@ -57,6 +57,13 @@ function subscribeAuthSession(onChange: () => void): () => void {
   return () => window.removeEventListener('authStateChanged', onChange);
 }
 
+// Toastify can keep the dismissed shell mounted during its exit animation.
+// The notification text itself must follow the login lifetime, not the shell.
+function SessionNotificationText({ owner, message }: { owner: number; message: string }) {
+  const generation = useSyncExternalStore(subscribeAuthSession, getAuthSessionGeneration, getAuthSessionGeneration);
+  return generation === owner ? message : null;
+}
+
 const TYPE_ALIASES: Record<string, string> = {
   queue_changed: 'queue_update',
   diagnostics_return: 'diagnostics_return_needed'
@@ -108,6 +115,7 @@ export function NotificationWebSocketProvider({ children }: NotificationWebSocke
   // identity between socket changes.
   const ws = useRef<WebSocket | null>(null);
   const [wsState, setWsState] = useState<WebSocket | null>(null);
+  const ownedToastIds = useRef(new Map<ToastId, number>());
   const handleMessageRef = useRef<(data: WsPayload) => void>(() => {});
   // One server-owned inbox catch-up per authenticated WebSocket session.
   const replayRequestedForRef = useRef<WebSocket | null>(null);
@@ -125,6 +133,31 @@ export function NotificationWebSocketProvider({ children }: NotificationWebSocke
   const hasAccessToken = Boolean(tokenManager.getAccessToken());
   const { appendNotification, replaceNotifications, updateUnreadSnapshot } =
     useNotificationCenter();
+
+  // These notifications use the stable application ToastContainer, which
+  // survives navigation and logout. Retire only IDs issued by this provider
+  // for a superseded login, independently of socket cleanup or navigation.
+  useEffect(() => {
+    const ids = ownedToastIds.current;
+    const unsubscribeRemoved = notify.onRemoval(id => { ids.delete(id); });
+    const retireOldToasts = () => {
+      const generation = getAuthSessionGeneration();
+      for (const [id, owner] of ids) {
+        if (owner !== generation) {
+          ids.delete(id);
+          notify.dismiss(id);
+        }
+      }
+    };
+    const unsubscribeAuth = subscribeAuthSession(retireOldToasts);
+    retireOldToasts();
+    return () => {
+      unsubscribeAuth();
+      unsubscribeRemoved();
+      for (const id of ids.keys()) notify.dismiss(id);
+      ids.clear();
+    };
+  }, []);
 
   const closeSocketSafely = useCallback((socket: WebSocket | null, reason: string) => {
     if (!socket) {
@@ -293,7 +326,9 @@ export function NotificationWebSocketProvider({ children }: NotificationWebSocke
               ? 'success'
               : 'info';
 
-        notify[toastType](toastMessage);
+        const owner = getAuthSessionGeneration();
+        const toastId = notify[toastType](<SessionNotificationText owner={owner} message={toastMessage} />);
+        if (toastId !== undefined) ownedToastIds.current.set(toastId, owner);
 
         if (
           // ChatContext owns desktop alerts for incoming chat messages.

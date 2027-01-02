@@ -1,6 +1,6 @@
 import { act, render, renderHook, screen, fireEvent } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ReactNode } from 'react';
+import { isValidElement, type ReactNode } from 'react';
 import { MemoryRouter } from 'react-router-dom';
 import { clearNotificationQueryCache, notificationsService } from '../../api/services';
 import { applyUnreadSnapshot, NotificationCenterProvider, useNotificationCenter } from '../NotificationCenterContext';
@@ -903,12 +903,26 @@ describe('NotificationCenterProvider', () => {
       let loading!: ReturnType<typeof view.result.current.loadNotifications>;
       act(() => { loading = view.result.current.loadNotifications({ recipient_id: 1 }); });
       expect(service.getInbox).toHaveBeenCalledTimes(1);
-      const expectedErrorCalls = restFirst ? [] : [[`${row.title}: ${row.message}`]];
+      const expectCriticalToast = () => {
+        expect(error).toHaveBeenCalledTimes(restFirst ? 0 : 1);
+        if (!restFirst) {
+          expect(error.mock.calls[0]).toHaveLength(1);
+          const content = error.mock.calls[0][0];
+          expect(isValidElement(content)).toBe(true);
+          if (!isValidElement(content)) throw new Error('Expected a session notification element');
+          const rendered = render(content);
+          try {
+            expect(rendered.getByText(`${row.title}: ${row.message}`)).toBeTruthy();
+          } finally {
+            rendered.unmount();
+          }
+        }
+      };
       if (!restFirst) {
         act(() => socket.deliver());
         // Prove the first live delivery actually produces the critical toast
         // before the delayed REST response can mask a missed notification.
-        expect(error.mock.calls).toEqual(expectedErrorCalls);
+        expectCriticalToast();
         expect(view.result.current.inbox.map(item => item.id)).toEqual([row.delivery_id]);
         expect(view.result.current.getUnreadCount('admin')).toBe(1);
       }
@@ -916,13 +930,13 @@ describe('NotificationCenterProvider', () => {
         finishInbox({ role: 'admin', items: [row], unread_count: 1 });
         await loading;
       });
-      expect(error.mock.calls).toEqual(expectedErrorCalls);
+      expectCriticalToast();
       expect(view.result.current.inbox.map(item => item.id)).toEqual([row.delivery_id]);
       expect(view.result.current.getUnreadCount('admin')).toBe(1);
       act(() => socket.deliver());
       expect(view.result.current.inbox.map(item => item.id)).toEqual([row.delivery_id]);
       expect(view.result.current.getUnreadCount('admin')).toBe(1);
-      expect(error.mock.calls).toEqual(expectedErrorCalls);
+      expectCriticalToast();
 
       await act(async () => { await view.result.current.archiveNotification(row.delivery_id); });
       expect(service.archiveNotification).toHaveBeenCalledExactlyOnceWith(row.delivery_id);
@@ -938,7 +952,7 @@ describe('NotificationCenterProvider', () => {
       expect(view.result.current.getUnreadCount('admin')).toBe(0);
       expect(service.getInbox).toHaveBeenCalledTimes(2);
       expect(service.getInbox).toHaveBeenNthCalledWith(2, expect.objectContaining({ status: 'archived' }));
-      expect(error.mock.calls).toEqual(expectedErrorCalls);
+      expectCriticalToast();
       expect(info).not.toHaveBeenCalled();
       expect(warning).not.toHaveBeenCalled();
       expect(success).not.toHaveBeenCalled();
