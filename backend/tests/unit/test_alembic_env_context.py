@@ -95,8 +95,7 @@ def test_capability_members_reach_context_options(
 
 
 def _rq24b_child_harness(monkeypatch, *, ambient):
-    """Load only exact harness callables; never import its app/DB fixtures."""
-    import ast
+    """Import the exact fixture with fake DB/application dependencies."""
     import os
     import socket
     import subprocess
@@ -112,17 +111,7 @@ def _rq24b_child_harness(monkeypatch, *, ambient):
 
     backend = ENV_PATH.parents[1]
     monkeypatch.syspath_prepend(str(backend))
-    path = backend / "tests/integration/test_rq24b_cross_panel_s21_pg.py"
-    names = {"_dsn_parts", "_scratch_urls", "pg_engine"}
-    source = ast.parse(path.read_text(encoding="utf-8"))
-    functions = [
-        node for node in source.body
-        if isinstance(node, ast.FunctionDef) and node.name in names
-    ]
-    assert {node.name for node in functions} == names
-    # Keep the entire fixture generator body, replacing only pytest's wrapper.
-    for node in functions:
-        node.decorator_list = []
+    from tests.unit.test_rq24b_migration_child_environment import load_mock_rq24b_fixture
 
     scratch_name = "rq24b_check_0123456789ab"
     admin_url = "postgresql://synthetic_admin:synthetic@127.0.0.1:25492/postgres"
@@ -183,18 +172,11 @@ def _rq24b_child_harness(monkeypatch, *, ambient):
     parent_engine.connect.return_value = nullcontext(parent_connection)
     fake_parent_engine = Mock(return_value=parent_engine)
     monkeypatch.setattr(sqlalchemy, "create_engine", fake_parent_engine)
-    scope = {
-        "os": SimpleNamespace(environ=parent_env),
-        "sys": SimpleNamespace(executable="synthetic-python"),
-        "psycopg": fake_psycopg,
-        "pytest": pytest,
-        "create_engine": fake_parent_engine,
-        "text": lambda statement: statement,
-        "BACKEND_DIR": backend,
-        "SCRATCH_DB": scratch_name,
-        "_candidate_admin_urls": lambda: [admin_url],
-    }
-    exec(compile(ast.Module(body=functions, type_ignores=[]), str(path), "exec"), scope)
+    scope = load_mock_rq24b_fixture(
+        monkeypatch, env=parent_env, fake_psycopg=fake_psycopg,
+        create_engine=fake_parent_engine, scratch_name=scratch_name,
+    )
+    scope["_candidate_admin_urls"] = lambda: [admin_url]
     return SimpleNamespace(
         generator=scope["pg_engine"](), process=child_process,
         expected_url=scratch_url, child_engine=child_create_engine,

@@ -1,6 +1,6 @@
 """No-DB source-backed checks of RQ24b's inherited libpq target boundary."""
 
-import ast
+import importlib.util
 import socket
 import subprocess
 import sys
@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
-from sqlalchemy.engine import make_url
+import sqlalchemy
 
 
 FIXTURE_PATH = (
@@ -19,6 +19,40 @@ FIXTURE_PATH = (
 ADMIN = "postgresql://synthetic_admin:synthetic@127.0.0.1:25492/postgres"
 SCRATCH = "rq24b_check_0123456789ab"
 
+
+def load_mock_rq24b_fixture(monkeypatch, *, env, fake_psycopg, create_engine, scratch_name):
+    """Import the fixed repository fixture under explicit fake dependencies.
+
+    The private module is never collected as a real integration test. In
+    particular its cashier runtime import is stubbed before module loading;
+    no application/session initialization or database engine is permitted.
+    """
+    def forbidden(*args, **kwargs):
+        raise AssertionError("cashier runtime is forbidden in the mock fixture")
+
+    monkeypatch.syspath_prepend(str(FIXTURE_PATH.parents[2]))
+    monkeypatch.setitem(sys.modules, "psycopg", fake_psycopg)
+    monkeypatch.setitem(
+        sys.modules, "tests._rq_cashier_runtime", SimpleNamespace(cashier_request=forbidden)
+    )
+    monkeypatch.setattr(sqlalchemy, "create_engine", create_engine)
+    spec = importlib.util.spec_from_file_location("_rq24b_private_mock_fixture", FIXTURE_PATH)
+    assert spec is not None and spec.loader is not None
+    fixture_module = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, spec.name, fixture_module)
+    spec.loader.exec_module(fixture_module)
+
+    scope = vars(fixture_module)
+    # Replace only the private module's inputs, not the real functions or
+    # pytest's globally registered integration fixture.
+    scope.update({
+        "os": SimpleNamespace(environ=env, getenv=env.get),
+        "sys": SimpleNamespace(executable="synthetic-python"),
+        "text": lambda statement: statement,
+        "SCRATCH_DB": scratch_name,
+        "pg_engine": fixture_module.pg_engine.__wrapped__,
+    })
+    return scope
 
 def _fixture(monkeypatch, ambient, *, late_statement=None, late_child=False):
     """Execute whole fixture functions with fake DB/process and blocked networking."""
@@ -33,16 +67,6 @@ def _fixture(monkeypatch, ambient, *, late_statement=None, late_child=False):
 
     env = dict(ambient)
     env.setdefault("RQ24B_PG_ADMIN_URL", ADMIN)
-    names = {"_candidate_admin_urls", "_dsn_parts", "_scratch_urls", "pg_engine"}
-    source = ast.parse(FIXTURE_PATH.read_text(encoding="utf-8"))
-    functions = [
-        n for n in source.body
-        if isinstance(n, ast.FunctionDef) and n.name in names
-    ]
-    assert {n.name for n in functions} == names
-    for node in functions:
-        node.decorator_list = []
-
     def fake_sql(statement, *args, **kwargs):
         if late_statement and statement.startswith(late_statement):
             env["PGHOSTADDR"] = "192.0.2.5"
@@ -65,18 +89,10 @@ def _fixture(monkeypatch, ambient, *, late_statement=None, late_child=False):
     parent_engine = Mock()
     parent_engine.connect.return_value = nullcontext(parent_connection)
     create_engine = Mock(return_value=parent_engine)
-    scope = {
-        "os": SimpleNamespace(environ=env, getenv=env.get),
-        "sys": SimpleNamespace(executable="synthetic-python"),
-        "psycopg": fake_psycopg,
-        "pytest": pytest,
-        "create_engine": create_engine,
-        "make_url": make_url,
-        "text": lambda s: s,
-        "BACKEND_DIR": FIXTURE_PATH.parents[2],
-        "SCRATCH_DB": SCRATCH,
-    }
-    exec(compile(ast.Module(body=functions, type_ignores=[]), str(FIXTURE_PATH), "exec"), scope)
+    scope = load_mock_rq24b_fixture(
+        monkeypatch, env=env, fake_psycopg=fake_psycopg,
+        create_engine=create_engine, scratch_name=SCRATCH,
+    )
     return SimpleNamespace(
         scope=scope, env=env, connect=connect, sql=fake_connection.execute,
         process=process, engine=create_engine,
