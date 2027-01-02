@@ -329,6 +329,18 @@ describe('DoctorModal website publication editor', () => {
 
 
 describe('AdminDoctors operational editor ownership', () => {
+  afterEach(() => {
+    // A timed-out test may leave a queued mockReturnValueOnce for the next editor.
+    doctorAdminFixture.updateDoctor.mockReset();
+  });
+
+  function dialogButton(dialog: HTMLElement, name: string) {
+    const button = within(dialog).getByText(name).closest('button');
+    if (!button) throw new Error('Expected a doctor editor button');
+    expect(button).toHaveAccessibleName(name);
+    return button;
+  }
+
   it.each([
     ['different doctor', 'SYNTHETIC Other Website Doctor', 9, 55],
     ['same doctor', 'SYNTHETIC Website Doctor', 4, 54],
@@ -350,11 +362,11 @@ describe('AdminDoctors operational editor ownership', () => {
     const yearsA = within(dialogA).getByLabelText('Стаж, лет');
     expect(yearsA).toHaveValue(4);
     fireEvent.change(yearsA, { target: { value: '18' } });
-    await user.click(within(dialogA).getByRole('button', { name: 'Сохранить изменения' }));
+    await user.click(dialogButton(dialogA, 'Сохранить изменения'));
     await waitFor(() => expect(doctorAdminFixture.updateDoctor).toHaveBeenCalledExactlyOnceWith(54,
       expect.objectContaining({ experienceYears: '18' })));
-    expect(within(dialogA).getByRole('button', { name: 'Отмена' })).toBeDisabled();
-    expect(within(dialogA).getByRole('button', { name: 'Сохранить изменения' })).toBeDisabled();
+    expect(dialogButton(dialogA, 'Отмена')).toBeDisabled();
+    expect(dialogButton(dialogA, 'Сохранить изменения')).toBeDisabled();
 
     // Escape is still an enabled native modal dismissal path while the form
     // footer is disabled. Only click the background row after the dialog's
@@ -367,7 +379,7 @@ describe('AdminDoctors operational editor ownership', () => {
     expect(yearsB).toHaveValue(initialYears);
     fireEvent.change(yearsB, { target: { value: '23' } });
     expect(yearsB).toHaveValue(23);
-    expect(within(dialogB).getByRole('button', { name: 'Сохранить изменения' })).toBeEnabled();
+    expect(dialogButton(dialogB, 'Сохранить изменения')).toBeEnabled();
 
     await act(async () => { finishSave(); await pending; });
     // Wait past the hook's 300ms close deadline so a wrongly scheduled
@@ -380,7 +392,7 @@ describe('AdminDoctors operational editor ownership', () => {
     // The new editor still accepts its deliberate save; only that opening
     // closes and only its chosen doctor receives the second payload.
     doctorAdminFixture.updateDoctor.mockResolvedValueOnce(undefined);
-    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Сохранить изменения' }));
+    await user.click(dialogButton(screen.getByRole('dialog'), 'Сохранить изменения'));
     await waitFor(() => expect(doctorAdminFixture.updateDoctor).toHaveBeenNthCalledWith(2, nextId,
       expect.objectContaining({ experienceYears: '23' })));
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
@@ -402,7 +414,7 @@ describe('AdminDoctors operational editor ownership', () => {
       await user.click(within(row).getByRole('button', { name: 'Редактировать врача' }));
       const dialog = await screen.findByRole('dialog');
       fireEvent.change(within(dialog).getByLabelText('Стаж, лет'), { target: { value: years } });
-      await user.click(within(dialog).getByRole('button', { name: 'Сохранить изменения' }));
+      await user.click(dialogButton(dialog, 'Сохранить изменения'));
       return dialog;
     };
 
@@ -414,7 +426,7 @@ describe('AdminDoctors operational editor ownership', () => {
     const dialogB = await openDoctor('SYNTHETIC Other Website Doctor', '23');
     await waitFor(() => expect(doctorAdminFixture.updateDoctor).toHaveBeenNthCalledWith(2, 55,
       expect.objectContaining({ experienceYears: '23' })));
-    const saveB = within(dialogB).getByRole('button', { name: 'Сохранить изменения' });
+    const saveB = dialogButton(dialogB, 'Сохранить изменения');
     expect(saveB).toBeDisabled();
 
     await act(async () => {
@@ -424,7 +436,7 @@ describe('AdminDoctors operational editor ownership', () => {
     expect(dialogB).toBeVisible();
     expect(within(dialogB).getByLabelText('Стаж, лет')).toHaveValue(23);
     expect(saveB).toBeDisabled();
-    expect(within(dialogB).getByRole('button', { name: 'Отмена' })).toBeDisabled();
+    expect(dialogButton(dialogB, 'Отмена')).toBeDisabled();
     expect(within(dialogB).queryByText('SYNTHETIC stale A error')).not.toBeInTheDocument();
     expect(doctorAdminFixture.updateDoctor).toHaveBeenCalledTimes(2);
 
@@ -436,7 +448,7 @@ describe('AdminDoctors operational editor ownership', () => {
     expect(within(dialogB).getByText('SYNTHETIC current B error')).toBeVisible();
     expect(saveB).toBeEnabled();
     expect(within(dialogB).getByLabelText('Стаж, лет')).toHaveValue(23);
-    await user.click(within(dialogB).getByRole('button', { name: 'Отмена' }));
+    await user.click(dialogButton(dialogB, 'Отмена'));
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     expect(doctorAdminFixture.updateDoctor).toHaveBeenCalledTimes(2);
   });
