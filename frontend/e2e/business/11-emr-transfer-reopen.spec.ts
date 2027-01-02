@@ -68,6 +68,7 @@ test('transfers a signed prior plan as history, saves the current plan and reope
   const historyReads: string[] = [];
   const unauthorized: string[] = [];
   const targetReads: string[] = [];
+  let preferenceReads = 0;
   let reopening = false;
   let heldReopen = false;
   let releaseReopen!: () => void;
@@ -119,6 +120,7 @@ test('transfers a signed prior plan as history, saves the current plan and reope
     if (path === '/api/v1/setup/status' && method === 'GET') { await respond({ initialized: true }); return; }
     if (path === '/api/v1/auth/csrf-token' && method === 'GET') { await respond({ csrf_token: 'SYNTHETIC-CSRF' }); return; }
     const protectedRead = path.startsWith('/api/v1/v2/emr/') || path === '/api/v1/auth/me'
+      || path === '/api/v1/users/me/preferences'
       || path.startsWith('/api/v1/doctor/') || path.startsWith('/api/v1/registrar/');
     if ((protectedRead || method !== 'GET') && headers.authorization !== `Bearer ${access}`) {
       unauthorized.push(`${method} ${path}`);
@@ -157,6 +159,13 @@ test('transfers a signed prior plan as history, saves the current plan and reope
       return;
     }
     if (path === '/api/v1/auth/me') { await respond(profile); return; }
+    // A clean context defaults to light. Model the existing remote theme
+    // instead of an invalid generic GET response that triggers a redundant
+    // ThemeContext preference PUT. All preference mutations remain forbidden.
+    if (path === '/api/v1/users/me/preferences') {
+      preferenceReads += 1;
+      await respond({ theme: 'light' }); return;
+    }
     if (path === '/api/v1/doctor/my-info') {
       await respond({ doctor: { id: profile.doctor_id, specialty: 'dermatology' } }); return;
     }
@@ -293,6 +302,7 @@ test('transfers a signed prior plan as history, saves the current plan and reope
     expect(targetReads).toContain('initial:fetch');
     expect(targetReads.filter(read => read === 'reopen:fetch')).toHaveLength(1);
     expect(writes).toHaveLength(countBeforeLeave);
+    expect(preferenceReads).toBeGreaterThan(0);
     expect(unexpectedWrites).toEqual([]);
     expect(unauthorized).toEqual([]);
   } finally {
