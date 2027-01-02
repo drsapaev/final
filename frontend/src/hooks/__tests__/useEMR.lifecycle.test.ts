@@ -238,7 +238,7 @@ describe('EMR refresh while editing the same visit', () => {
             data: expect.objectContaining({ complaints: 'typed during refresh' }),
             row_version: 5,
             is_draft: true,
-        }));
+        }), { expectedAuthSessionGeneration: 1 });
         expect(result.current.rowVersion).toBe(6);
         expect(result.current.isDirty).toBe(false);
     });

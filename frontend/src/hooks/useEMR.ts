@@ -563,7 +563,8 @@ export function useEMR(
                 ...(expectedPatientId !== null && { expected_patient_id: expectedPatientId }),
             };
 
-            const response = await apiClient.post(`/v2/emr/${visitId}`, payload);
+            const config: AuthSessionRequestConfig = { expectedAuthSessionGeneration: cacheSessionGeneration };
+            const response = await apiClient.post(`/v2/emr/${visitId}`, payload, config);
             // EMRCACHE-FE-002: refresh the cache with the authoritative
             // server record so a remount shows the saved content/version.
             if (canUseCache && stillAuthorizedWrite()) {
@@ -700,7 +701,8 @@ export function useEMR(
                 client_session_id: clientSessionId.current,
             };
 
-            const response = await apiClient.post(`/v2/emr/${visitId}/sign`, payload);
+            const config: AuthSessionRequestConfig = { expectedAuthSessionGeneration: cacheSessionGeneration };
+            const response = await apiClient.post(`/v2/emr/${visitId}/sign`, payload, config);
             // EMRCACHE-FE-002: keep the cache in sync with the signed record.
             if (canUseCache && stillAuthorizedWrite()) {
                 emrCache.set(cacheKey, {
@@ -817,7 +819,8 @@ export function useEMR(
                 row_version: stateRef.current.rowVersion,
             };
 
-            const response = await apiClient.post(`/v2/emr/${visitId}/amend`, payload);
+            const config: AuthSessionRequestConfig = { expectedAuthSessionGeneration: cacheSessionGeneration };
+            const response = await apiClient.post(`/v2/emr/${visitId}/amend`, payload, config);
             // EMRCACHE-FE-002: keep the cache in sync with the amended record.
             if (canUseCache && stillAuthorizedWrite()) {
                 emrCache.set(cacheKey, {

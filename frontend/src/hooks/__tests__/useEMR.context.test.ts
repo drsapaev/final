@@ -156,7 +156,7 @@ describe('stored patient context changes', () => {
         expect(apiClientMock.post).toHaveBeenCalledWith(`/v2/emr/${visitId}`, {
             data: expect.objectContaining({ complaints: `visit-${visitId} text` }),
             row_version: 5, client_session_id: expect.any(String), is_draft: true, expected_patient_id: 2,
-        });
+        }, { expectedAuthSessionGeneration: authState.generation });
     });
 });
 
@@ -512,7 +512,7 @@ describe('M13: reopening a visit while its previous read is still pending', () =
         expect(apiClientMock.post).toHaveBeenCalledExactlyOnceWith(`/v2/emr/${visitId}`, expect.objectContaining({
             expected_patient_id: 2, row_version: 0, is_draft: true,
             data: expect.objectContaining({ complaints: 'SYNTHETIC new draft' }),
-        }));
+        }), { expectedAuthSessionGeneration: authState.generation });
         expect(editor.result.current.rowVersion).toBe(1);
         expect(editor.result.current.isDirty).toBe(false);
     });
@@ -730,6 +730,84 @@ describe('M13: network-only EMR GET bound to the current login', () => {
         expect(editor.result.current.data.complaints).toBe('SYNTHETIC authorized new login');
         expect(editor.result.current.rowVersion).toBe(8);
         expect(apiClientMock.post).not.toHaveBeenCalled();
+    });
+
+    it.each(['save', 'sign', 'amend'] as const)('binds queued %s to its original login before the async interceptor', async operation => {
+        const visitId = 4310 + ['save', 'sign', 'amend'].indexOf(operation);
+        const endpoint = `/v2/emr/${visitId}${operation === 'save' ? '' : '/' + operation}`;
+        const status = operation === 'amend' ? 'signed' : 'in_progress';
+        const resultStatus = operation === 'amend' ? 'amended' : operation === 'sign' ? 'signed' : 'in_progress';
+        apiClientMock.get.mockResolvedValueOnce({ status: 200, data: serverEmr(visitId, { status }) });
+        const editor = renderHook(() => useEMR(visitId, { specialty: 'therapy', patientId: 2 }));
+        await waitFor(() => expect(editor.result.current.rowVersion).toBe(5));
+
+        const submit = (text: string) => {
+            const hook = editor.result.current;
+            if (operation === 'amend') return hook.amendEMR('Synthetic amendment', { data: { complaints: text } });
+            if (operation === 'sign') return hook.signEMR({ data: { complaints: text } });
+            return hook.saveEMR();
+        };
+        if (operation !== 'amend') act(() => editor.result.current.setField('complaints', 'SYNTHETIC old draft'));
+
+        // Model Axios' queued request interceptor without an actual transport:
+        // an omitted generation would bind to the replacement login and send.
+        let resumeInterceptor!: () => void;
+        const transport = vi.fn();
+        apiClientMock.post.mockImplementationOnce(async (url, body, config) => {
+            await new Promise<void>(resolve => { resumeInterceptor = resolve; });
+            const expected = (config as { expectedAuthSessionGeneration?: number } | undefined)?.expectedAuthSessionGeneration;
+            if (expected !== undefined && expected !== authState.generation) {
+                throw Object.assign(new Error('Request canceled because the authenticated session changed'), { code: 'ERR_CANCELED' });
+            }
+            transport(url, body, authState.generation);
+            return { data: serverEmr(visitId, { row_version: 6, status: resultStatus }) };
+        });
+        let queuedWrite!: Promise<unknown>;
+        act(() => { queuedWrite = submit('SYNTHETIC old draft'); });
+        expect(apiClientMock.post).toHaveBeenCalledTimes(1);
+        expect(transport).not.toHaveBeenCalled();
+
+        // Same principal and visit: replace only the login, then get a fresh record.
+        authState.generation = 11;
+        apiClientMock.get.mockResolvedValueOnce({ status: 200, data: serverEmr(visitId, {
+            status, row_version: 8, data: { complaints: 'SYNTHETIC new baseline', specialty: 'therapy' },
+        }) });
+        act(() => editor.rerender());
+        await waitFor(() => expect(editor.result.current.rowVersion).toBe(8));
+        await act(async () => {
+            resumeInterceptor();
+            expect(await queuedWrite).toBeNull();
+        });
+        expect(transport).not.toHaveBeenCalled();
+        expect(apiClientMock.post).toHaveBeenNthCalledWith(1, endpoint, expect.objectContaining({
+            data: expect.objectContaining({ complaints: 'SYNTHETIC old draft' }), row_version: 5,
+        }), { expectedAuthSessionGeneration: 10 });
+        expect(editor.result.current.data.complaints).toBe('SYNTHETIC new baseline');
+        expect(editor.result.current.accessDenied).toBe(false);
+        expect(editor.result.current.conflict).toBeNull();
+
+        // Positive control: the fresh login can send its own ordinary operation once.
+        if (operation !== 'amend') act(() => editor.result.current.setField('complaints', 'SYNTHETIC new draft'));
+        apiClientMock.post.mockImplementationOnce(async (url, body, config) => {
+            const expected = (config as { expectedAuthSessionGeneration?: number } | undefined)?.expectedAuthSessionGeneration;
+            if (expected !== undefined && expected !== authState.generation) {
+                throw Object.assign(new Error('Request canceled because the authenticated session changed'), { code: 'ERR_CANCELED' });
+            }
+            transport(url, body, authState.generation);
+            return { data: serverEmr(visitId, { row_version: 9, status: resultStatus,
+                data: { complaints: 'SYNTHETIC new draft', specialty: 'therapy' },
+            }) };
+        });
+        await act(async () => { expect(await submit('SYNTHETIC new draft')).toMatchObject({ row_version: 9 }); });
+        expect(apiClientMock.post).toHaveBeenCalledTimes(2);
+        expect(apiClientMock.post).toHaveBeenNthCalledWith(2, endpoint, expect.objectContaining({
+            data: expect.objectContaining({ complaints: 'SYNTHETIC new draft' }), row_version: 8,
+        }), { expectedAuthSessionGeneration: 11 });
+        expect(transport).toHaveBeenCalledExactlyOnceWith(endpoint, expect.objectContaining({
+            data: expect.objectContaining({ complaints: 'SYNTHETIC new draft' }), row_version: 8,
+        }), 11);
+        expect(editor.result.current.rowVersion).toBe(9);
+        expect(editor.result.current.data.complaints).toBe('SYNTHETIC new draft');
     });
 
     it('offline denial recheck stays blocked even when the old data remains in memory', async () => {
