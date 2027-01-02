@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { FormEvent } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { getAuthSessionGeneration } from '../api/client';
@@ -250,6 +250,21 @@ function isPatientSession(): boolean {
     && String((state.profile as unknown as Record<string, unknown> | null)?.role ?? '').toLowerCase() === 'patient';
 }
 
+function subscribeBookingAuth(onChange: () => void): () => void {
+  window.addEventListener('authStateChanged', onChange);
+  // Credential-only chat rejection can end the session without store notify.
+  window.addEventListener('authSessionEnded', onChange);
+  return () => {
+    window.removeEventListener('authStateChanged', onChange);
+    window.removeEventListener('authSessionEnded', onChange);
+  };
+}
+
+function getBookingAuthSnapshot(): string {
+  const kind = isPatientSession() ? 'patient' : getState().token ? 'other' : 'anonymous';
+  return `${getAuthSessionGeneration()}:${kind}`;
+}
+
 interface PatientBookingResubmitContext {
   requestId: string;
   expectedVersion: number;
@@ -432,6 +447,14 @@ export default function PatientBookingPage() {
   const locale: PublicBookingLocale = location.pathname.startsWith('/ru/') ? 'ru' : 'uz-Latn';
   const alternateLocale = locale === 'ru' ? 'uz-Latn' : 'ru';
   const copy = COPY[locale];
+  // A route access boundary can retain the same child element on auth change.
+  // Subscribe here rather than depending on unrelated navigation to re-render.
+  const [generation, sessionKind] = useSyncExternalStore(
+    subscribeBookingAuth, getBookingAuthSnapshot, getBookingAuthSnapshot,
+  ).split(':');
+  const patientSessionGeneration = Number(generation);
+  const patient = sessionKind === 'patient';
+  const otherRoleSignedIn = sessionKind === 'other';
   useDocumentLanguage(locale);
   useDocumentTitle(copy.title);
   const [resume, setResume] = useState<ReturnType<typeof takePendingPublicBookingResume>>(null);
@@ -456,10 +479,9 @@ export default function PatientBookingPage() {
   const error = errorKey ? copy[errorKey] : '';
   const [noticeKey, setNoticeKey] = useState<'expired' | 'policyChanged' | null>(null);
   const [completionOwner, setCompletionOwner] = useState<number | null>(null);
-  // App's auth subscription re-renders the retained page. Do not expose
-  // a previous principal's outcome even before effect cleanup runs.
-  const completed = completionOwner !== null && isPatientSession()
-    && getAuthSessionGeneration() === completionOwner;
+  // Do not expose a previous principal's outcome even before effect cleanup.
+  const completed = completionOwner !== null && patient
+    && patientSessionGeneration === completionOwner;
   const [completedAsAppointment, setCompletedAsAppointment] = useState(false);
   const [completionDetails, setCompletionDetails] = useState<CompletionDetails | null>(null);
   // Store the definitive outcome, not the language active when it arrived.
@@ -647,9 +669,6 @@ export default function PatientBookingPage() {
     return () => { active = false; };
   }, [bookingConfigurationUsable, copy.policyChanged, copy.slotExpired, copy.slotsError, date, doctorSlug, maxDate, options, pairIsAllowed, resumeLoaded, serviceSlug, today]);
 
-  const patient = isPatientSession();
-  const patientSessionGeneration = getAuthSessionGeneration();
-  const otherRoleSignedIn = Boolean(getState().token) && !patient;
   useEffect(() => {
     if (completionOwner === null || (patient && patientSessionGeneration === completionOwner)) return;
     setCompletionOwner(null);
@@ -853,14 +872,18 @@ export default function PatientBookingPage() {
       } else if (rateLimited || isUnknownPublicBookingOutcome(requestError)) {
         setRecovery({ attempt: delivery, record, rateLimited });
       } else {
+        let cleanupFailed = false;
         try {
           await resolvePatientPublicBookingAttemptRecovery(record.id, sessionGeneration);
-          setRecovery(null);
         } catch {
-          // Keep the exact attempt locked if its recovery record could not be
-          // cleared; retrying it is safe even when this response was definite.
-          setRecovery({ attempt: delivery, record, rateLimited: false });
+          cleanupFailed = true;
         }
+        // The definitive error belongs to the original patient. Neverthe-
+        // less its cleanup may have settled during another patient's read.
+        if (!sessionIsCurrent()) return;
+        // Keep the exact attempt locked if its recovery record could not be
+        // cleared; retrying it is safe even when this response was definite.
+        setRecovery(cleanupFailed ? { attempt: delivery, record, rateLimited: false } : null);
         const code = getPublicBookingErrorCode(requestError);
         setErrorKey(getErrorMessageKey(code));
         if (code === 'booking_settings_version_conflict' || code === 'booking_mode_changed') {

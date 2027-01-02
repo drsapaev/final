@@ -1146,6 +1146,81 @@ describe('PatientBookingPage', () => {
     expect(mockedCreateRecovery).toHaveBeenCalledTimes(1);
   });
 
+  it.each(['authStateChanged', 'authSessionEnded'] as const)('invalidates a completed result by %s alone, without navigation or interaction', async (eventName) => {
+    renderPage();
+    await chooseSlot();
+    fireEvent.click(screen.getByRole('button', { name: 'Отправить заявку' }));
+    await screen.findByRole('heading', { name: /Заявка отправлена регистратору/ });
+    expect(screen.getByText(/Кардиология · Врач Один/)).toBeInTheDocument();
+    const recordB = {
+      id: 'synthetic-recovery-b', operation: 'create_request', request_id: null, idempotency_key: 'key-b',
+      request_body: JSON.stringify({ service_slug: 'cardiology', doctor_slug: 'doctor-one',
+        appointment_date: todayInTashkent(), appointment_time: '10:00', expected_settings_version: 1 }),
+      expires_at: new Date(Date.now() + 900_000).toISOString(),
+    } as const;
+    if (eventName === 'authSessionEnded') {
+      mockedAuthSessionGeneration.mockReturnValue(2);
+      mockedAuthState.mockReturnValue({ token: null, profile: { role: 'Patient' } } as never);
+      await act(async () => { window.dispatchEvent(new Event('authSessionEnded')); });
+      expect(screen.queryByRole('heading', { name: /Заявка отправлена регистратору/ })).not.toBeInTheDocument();
+      expect(screen.queryByText(/Кардиология · Врач Один/)).not.toBeInTheDocument();
+    }
+    const generationB = eventName === 'authSessionEnded' ? 3 : 2;
+    mockedAuthSessionGeneration.mockReturnValue(generationB);
+    mockedAuthState.mockReturnValue({ token: 'synthetic-other-patient', profile: { role: 'Patient' } } as never);
+    mockedGetRecovery.mockResolvedValue(recordB);
+    await act(async () => { window.dispatchEvent(new Event('authStateChanged')); });
+    expect(screen.queryByRole('heading', { name: /Заявка отправлена регистратору/ })).not.toBeInTheDocument();
+    expect(screen.queryByText(/Кардиология · Врач Один/)).not.toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: 'Повторить ту же отправку' })).toBeEnabled();
+    expect(mockedGetRecovery).toHaveBeenCalledWith(generationB);
+    expect(screen.getByTestId('current-path')).toHaveTextContent('/ru/booking');
+    expect(mockedSubmitRecovery).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Повторить ту же отправку' }));
+    await waitFor(() => expect(mockedSubmitRecovery).toHaveBeenLastCalledWith(recordB, generationB));
+    expect(mockedCreateRecovery).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['resolved', 'rejected'] as const)('does not overwrite B recovery when A definitive error cleanup is %s', async (outcome) => {
+    const date = todayInTashkent();
+    const recordA = {
+      id: 'synthetic-recovery-a', operation: 'create_request', request_id: null,
+      idempotency_key: 'key-a', request_body: JSON.stringify({ service_slug: 'cardiology', doctor_slug: 'doctor-one',
+        appointment_date: date, appointment_time: '10:00', expected_settings_version: 1 }),
+      expires_at: new Date(Date.now() + 900_000).toISOString(),
+    } as const;
+    const recordB = { ...recordA, id: 'synthetic-recovery-b', idempotency_key: 'key-b' };
+    let finishCleanup!: () => void;
+    let failCleanup!: (error: Error) => void;
+    const cleanup = new Promise<void>((resolve, reject) => { finishCleanup = resolve; failCleanup = reject; });
+    mockedGetRecovery.mockResolvedValueOnce(recordA);
+    mockedSubmitRecovery.mockRejectedValueOnce({ isAxiosError: true,
+      response: { status: 409, data: { detail: { code: 'booking_request_duplicate' } } } });
+    mockedResolveRecovery.mockReturnValueOnce(cleanup);
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: 'Повторить ту же отправку' }));
+    await waitFor(() => expect(mockedResolveRecovery).toHaveBeenCalledExactlyOnceWith(recordA.id, 1));
+    mockedAuthSessionGeneration.mockReturnValue(2);
+    mockedAuthState.mockReturnValue({ token: 'synthetic-other-patient', profile: { role: 'Patient' } } as never);
+    mockedGetRecovery.mockResolvedValue(recordB);
+    // Keep the existing route and force no navigation. The new recovery
+    // must be read as a consequence of the actual auth notification.
+    await act(async () => { window.dispatchEvent(new Event('authStateChanged')); });
+    await waitFor(() => expect(mockedGetRecovery).toHaveBeenCalledWith(2));
+    await act(async () => {
+      if (outcome === 'resolved') finishCleanup();
+      else failCleanup(new Error('synthetic old cleanup unavailable'));
+    });
+    expect(screen.queryByText(/У вас уже есть активная заявка/)).not.toBeInTheDocument();
+    const retry = await screen.findByRole('button', { name: 'Повторить ту же отправку' });
+    expect(retry).toBeEnabled();
+    expect(mockedSubmitRecovery).toHaveBeenCalledExactlyOnceWith(recordA, 1);
+    expect(mockedCreateRecovery).not.toHaveBeenCalled();
+    fireEvent.click(retry);
+    await waitFor(() => expect(mockedSubmitRecovery).toHaveBeenLastCalledWith(recordB, 2));
+    expect(mockedCreateRecovery).not.toHaveBeenCalled();
+  });
+
   describe('server recovery deadline', () => {
     beforeEach(() => { vi.useFakeTimers(); });
     afterEach(() => { vi.useRealTimers(); });
