@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { FormEvent } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { getAuthSessionGeneration } from '../api/client';
@@ -250,6 +250,21 @@ function isPatientSession(): boolean {
     && String((state.profile as unknown as Record<string, unknown> | null)?.role ?? '').toLowerCase() === 'patient';
 }
 
+function subscribeBookingAuth(onChange: () => void): () => void {
+  window.addEventListener('authStateChanged', onChange);
+  // Credential-only chat rejection can end the session without store notify.
+  window.addEventListener('authSessionEnded', onChange);
+  return () => {
+    window.removeEventListener('authStateChanged', onChange);
+    window.removeEventListener('authSessionEnded', onChange);
+  };
+}
+
+function getBookingAuthSnapshot(): string {
+  const kind = isPatientSession() ? 'patient' : getState().token ? 'other' : 'anonymous';
+  return `${getAuthSessionGeneration()}:${kind}`;
+}
+
 interface PatientBookingResubmitContext {
   requestId: string;
   expectedVersion: number;
@@ -275,6 +290,9 @@ type PatientBookingAttempt =
   | {
     kind: 'resubmit';
     requestId: string;
+    // Only the original live form supplies this pair. A restored payload
+    // for a time change has no service or doctor identity of its own.
+    displayPair?: { serviceSlug: string; doctorSlug: string };
     body: PublicBookingRequestResubmitBody;
     key: string;
     rawBody?: string;
@@ -282,6 +300,26 @@ type PatientBookingAttempt =
   };
 
 type PatientBookingDelivery = PatientBookingAttempt & { sessionGeneration: number };
+type CompletionDetails = {
+  serviceSlug: string;
+  doctorSlug: string;
+  date: string;
+  time: string;
+};
+
+function getCompletionDetails(attempt: PatientBookingAttempt): CompletionDetails | null {
+  const pair = attempt.kind === 'resubmit' ? attempt.displayPair : {
+    serviceSlug: attempt.body.service_slug,
+    doctorSlug: attempt.body.doctor_slug,
+  };
+  const date = attempt.body.appointment_date;
+  const rawTime = attempt.body.appointment_time;
+  const time = typeof rawTime === 'string' ? displayTime(rawTime) : null;
+  if (!pair || typeof pair.serviceSlug !== 'string' || !pair.serviceSlug
+    || typeof pair.doctorSlug !== 'string' || !pair.doctorSlug
+    || typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date) || !time) return null;
+  return { ...pair, date, time };
+}
 type PatientBookingRecovery =
   | { attempt: PatientBookingDelivery; record: PublicBookingAttemptRecovery; rateLimited: boolean }
   | 'expired'
@@ -404,11 +442,22 @@ function getErrorMessageKey(code: string | null): BookingErrorKey {
 export default function PatientBookingPage() {
   const location = useLocation();
   const navigate = useNavigate();
-  const routeResubmitContext = getPatientBookingResubmitContext(location.state);
+  const routeResubmitCandidate = getPatientBookingResubmitContext(location.state);
+  const [retiredResubmitRequestId, setRetiredResubmitRequestId] = useState<string | null>(null);
+  const routeResubmitContext = routeResubmitCandidate?.requestId === retiredResubmitRequestId
+    ? null : routeResubmitCandidate;
   const hasRouteResubmitState = hasPatientBookingResubmitState(location.state);
   const locale: PublicBookingLocale = location.pathname.startsWith('/ru/') ? 'ru' : 'uz-Latn';
   const alternateLocale = locale === 'ru' ? 'uz-Latn' : 'ru';
   const copy = COPY[locale];
+  // A route access boundary can retain the same child element on auth change.
+  // Subscribe here rather than depending on unrelated navigation to re-render.
+  const [generation, sessionKind] = useSyncExternalStore(
+    subscribeBookingAuth, getBookingAuthSnapshot, getBookingAuthSnapshot,
+  ).split(':');
+  const patientSessionGeneration = Number(generation);
+  const patient = sessionKind === 'patient';
+  const otherRoleSignedIn = sessionKind === 'other';
   useDocumentLanguage(locale);
   useDocumentTitle(copy.title);
   const [resume, setResume] = useState<ReturnType<typeof takePendingPublicBookingResume>>(null);
@@ -424,7 +473,8 @@ export default function PatientBookingPage() {
   const [availability, setAvailability] = useState<PublicBookingAvailability | null>(null);
   const [optionsLoading, setOptionsLoading] = useState(true);
   const [availabilityLoading, setAvailabilityLoading] = useState(false);
-  const [submitting, setSubmitting] = useState(false);
+  const [submittingOwner, setSubmittingOwner] = useState<number | null>(null);
+  const submitting = patient && submittingOwner === patientSessionGeneration;
   const [serviceSlug, setServiceSlug] = useState(() => resubmitContext?.serviceSlug ?? '');
   const [doctorSlug, setDoctorSlug] = useState(() => resubmitContext?.doctorSlug ?? '');
   const [date, setDate] = useState('');
@@ -432,8 +482,12 @@ export default function PatientBookingPage() {
   const [errorKey, setErrorKey] = useState<BookingErrorKey | null>(null);
   const error = errorKey ? copy[errorKey] : '';
   const [noticeKey, setNoticeKey] = useState<'expired' | 'policyChanged' | null>(null);
-  const [completed, setCompleted] = useState(false);
+  const [completionOwner, setCompletionOwner] = useState<number | null>(null);
+  // Do not expose a previous principal's outcome even before effect cleanup.
+  const completed = completionOwner !== null && patient
+    && patientSessionGeneration === completionOwner;
   const [completedAsAppointment, setCompletedAsAppointment] = useState(false);
+  const [completionDetails, setCompletionDetails] = useState<CompletionDetails | null>(null);
   // Store the definitive outcome, not the language active when it arrived.
   const [completionMessageKey, setCompletionMessageKey] = useState<
     'appointmentCreated' | 'requestResubmitted' | 'requestSent' | null
@@ -446,6 +500,8 @@ export default function PatientBookingPage() {
   const [recoveryLoading, setRecoveryLoading] = useState(false);
   const resumeConsumed = useRef(false);
   const optionsRequestGeneration = useRef(0);
+  const explicitOptionsRead = useRef<{ owner: number; generation: number } | null>(null);
+  const [optionsReloadGeneration, setOptionsReloadGeneration] = useState(0);
   const committedOptionsLocale = useRef<PublicBookingLocale | null>(null);
   const lastCommittedPolicy = useRef<Pick<PublicBookingOptions, 'settings_version' | 'mode'> | null>(null);
   useLayoutEffect(() => {
@@ -525,6 +581,7 @@ export default function PatientBookingPage() {
   useEffect(() => {
     if (!resumeLoaded) return undefined;
     let active = true;
+    explicitOptionsRead.current = null;
     const requestGeneration = ++optionsRequestGeneration.current;
     const isCurrentOptionsRead = () => active && requestGeneration === optionsRequestGeneration.current
       && committedOptionsLocale.current === locale;
@@ -561,7 +618,7 @@ export default function PatientBookingPage() {
       if (isCurrentOptionsRead()) setOptionsLoading(false);
     });
     return () => { active = false; };
-  }, [copy.optionsError, copy.policyChanged, copy.slotExpired, copy.unavailable, locale, requireChangedPolicyReview, resume, resumeLoaded]);
+  }, [copy.optionsError, copy.policyChanged, copy.slotExpired, copy.unavailable, locale, optionsReloadGeneration, requireChangedPolicyReview, resume, resumeLoaded]);
 
   const eligibleDoctors = useMemo(() => {
     if (!options || !serviceSlug) return [];
@@ -619,9 +676,47 @@ export default function PatientBookingPage() {
     return () => { active = false; };
   }, [bookingConfigurationUsable, copy.policyChanged, copy.slotExpired, copy.slotsError, date, doctorSlug, maxDate, options, pairIsAllowed, resumeLoaded, serviceSlug, today]);
 
-  const patient = isPatientSession();
-  const patientSessionGeneration = getAuthSessionGeneration();
-  const otherRoleSignedIn = Boolean(getState().token) && !patient;
+  const previousPatientOwner = useRef<number | null>(patient ? patientSessionGeneration : null);
+  const resubmitRequestId = resubmitContext?.requestId;
+  useLayoutEffect(() => {
+    const previous = previousPatientOwner.current;
+    previousPatientOwner.current = patient ? patientSessionGeneration : null;
+    // An anonymous choice is intentionally carried through first login.
+    // Only a previously authenticated patient's own draft is retired.
+    if (previous === null || (patient && previous === patientSessionGeneration)) return;
+    if (resubmitRequestId) setRetiredResubmitRequestId(resubmitRequestId);
+    if (explicitOptionsRead.current?.owner === previous) {
+      // An authenticated retry/409 reload may never settle. Start the ordinary
+      // public read for the replacement session rather than inheriting its lock.
+      explicitOptionsRead.current = null;
+      optionsRequestGeneration.current += 1;
+      setOptionsReloadGeneration(current => current + 1);
+    }
+    setResume(null);
+    availabilityRequestGeneration.current += 1;
+    recoveryRequestGeneration.current += 1;
+    setServiceSlug('');
+    setDoctorSlug('');
+    setDate('');
+    setTime('');
+    setAvailability(null);
+    setAvailabilityLoading(false);
+    setRecovery(null);
+    setRecoveryLoading(patient);
+    setErrorKey(null);
+    setNoticeKey(null);
+    setNeedsPolicyReview(false);
+    setPolicyAcknowledgedVersion(null);
+    setSubmittingOwner(current => current === previous ? null : current);
+  }, [patient, patientSessionGeneration, resubmitRequestId]);
+
+  useEffect(() => {
+    if (completionOwner === null || (patient && patientSessionGeneration === completionOwner)) return;
+    setCompletionOwner(null);
+    setCompletedAsAppointment(false);
+    setCompletionDetails(null);
+    setCompletionMessageKey(null);
+  }, [completionOwner, patient, patientSessionGeneration]);
   const loadCurrentRecovery = useCallback(async (): Promise<PublicBookingAttemptRecovery | null | 'failed'> => {
     const requestGeneration = ++recoveryRequestGeneration.current;
     const sessionGeneration = getAuthSessionGeneration();
@@ -752,7 +847,7 @@ export default function PatientBookingPage() {
       setRecovery('expired');
       return;
     }
-    setSubmitting(true);
+    setSubmittingOwner(sessionGeneration);
     setErrorKey(null);
     let record = attempt.recoveryRecord ?? null;
     let delivery = attempt;
@@ -769,12 +864,12 @@ export default function PatientBookingPage() {
         });
         delivery = { ...attempt, rawBody, recoveryRecord: record };
       }
+      // A prepared server record may outlive the login that started it.
+      // Never dispatch its submission from a replacement patient session.
+      if (!sessionIsCurrent()) return;
       mutationStarted = true;
       await submitPatientPublicBookingAttemptRecovery(record, sessionGeneration);
-      if (!sessionIsCurrent()) {
-        setRecovery('session-changed');
-        return;
-      }
+      if (!sessionIsCurrent()) return;
       // A failed cleanup is safe: the next page load replays the same stored
       // bytes and idempotency key, then attempts cleanup again.
       try {
@@ -783,8 +878,13 @@ export default function PatientBookingPage() {
         // The booking result is already definitive; idempotent recovery remains
         // available until its server-side TTL removes the row.
       }
+      // Cleanup can settle after a different patient is already active.
+      // Keep their current recovery and do not publish the old outcome.
+      if (!sessionIsCurrent()) return;
       setRecovery(null);
-      setCompleted(true);
+      setCompletionOwner(sessionGeneration);
+      // Never summarize the unrelated selection restored on this page.
+      setCompletionDetails(getCompletionDetails(attempt));
       const isConfirmedAppointment = attempt.kind === 'confirmed';
       setCompletedAsAppointment(isConfirmedAppointment);
       setCompletionMessageKey(isConfirmedAppointment
@@ -792,11 +892,14 @@ export default function PatientBookingPage() {
         : attempt.kind === 'resubmit' ? 'requestResubmitted' : 'requestSent');
       setNoticeKey(null);
     } catch (requestError) {
+      // The old outcome is owned by the original login, not by the current
+      // patient's recovery read or error presentation.
+      if (!sessionIsCurrent()) return;
       if (!mutationStarted || !record) {
         // The preparation request may have committed even when its response
         // was lost. Look up the server-owned record before allowing a new key.
         const current = await loadCurrentRecovery();
-        if (current) return;
+        if (!sessionIsCurrent() || current) return;
         const code = getPublicBookingErrorCode(requestError);
         setErrorKey(code ? getErrorMessageKey(code) : 'requestFailed');
         return;
@@ -804,23 +907,25 @@ export default function PatientBookingPage() {
       // A throttled replay may still be hiding the response to the first send.
       const rateLimited = Boolean(attempt.recoveryRecord)
         && isPublicBookingRateLimited(requestError);
-      if (!sessionIsCurrent()) {
-        setRecovery('session-changed');
-      } else if (attempt.kind === 'resubmit'
+      if (attempt.kind === 'resubmit'
         && getPublicBookingErrorCode(requestError) === 'idempotency_reconciliation_required') {
         // Resubmissions cannot replay a stored success. Keep the server record intact.
         setRecovery('reconcile-resubmit');
       } else if (rateLimited || isUnknownPublicBookingOutcome(requestError)) {
         setRecovery({ attempt: delivery, record, rateLimited });
       } else {
+        let cleanupFailed = false;
         try {
           await resolvePatientPublicBookingAttemptRecovery(record.id, sessionGeneration);
-          setRecovery(null);
         } catch {
-          // Keep the exact attempt locked if its recovery record could not be
-          // cleared; retrying it is safe even when this response was definite.
-          setRecovery({ attempt: delivery, record, rateLimited: false });
+          cleanupFailed = true;
         }
+        // The definitive error belongs to the original patient. Neverthe-
+        // less its cleanup may have settled during another patient's read.
+        if (!sessionIsCurrent()) return;
+        // Keep the exact attempt locked if its recovery record could not be
+        // cleared; retrying it is safe even when this response was definite.
+        setRecovery(cleanupFailed ? { attempt: delivery, record, rateLimited: false } : null);
         const code = getPublicBookingErrorCode(requestError);
         setErrorKey(getErrorMessageKey(code));
         if (code === 'booking_settings_version_conflict' || code === 'booking_mode_changed') {
@@ -833,7 +938,9 @@ export default function PatientBookingPage() {
           setNoticeKey('policyChanged');
           setErrorKey(null);
           const requestGeneration = ++optionsRequestGeneration.current;
-          const isCurrentPolicyRefresh = () => requestGeneration === optionsRequestGeneration.current
+          explicitOptionsRead.current = { owner: sessionGeneration, generation: requestGeneration };
+          const isCurrentPolicyRefresh = () => sessionIsCurrent()
+            && requestGeneration === optionsRequestGeneration.current
             && refreshLocale === committedOptionsLocale.current;
           setOptionsLoading(true);
           try {
@@ -842,27 +949,53 @@ export default function PatientBookingPage() {
           } catch {
             if (isCurrentPolicyRefresh()) setErrorKey('optionsError');
           } finally {
+            if (explicitOptionsRead.current?.generation === requestGeneration) explicitOptionsRead.current = null;
             if (isCurrentPolicyRefresh()) setOptionsLoading(false);
           }
         }
         if (code === 'booking_time_unavailable') {
+          if (!serviceSlug || !doctorSlug || !date || !options || !availability
+            || availability.date !== date || availability.settings_version !== options.settings_version
+            || !availability.timezone) return;
+          const expectedTimezone = availability.timezone;
+          const policyGeneration = optionsRequestGeneration.current;
+          const isCurrentErrorSelection = () => sessionIsCurrent()
+            && committedOptionsLocale.current === locale
+            && optionsRequestGeneration.current === policyGeneration
+            && availabilitySelectionRef.current.serviceSlug === serviceSlug
+            && availabilitySelectionRef.current.doctorSlug === doctorSlug
+            && availabilitySelectionRef.current.date === date
+            && availabilitySelectionRef.current.settingsVersion === options.settings_version;
+          if (!isCurrentErrorSelection()) return;
           setTime('');
+          const requestGeneration = ++availabilityRequestGeneration.current;
+          const isCurrentErrorRead = () => isCurrentErrorSelection()
+            && availabilityRequestGeneration.current === requestGeneration;
           try {
             const latest = await getPublicBookingAvailability({ serviceSlug, doctorSlug, date });
-            if (latest.settings_version === options?.settings_version) setAvailability(latest);
+            if (!isCurrentErrorRead()) return;
+            if (!isDateWithinHorizon(date, today, maxDate)
+              || latest.date !== date || latest.timezone !== expectedTimezone) {
+              setAvailability(null);
+              setErrorKey('slotsError');
+              return;
+            }
+            if (latest.settings_version === options.settings_version) setAvailability(latest);
             else {
               setNeedsPolicyReview(true);
               setPolicyAcknowledgedVersion(null);
               setAvailability(null);
             }
           } catch {
-            setAvailability(null);
-            setErrorKey('slotsError');
+            if (isCurrentErrorRead()) {
+              setAvailability(null);
+              setErrorKey('slotsError');
+            }
           }
         }
       }
     } finally {
-      setSubmitting(false);
+      setSubmittingOwner(current => current === sessionGeneration ? null : current);
     }
   };
 
@@ -898,10 +1031,14 @@ export default function PatientBookingPage() {
     const preflightLocale = committedOptionsLocale.current;
     if (preflightLocale === null) return;
     const preflightGeneration = optionsRequestGeneration.current;
-    const isCurrentPreflight = () => preflightGeneration === optionsRequestGeneration.current
+    const sessionIsCurrent = () => isPatientSession()
+      && getAuthSessionGeneration() === sessionGeneration;
+    const isCurrentPreflight = () => sessionIsCurrent()
+      && preflightGeneration === optionsRequestGeneration.current
       && preflightLocale === committedOptionsLocale.current;
     const discardStalePreflight = () => {
       if (isCurrentPreflight()) return false;
+      if (!sessionIsCurrent()) return true;
       // Nothing has been sent yet. Keep the current locale's accepted data and
       // require an explicit new submit rather than replaying the old click.
       if (committedOptionsLocale.current !== null) {
@@ -909,7 +1046,7 @@ export default function PatientBookingPage() {
       }
       return true;
     };
-    setSubmitting(true);
+    setSubmittingOwner(sessionGeneration);
     try {
       const freshOptions = await getPublicBookingOptions(preflightLocale);
       if (discardStalePreflight()) return;
@@ -987,6 +1124,7 @@ export default function PatientBookingPage() {
         ? {
           kind: 'resubmit',
           requestId: resubmitContext.requestId,
+          displayPair: { serviceSlug, doctorSlug },
           body: {
             expected_version: resubmitContext.expectedVersion,
             appointment_date: date,
@@ -1024,19 +1162,25 @@ export default function PatientBookingPage() {
         sessionGeneration,
       });
     } catch {
-      if (committedOptionsLocale.current !== null) {
+      if (sessionIsCurrent() && committedOptionsLocale.current !== null) {
         if (isCurrentPreflight()) setErrorKey('slotsError');
         else setErrorKey(current => current ?? 'slotsError');
       }
     } finally {
-      if (committedOptionsLocale.current !== null) setSubmitting(false);
+      if (committedOptionsLocale.current !== null) {
+        setSubmittingOwner(current => current === sessionGeneration ? null : current);
+      }
     }
   };
 
   const retryOptions = async () => {
     const requestGeneration = ++optionsRequestGeneration.current;
+    // Anonymous retries remain public and can finish across the first login.
+    const owner = patient ? patientSessionGeneration : null;
+    explicitOptionsRead.current = owner === null ? null : { owner, generation: requestGeneration };
     const isCurrentOptionsRead = () => requestGeneration === optionsRequestGeneration.current
-      && committedOptionsLocale.current === locale;
+      && committedOptionsLocale.current === locale
+      && (owner === null || (isPatientSession() && getAuthSessionGeneration() === owner));
     setErrorKey(null);
     setOptionsLoading(true);
     try {
@@ -1065,6 +1209,7 @@ export default function PatientBookingPage() {
     } catch {
       if (isCurrentOptionsRead()) setErrorKey('optionsError');
     } finally {
+      if (explicitOptionsRead.current?.generation === requestGeneration) explicitOptionsRead.current = null;
       if (isCurrentOptionsRead()) setOptionsLoading(false);
     }
   };
@@ -1102,8 +1247,8 @@ export default function PatientBookingPage() {
     }
   };
 
-  const selectedService = options?.services.find((service) => service.slug === serviceSlug);
-  const selectedDoctor = options?.doctors.find((doctor) => doctor.slug === doctorSlug);
+  const completedService = options?.services.find((service) => service.slug === completionDetails?.serviceSlug);
+  const completedDoctor = options?.doctors.find((doctor) => doctor.slug === completionDetails?.doctorSlug);
   const showBookingAvailabilityStatus = !recovery && !completed;
   const showBookingForm = !optionsLoading && bookingConfigurationUsable && options && !completed
     && (!hasResubmitNavigationState || Boolean(resubmitContext && pairIsAllowed));
@@ -1323,7 +1468,9 @@ export default function PatientBookingPage() {
                 <p className="public-site__muted">{copy.responseTime}</p>
               </>
             )}
-            {selectedService && selectedDoctor ? <p>{selectedService.name} · {selectedDoctor.name} · {date} {time}</p> : null}
+            {completionDetails && completedService && completedDoctor
+              ? <p>{completedService.name} · {completedDoctor.name} · {completionDetails.date} {completionDetails.time}</p>
+              : null}
           </section>
         ) : null}
         <footer className="public-site__footer">
