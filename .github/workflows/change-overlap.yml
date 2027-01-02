@@ -1,0 +1,87 @@
+name: Change overlap advisory
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, synchronize, ready_for_review, closed, edited]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  advisory:
+    if: >-
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'pull_request' &&
+      (github.event.action != 'edited' || github.event.changes.base != null))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    concurrency:
+      group: change-overlap-inventory
+      cancel-in-progress: true
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.base.sha || github.sha }}
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: /scripts/check_change_overlap.py
+      - name: Compare open PRs using only the trusted base scanner
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          if [[ ! -f scripts/check_change_overlap.py ]]; then
+            echo "::warning::Scanner absent on the base revision. No PR inventory checked."
+            exit 0
+          fi
+          status=0
+          python3 -I scripts/check_change_overlap.py --github "$GITHUB_REPOSITORY" \
+            --no-worktrees --json > "$RUNNER_TEMP/overlap.json" || status=$?
+          if [[ "$status" == 2 ]]; then
+            echo "::warning::Incomplete inventory. Check API access and rerun."
+          elif [[ "$status" != 0 ]]; then
+            exit "$status"
+          fi
+      - name: Summarize advisory results without publishing patches
+        shell: bash
+        run: |
+          if [[ ! -f "$RUNNER_TEMP/overlap.json" ]]; then exit 0; fi
+          python3 -I - "$RUNNER_TEMP/overlap.json" >> "$GITHUB_STEP_SUMMARY" <<'PY'
+          import json, sys
+          with open(sys.argv[1], encoding="utf-8") as stream:
+              report = json.load(stream)
+          rows = report["overlaps"]
+          status = "Advisory" if report["complete"] else "INCOMPLETE"
+          print(f"## {status} — {len(report['sources'])} PRs, {len(rows)} file matches by pair")
+          print("Local worktrees are outside this scan. Shared paths do not prove conflicts.\n")
+          for warning in report["warnings"][:20]:
+              print("    " + json.dumps(warning))
+          for row in sorted(rows, key=lambda r: (not r["lines"], not r["symbols"]))[:100]:
+              # Indented code and ASCII JSON keep untrusted path text out of Markdown.
+              print("    " + json.dumps(row, ensure_ascii=True)[:1000])
+          if len(rows) > 100:
+              print("\nShowing 100 matches. Run the scanner locally for the full report.")
+          PY
+
+  test:
+    if: github.event_name == 'pull_request' && github.event.action != 'closed' && github.event.action != 'edited'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    concurrency:
+      group: change-overlap-test-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /scripts/check_change_overlap.py
+            /scripts/tests/test_check_change_overlap.py
+      - name: Exercise scanner on temporary Git repositories without API access
+        run: python3 -IB -m unittest discover -s scripts/tests -p test_check_change_overlap.py

@@ -86,6 +86,41 @@ stale production checkout does not block a new authorized isolated cycle. Never
 switch production main to satisfy this protocol. Clean, synced production main
 is required for operations that use that checkout and for deployment.
 
+## Check parallel edits
+
+When parallel sessions are active, check for shared files before editing and
+again before opening a PR. Run from a trusted checkout after refreshing
+`origin/main`. The scanner never fetches, checks out a branch or posts comments.
+
+```powershell
+python scripts/check_change_overlap.py
+python scripts/check_change_overlap.py --github drsapaev/final --watch 600
+```
+
+The first command checks linked worktrees in this clone, including committed,
+staged, unstaged and untracked paths. Ignored files and other clones are outside
+its view. The second also checks open PRs and repeats ten minutes after each
+run until Ctrl+C. Supply a read-only `GITHUB_TOKEN` through the environment for
+private repositories (Contents and Pull requests). Run one watcher per clone.
+Use `--no-worktrees` for a one-time PR scan, or `--json` for one report per line.
+
+The [workflow](../../.github/workflows/change-overlap.yml) compares open PRs
+on PR events targeting main. It uses the trusted base scanner, so the first
+installation reports a missing scanner until main contains the file. GitHub
+cannot inventory local worktrees. The job summary shows up to 100 matches.
+
+- Each row is one shared path for one pair. Renames include both paths.
+  An unchanged worktree at its PR head is suppressed for that pair.
+- `lines` uses old-side coordinates only at an identical merge base. Insertions
+  use the preceding line as a hint. `null` means unavailable, `[]` means the
+  compared edits have no shared line. `symbols` uses Python definitions when
+  available and diff headings otherwise. Hints can be incomplete or ambiguous.
+- Exit 2 or `complete=false` means incomplete input. Check access, API limits,
+  revisions and worktree availability before relying on the result. Exit 0
+  includes matches. Coordinate shared changes and rerun affected tests.
+  Disjoint files can still change the same API or invariant. Existing scope,
+  review and merge checks still apply.
+
 ## Authorization and routine decisions
 
 The user's authorized outcome covers necessary reversible implementation,

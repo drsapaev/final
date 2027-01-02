@@ -15,6 +15,7 @@
 | `gitleaks.yml` | push(main,develop), PR(main,develop), daily 03:30 UTC | ✅ Yes (since P0.2) | Full-repo secret scan with custom rules for Telegram bot tokens, Click.uz, Payme, DeepSeek, Grok. |
 | `role-system-check.yml` | push/PR on path filters (App.jsx, Login.jsx, UserSelect.jsx, role endpoints, role_validation.py, test_rbac_matrix.py) | ✅ Yes | PG 16 service + `tests/integration/test_rbac_matrix.py`. Falls back to `scripts/ci/validate_role_integrity.py` if pytest exits 4. |
 | `pr-review-quality-gate.yml` | PR events on main | ✅ Yes | Runs `scripts/run_pr_review_gate_checks.py` against the PR body — enforces evidence-based PR template. |
+| `change-overlap.yml` | PR events on main, manual on main | ❌ No | Compares open PRs using the base revision. Read-only job summary. See [local worktrees and limitations](runbooks/AGENT_CYCLIC_WORKFLOW.md#check-parallel-edits). |
 | `pr-lifecycle-recommendation.yml` | PR events on main | ❌ No | Adds lifecycle labels + bot comment via `actions/github-script@v9`. Cosmetic. |
 | `format-code.yml` | push on `backend/**/*.py`, `frontend/**/*.{js,jsx,ts,tsx}`, manual | ❌ No (report-only) | `black --check`, `isort --check`, `npm run lint:check`. Warnings only — enforcement happens in pre-commit. |
 | `weekly-maintenance.yml` | Weekly Sunday 22:30 UTC + manual | ❌ No | npm audit + pip-audit + runs `backend/tests/architecture` and `backend/tests/unit`. Writes TSV summary. |
