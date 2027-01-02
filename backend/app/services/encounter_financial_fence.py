@@ -21,7 +21,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Query, Session, selectinload
 
 from app.core.config import settings
-from app.db.financial_capability_contract import financial_contract_is_valid
+from app.db.financial_capability_contract import financial_runtime_contract_is_valid
 from app.models.all_free_request import AllFreeRequest, AllFreeRequestLine
 from app.models.billing import Invoice
 from app.models.encounter import Encounter
@@ -149,76 +149,16 @@ def _financial_schema(db: Session) -> str:
 
     # Keep the search-path check first. Inspect the runtime role and its
     # two definer functions together in a fresh catalog snapshot on every call.
-    role = db.execute(
-        text(
-            """
-      WITH runtime AS (
-      SELECT a.oid AS backend_oid, NOT pg_catalog.has_schema_privilege(CURRENT_USER,n.oid,'CREATE')
-        AND NOT EXISTS (SELECT 1 FROM pg_catalog.aclexplode(COALESCE(n.nspacl,pg_catalog.acldefault('n',n.nspowner))) a
-          WHERE a.privilege_type='CREATE' AND a.grantee<>n.nspowner)
-        AND NOT a.rolsuper AND NOT a.rolbypassrls AND a.rolcanlogin AND CURRENT_USER=SESSION_USER
-        AND NOT a.rolcreaterole AND NOT a.rolcreatedb AND NOT a.rolreplication
-        AND (schema_owner.rolsuper OR NOT schema_owner.rolcanlogin)
-        AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles member WHERE NOT member.rolsuper
-          AND member.oid<>schema_owner.oid AND pg_catalog.pg_has_role(member.oid,schema_owner.oid,'MEMBER'))
-        AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles member WHERE NOT member.rolsuper
-          AND member.oid<>a.oid AND pg_catalog.pg_has_role(member.oid,a.oid,'MEMBER'))
-        AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles inherited
-          WHERE inherited.oid<>a.oid AND pg_catalog.pg_has_role(a.oid,inherited.oid,'MEMBER'))
-        AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles elevated
-          WHERE (elevated.rolsuper OR elevated.rolbypassrls OR elevated.rolcreaterole OR elevated.rolcreatedb OR elevated.rolreplication)
-            AND pg_catalog.pg_has_role(a.oid,elevated.oid,'MEMBER'))
-        AND pg_catalog.lower(a.rolname) NOT IN ('anon','authenticated','public')
-        AND private_ns.nspowner=n.nspowner
-        AND pg_catalog.has_schema_privilege(CURRENT_USER,private_ns.oid,'USAGE')
-        AND NOT pg_catalog.has_schema_privilege(CURRENT_USER,private_ns.oid,'CREATE')
-        AND NOT EXISTS (SELECT 1 FROM pg_catalog.aclexplode(COALESCE(private_ns.nspacl,pg_catalog.acldefault('n',private_ns.nspowner))) x
-          WHERE (x.privilege_type='CREATE' AND x.grantee<>private_ns.nspowner) OR x.grantee=0) AS safe
-      FROM pg_catalog.pg_namespace n JOIN pg_catalog.pg_roles a ON a.rolname=CURRENT_USER
-        JOIN pg_catalog.pg_roles schema_owner ON schema_owner.oid=n.nspowner
-        JOIN pg_catalog.pg_namespace private_ns ON private_ns.nspname=:private
-      WHERE n.nspname=:schema AND schema_owner.rolname=:expected_owner AND a.rolname=:expected_runtime
-      ), capabilities AS (
-      SELECT count(*)=2 AND count(DISTINCT p.proowner)=1 AND COALESCE(bool_and(p.prosecdef AND p.prokind='f'
-        AND p.proowner=owner.oid AND NOT owner.rolcanlogin AND NOT owner.rolsuper
-        AND NOT owner.rolbypassrls AND NOT owner.rolcreaterole AND NOT owner.rolcreatedb
-        AND NOT owner.rolreplication AND p.provolatile='v'
-        AND pg_catalog.cardinality(p.proconfig)=2
-        AND 'search_path=pg_catalog'=ANY(p.proconfig) AND 'row_security=on'=ANY(p.proconfig)
-        AND pg_catalog.has_function_privilege(CURRENT_USER,p.oid,'EXECUTE')
-        AND NOT EXISTS (SELECT 1 FROM pg_catalog.aclexplode(COALESCE(p.proacl,pg_catalog.acldefault('f',p.proowner))) a
-          WHERE a.grantee NOT IN (p.proowner,(SELECT oid FROM pg_catalog.pg_roles WHERE rolname=CURRENT_USER))
-             OR (a.grantee<>p.proowner AND (a.privilege_type<>'EXECUTE' OR a.is_grantable)))
-        AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles candidate WHERE NOT candidate.rolsuper
-          AND candidate.oid<>owner.oid AND pg_catalog.pg_has_role(candidate.oid,owner.oid,'MEMBER'))
-        AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles inherited WHERE inherited.oid<>owner.oid
-          AND pg_catalog.pg_has_role(owner.oid,inherited.oid,'MEMBER'))
-        AND NOT pg_catalog.pg_has_role(CURRENT_USER,owner.oid,'MEMBER')),false) AS intact
-      FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_roles owner ON owner.oid=p.proowner
-      WHERE p.oid IN (pg_catalog.to_regprocedure(:lock_function),pg_catalog.to_regprocedure(:probe_function))
-      )
-      SELECT runtime.backend_oid, runtime.safe, capabilities.intact
-      FROM runtime CROSS JOIN capabilities
-    """
-        ),
-        {
-            "schema": schema,
-            "private": capability_schema_name(schema),
-            "expected_owner": owner,
-            "expected_runtime": runtime,
-            "lock_function": f"{private}.financial_lock_rows(text,integer[])",
-            "probe_function": f"{private}.financial_probe_group(integer)",
-        },
-    ).one_or_none()
-    if role is None or role.safe is not True or role.intact is not True:
-        raise FinancialFenceError("Финансовая проверка недоступна")
     try:
-        if not financial_contract_is_valid(
+        if not financial_runtime_contract_is_valid(
             db,
             schema=schema,
             private=capability_schema_name(schema),
             quoted_schema=qualified,
-            backend_oid=role.backend_oid,
+            expected_owner=owner,
+            expected_runtime=runtime,
+            lock_function=f"{private}.financial_lock_rows(text,integer[])",
+            probe_function=f"{private}.financial_probe_group(integer)",
         ):
             raise FinancialFenceError("Финансовая проверка недоступна")
     except SQLAlchemyError:
@@ -260,19 +200,17 @@ def _verify_complete_backend_reads(db: Session, schema: str) -> None:
         "payment_visits",
         "provider_active_visit_reservations",
     )
+    # Acquire ACCESS SHARE on all eight relations before the separate
+    # policy snapshot. Refer only to granted columns on restricted tables.
+    # The catalog query still requires table SELECT on the first five.
     db.execute(
         text(
-            "LOCK TABLE "
-            + ", ".join(f"{schema}.{name}" for name in full_tables)
-            + " IN ACCESS SHARE MODE"
-        )
-    )
-    # The restricted login has column grants on these three relations. One
-    # empty read takes the same ACCESS SHARE locks before the policy checks.
-    db.execute(
-        text(
-            f"SELECT p.id, pv.id, r.visit_id FROM {schema}.payments p "
-            f"CROSS JOIN {schema}.payment_visits pv "
+            "SELECT v.id, e.id, vs.id, i.id, iv.id, p.id, pv.id, r.visit_id "
+            f"FROM {schema}.visits v CROSS JOIN {schema}.encounters e "
+            f"CROSS JOIN {schema}.visit_services vs "
+            f"CROSS JOIN {schema}.payment_invoices i "
+            f"CROSS JOIN {schema}.payment_invoice_visits iv "
+            f"CROSS JOIN {schema}.payments p CROSS JOIN {schema}.payment_visits pv "
             f"CROSS JOIN {schema}.provider_active_visit_reservations r WHERE false"
         )
     )
@@ -687,11 +625,13 @@ def preflight_payment_groups(db: Session, visit_ids: list[int]) -> tuple[int, ..
         dialect = db.get_bind().dialect.name
         schema = None
         if dialect == "postgresql":
-            db.execute(text("SET LOCAL lock_timeout='2s'"))
-            if (
-                db.execute(text("SHOW transaction_isolation")).scalar_one()
-                != "read committed"
-            ):
+            _, isolation = db.execute(
+                text(
+                    "SELECT pg_catalog.set_config('lock_timeout', '2s', true), "
+                    "pg_catalog.current_setting('transaction_isolation')"
+                )
+            ).one()
+            if isolation != "read committed":
                 raise FinancialFenceError("Проверка доступна только в READ COMMITTED")
             schema = _financial_schema(db)
             _verify_complete_backend_reads(db, schema)
@@ -869,11 +809,13 @@ def preflight_payment_record(db: Session, payment_id: int) -> LockedPaymentRecor
         _require_clean_context(db)
         schema = None
         if db.get_bind().dialect.name == "postgresql":
-            db.execute(text("SET LOCAL lock_timeout='2s'"))
-            if (
-                db.execute(text("SHOW transaction_isolation")).scalar_one()
-                != "read committed"
-            ):
+            _, isolation = db.execute(
+                text(
+                    "SELECT pg_catalog.set_config('lock_timeout', '2s', true), "
+                    "pg_catalog.current_setting('transaction_isolation')"
+                )
+            ).one()
+            if isolation != "read committed":
                 raise FinancialFenceError("Проверка доступна только в READ COMMITTED")
             schema = _financial_schema(db)
             _verify_complete_backend_reads(db, schema)

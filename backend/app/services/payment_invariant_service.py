@@ -96,7 +96,7 @@ from itertools import groupby
 from typing import Any
 
 from fastapi import HTTPException, status
-from sqlalchemy import or_, select
+from sqlalchemy import ColumnElement, Select, or_, select
 from sqlalchemy.engine import Row
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import Session
@@ -510,66 +510,70 @@ class PaymentInvariantService:
                 status_code=status.HTTP_409_CONFLICT,
                 detail="Валюта визита требует сверки",
             )
-        mismatch_payment = (
-            self.db.query(Payment.id)
-            .outerjoin(PaymentVisit, PaymentVisit.payment_id == Payment.id)
-            .filter(
-                or_(Payment.visit_id == visit.id, PaymentVisit.visit_id == visit.id)
-            )
-            .filter(or_(Payment.currency.is_(None), Payment.currency != currency))
-            .first()
-        )
         mismatch_invoice = (
-            self.db.query(PaymentInvoice.id)
+            select(PaymentInvoice.id)
             .join(
                 PaymentInvoiceVisit, PaymentInvoiceVisit.invoice_id == PaymentInvoice.id
             )
-            .filter(PaymentInvoiceVisit.visit_id == visit.id)
-            .filter(
+            .where(
+                PaymentInvoiceVisit.visit_id == visit.id,
                 or_(
                     PaymentInvoice.currency.is_(None),
                     PaymentInvoice.currency != currency,
-                )
+                ),
             )
-            .first()
         )
-        if mismatch_payment or mismatch_invoice:
+        if self._has_payment_or_related_row(
+            (visit.id,),
+            or_(Payment.currency.is_(None), Payment.currency != currency),
+            mismatch_invoice,
+        ):
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail="Валюта платежной истории требует сверки",
             )
         return quote
 
+    def _has_payment_or_related_row(
+        self,
+        visit_ids: Sequence[int],
+        predicate: ColumnElement[bool],
+        related: Select[tuple[int]],
+    ) -> bool:
+        # Separate indexable paths for direct and allocated payments. A receipt
+        # can match both. We only need the first hit in this locked snapshot.
+        matching = select(Payment.id).where(predicate)
+        direct = matching.where(Payment.visit_id.in_(visit_ids))
+        linked = matching.join(
+            PaymentVisit, PaymentVisit.payment_id == Payment.id
+        ).where(PaymentVisit.visit_id.in_(visit_ids))
+        statement = related.union_all(direct, linked).limit(1)
+        return self.db.execute(statement).first() is not None
+
     def _has_unresolved_payment_intent(self, visit_id: int) -> bool:
-        # The caller owns the Visit lock and has verified full RLS visibility.
+        return self._has_unresolved_payment_intents((visit_id,))
+
+    def _has_unresolved_payment_intents(self, visit_ids: Sequence[int]) -> bool:
+        # The caller owns the Visit locks and has verified full RLS visibility.
         # The reservation's non-deferrable Visit FK prevents a concurrent
-        # insertion from passing that lock until this transaction finishes.
-        if (
-            self.db.query(ProviderActiveVisitReservation.visit_id)
-            .filter_by(visit_id=visit_id)
-            .first()
-            is not None
-        ):
-            return True
-        return (
-            self.db.query(Payment.id)
-            .outerjoin(PaymentVisit, PaymentVisit.payment_id == Payment.id)
-            .filter(
-                or_(Payment.visit_id == visit_id, PaymentVisit.visit_id == visit_id),
-                or_(
-                    Payment.status.in_(["pending", "processing"]),
-                    (Payment.status == "failed")
-                    & Payment.provider_payment_id.is_not(None),
-                ),
-            )
-            .first()
-        ) is not None
+        # insertion from passing those locks until this transaction finishes.
+        reservations = select(ProviderActiveVisitReservation.visit_id).where(
+            ProviderActiveVisitReservation.visit_id.in_(visit_ids)
+        )
+        return self._has_payment_or_related_row(
+            visit_ids,
+            or_(
+                Payment.status.in_(["pending", "processing"]),
+                (Payment.status == "failed") & Payment.provider_payment_id.is_not(None),
+            ),
+            reservations,
+        )
 
     def assert_no_unresolved_payment_intent(self, visit_id: int) -> None:
         """Reject manual settlement while any locked closure Visit has an intent."""
         try:
             visit_ids = require_preflighted_payment_visits(self.db, visit_id)
-            if any(self._has_unresolved_payment_intent(item) for item in visit_ids):
+            if self._has_unresolved_payment_intents(visit_ids):
                 raise FinancialFenceError(
                     "Существующая попытка оплаты требует проверки"
                 )

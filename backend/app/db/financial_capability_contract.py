@@ -250,11 +250,11 @@ _TRIGGER_BINDINGS = {
 }
 
 
-def financial_contract_is_valid(db, *, schema: str, private: str, quoted_schema: str,
-                                backend_oid: int, allowed_owner_oids: tuple[int, ...] | None = None) -> bool:
-    """Check frozen bodies, signatures, owners, grants and trigger bindings."""
-    expected = expected_financial_bodies(quoted_schema)
-    rows = db.execute(text("""
+# A single fresh snapshot for the principal, function definitions and
+# trigger bindings. FULL JOIN ON false concatenates both typed row sets
+# without repeating large function bodies for triggers sharing a function.
+_CATALOG = """
+    , functions AS (
       SELECT 'pg_catalog.trigger'::pg_catalog.regtype::oid AS trigger_type,
         'pg_catalog.text'::pg_catalog.regtype::oid AS text_type,
         'pg_catalog.int4'::pg_catalog.regtype::oid AS int_type,
@@ -264,12 +264,109 @@ def financial_contract_is_valid(db, *, schema: str, private: str, quoted_schema:
         p.prorettype,p.proargtypes[0] AS arg0,p.proargtypes[1] AS arg1,p.provariadic,p.pronargdefaults,l.lanname,
         NOT EXISTS (SELECT 1 FROM pg_catalog.aclexplode(COALESCE(p.proacl,
           pg_catalog.acldefault('f',p.proowner))) a WHERE a.grantee<>p.proowner AND NOT
-          (p.proname IN ('financial_lock_rows','financial_probe_group') AND a.grantee=:backend
+          (p.proname IN ('financial_lock_rows','financial_probe_group') AND a.grantee=(SELECT backend_oid FROM principal)
            AND a.privilege_type='EXECUTE' AND NOT a.is_grantable)) AS acl_safe
       FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
         JOIN pg_catalog.pg_language l ON l.oid=p.prolang
       WHERE n.nspname=:private AND p.proname=ANY(:names)
-    """), {"private": private, "names": list(expected), "backend": backend_oid}).mappings().all()
+    ), bindings AS (
+      SELECT t.tgname,t.tgtype,t.tgenabled,t.tgqual IS NULL AS no_condition,
+        t.tgoldtable IS NULL AND t.tgnewtable IS NULL AS no_transition,t.tgattr::text AS columns,
+        c.relname,n.nspname,p.oid AS function_oid
+      FROM pg_catalog.pg_trigger t JOIN pg_catalog.pg_class c ON c.oid=t.tgrelid
+        JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+        JOIN pg_catalog.pg_proc p ON p.oid=t.tgfoid
+      WHERE NOT t.tgisinternal AND ((n.nspname=:schema AND t.tgname=ANY(:trigger_names)) OR p.oid IN (SELECT oid FROM functions))
+    )
+    SELECT principal.safe, functions.*, bindings.*
+    FROM principal CROSS JOIN (functions FULL JOIN bindings ON false)
+"""
+
+_RUNTIME_CATALOG = text("""
+      WITH runtime AS (
+      SELECT a.oid AS backend_oid, NOT pg_catalog.has_schema_privilege(CURRENT_USER,n.oid,'CREATE')
+        AND NOT EXISTS (SELECT 1 FROM pg_catalog.aclexplode(COALESCE(n.nspacl,pg_catalog.acldefault('n',n.nspowner))) a
+          WHERE a.privilege_type='CREATE' AND a.grantee<>n.nspowner)
+        AND NOT a.rolsuper AND NOT a.rolbypassrls AND a.rolcanlogin AND CURRENT_USER=SESSION_USER
+        AND NOT a.rolcreaterole AND NOT a.rolcreatedb AND NOT a.rolreplication
+        AND (schema_owner.rolsuper OR NOT schema_owner.rolcanlogin)
+        AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles member WHERE NOT member.rolsuper
+          AND member.oid<>schema_owner.oid AND pg_catalog.pg_has_role(member.oid,schema_owner.oid,'MEMBER'))
+        AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles member WHERE NOT member.rolsuper
+          AND member.oid<>a.oid AND pg_catalog.pg_has_role(member.oid,a.oid,'MEMBER'))
+        AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles inherited
+          WHERE inherited.oid<>a.oid AND pg_catalog.pg_has_role(a.oid,inherited.oid,'MEMBER'))
+        AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles elevated
+          WHERE (elevated.rolsuper OR elevated.rolbypassrls OR elevated.rolcreaterole OR elevated.rolcreatedb OR elevated.rolreplication)
+            AND pg_catalog.pg_has_role(a.oid,elevated.oid,'MEMBER'))
+        AND pg_catalog.lower(a.rolname) NOT IN ('anon','authenticated','public')
+        AND private_ns.nspowner=n.nspowner
+        AND pg_catalog.has_schema_privilege(CURRENT_USER,private_ns.oid,'USAGE')
+        AND NOT pg_catalog.has_schema_privilege(CURRENT_USER,private_ns.oid,'CREATE')
+        AND NOT EXISTS (SELECT 1 FROM pg_catalog.aclexplode(COALESCE(private_ns.nspacl,pg_catalog.acldefault('n',private_ns.nspowner))) x
+          WHERE (x.privilege_type='CREATE' AND x.grantee<>private_ns.nspowner) OR x.grantee=0) AS safe
+      FROM pg_catalog.pg_namespace n JOIN pg_catalog.pg_roles a ON a.rolname=CURRENT_USER
+        JOIN pg_catalog.pg_roles schema_owner ON schema_owner.oid=n.nspowner
+        JOIN pg_catalog.pg_namespace private_ns ON private_ns.nspname=:private
+      WHERE n.nspname=:schema AND schema_owner.rolname=:expected_owner AND a.rolname=:expected_runtime
+      ), capabilities AS (
+      SELECT count(*)=2 AND count(DISTINCT p.proowner)=1 AND COALESCE(bool_and(p.prosecdef AND p.prokind='f'
+        AND p.proowner=owner.oid AND NOT owner.rolcanlogin AND NOT owner.rolsuper
+        AND NOT owner.rolbypassrls AND NOT owner.rolcreaterole AND NOT owner.rolcreatedb
+        AND NOT owner.rolreplication AND p.provolatile='v'
+        AND pg_catalog.cardinality(p.proconfig)=2
+        AND 'search_path=pg_catalog'=ANY(p.proconfig) AND 'row_security=on'=ANY(p.proconfig)
+        AND pg_catalog.has_function_privilege(CURRENT_USER,p.oid,'EXECUTE')
+        AND NOT EXISTS (SELECT 1 FROM pg_catalog.aclexplode(COALESCE(p.proacl,pg_catalog.acldefault('f',p.proowner))) a
+          WHERE a.grantee NOT IN (p.proowner,(SELECT oid FROM pg_catalog.pg_roles WHERE rolname=CURRENT_USER))
+             OR (a.grantee<>p.proowner AND (a.privilege_type<>'EXECUTE' OR a.is_grantable)))
+        AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles candidate WHERE NOT candidate.rolsuper
+          AND candidate.oid<>owner.oid AND pg_catalog.pg_has_role(candidate.oid,owner.oid,'MEMBER'))
+        AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles inherited WHERE inherited.oid<>owner.oid
+          AND pg_catalog.pg_has_role(owner.oid,inherited.oid,'MEMBER'))
+        AND NOT pg_catalog.pg_has_role(CURRENT_USER,owner.oid,'MEMBER')),false) AS intact
+      FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_roles owner ON owner.oid=p.proowner
+      WHERE p.oid IN (pg_catalog.to_regprocedure(:lock_function),pg_catalog.to_regprocedure(:probe_function))
+      ), principal AS (
+        SELECT runtime.backend_oid, runtime.safe AND capabilities.intact AS safe
+        FROM runtime CROSS JOIN capabilities
+      )
+""" + _CATALOG)
+
+_OWNER_CATALOG = text("""
+    WITH principal AS (SELECT CAST(:backend AS pg_catalog.oid) AS backend_oid, true AS safe)
+""" + _CATALOG)
+
+
+def financial_runtime_contract_is_valid(
+    db, *, schema: str, private: str, quoted_schema: str,
+    expected_owner: str, expected_runtime: str, lock_function: str, probe_function: str,
+) -> bool:
+    """Verify runtime identity and all capabilities without caching authorization."""
+    return _check_catalog(db, _RUNTIME_CATALOG, schema, private, quoted_schema, {
+        "expected_owner": expected_owner, "expected_runtime": expected_runtime,
+        "lock_function": lock_function, "probe_function": probe_function,
+    })
+
+
+def financial_contract_is_valid(db, *, schema: str, private: str, quoted_schema: str,
+                                backend_oid: int, allowed_owner_oids: tuple[int, ...] | None = None) -> bool:
+    """Check frozen bodies, signatures, owners, grants and trigger bindings."""
+    return _check_catalog(db, _OWNER_CATALOG, schema, private, quoted_schema,
+                          {"backend": backend_oid}, allowed_owner_oids)
+
+
+def _check_catalog(db, statement, schema, private, quoted_schema, parameters,
+                   allowed_owner_oids=None) -> bool:
+    expected = expected_financial_bodies(quoted_schema)
+    catalog = db.execute(statement, {
+        **parameters, "schema": schema, "private": private, "names": list(expected),
+        "trigger_names": [name for _, name in _TRIGGER_BINDINGS],
+    }).mappings().all()
+    if not catalog or any(row["safe"] is not True for row in catalog):
+        return False
+    rows = [row for row in catalog if row["oid"] is not None]
+    triggers = [row for row in catalog if row["tgname"] is not None]
     if len(rows) != len(expected) or {row["proname"] for row in rows} != set(expected):
         return False
     owners = {row["proowner"] for row in rows}
@@ -293,16 +390,6 @@ def financial_contract_is_valid(db, *, schema: str, private: str, quoted_schema:
                 or not isinstance(row["prosrc"], str) or row["prosrc"].strip() != expected[name]):
             return False
     functions = {row["proname"]: row["oid"] for row in rows}
-    triggers = db.execute(text("""
-      SELECT t.tgname,t.tgtype,t.tgenabled,t.tgqual IS NULL AS no_condition,
-        t.tgoldtable IS NULL AND t.tgnewtable IS NULL AS no_transition,t.tgattr::text AS columns,
-        c.relname,n.nspname,p.oid AS function_oid
-      FROM pg_catalog.pg_trigger t JOIN pg_catalog.pg_class c ON c.oid=t.tgrelid
-        JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
-        JOIN pg_catalog.pg_proc p ON p.oid=t.tgfoid
-      WHERE NOT t.tgisinternal AND ((n.nspname=:schema AND t.tgname=ANY(:names)) OR p.oid=ANY(:functions))
-    """), {"schema": schema, "names": [name for _, name in _TRIGGER_BINDINGS],
-            "functions": list(functions.values())}).mappings().all()
     found = {(row["relname"], row["tgname"]): row for row in triggers}
     if len(triggers) != len(_TRIGGER_BINDINGS) or set(found) != set(_TRIGGER_BINDINGS):
         return False

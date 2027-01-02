@@ -251,7 +251,7 @@ def test_active_reservation_serializes_with_payment_preflight_both_orders(pg_cas
         assert conn.execute(text("SHOW lock_timeout")).scalar_one() == "5s"
 
 
-def test_column_grants_keep_all_three_relations_locked_through_policy_checks(pg_case):
+def test_column_grants_keep_all_eight_relations_locked_through_policy_checks(pg_case):
     runtime, _, _ = pg_case
     with Session(runtime) as db:
         db.connection()
@@ -265,7 +265,11 @@ def test_column_grants_keep_all_three_relations_locked_through_policy_checks(pg_
               AND n.nspname = current_schema()
               AND l.granted AND l.mode = 'AccessShareLock'
         """))
-        assert {"payments", "payment_visits", "provider_active_visit_reservations"} <= set(locked)
+        assert {
+            "visits", "encounters", "visit_services", "payment_invoices",
+            "payment_invoice_visits", "payments", "payment_visits",
+            "provider_active_visit_reservations",
+        } <= set(locked)
 
 
 def test_hidden_reservations_cannot_be_treated_as_absent(pg_case):
@@ -322,7 +326,7 @@ def test_hourly_report_nonowner_force_rls_rejects_hidden_payments(pg_case):
         db.rollback()
 
 
-def test_financial_checks_use_four_live_reads_and_detect_trigger_change(pg_case):
+def test_financial_checks_use_two_live_reads_and_detect_trigger_change(pg_case):
     runtime, _, admin = pg_case
     with Session(runtime) as db:
         conn = db.connection()
@@ -333,7 +337,7 @@ def test_financial_checks_use_four_live_reads_and_detect_trigger_change(pg_case)
             reads.append(1)
 
         _financial_schema(db)
-        assert len(reads) == 4
+        assert len(reads) == 2
         # This catalog change must be seen even inside the same transaction.
         with admin.begin() as owner:
             owner.execute(text(
