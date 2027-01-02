@@ -6,7 +6,7 @@ import { api } from '../../api/client';
 import { useState, useEffect, useRef, useLayoutEffect } from 'react';
 import type { CSSProperties } from "react";
 import ReactDOM from 'react-dom';
-import { X, Send, MessageCircle, ChevronLeft, ChevronDown, Plus, Search, Check, CheckCheck, Mic, Filter, Smile, Paperclip, Zap, AlertCircle, VolumeX, Volume2 } from 'lucide-react';
+import { X, Send, MessageCircle, ChevronLeft, ChevronDown, Plus, Search, Check, CheckCheck, Mic, Filter, Smile, Zap, AlertCircle, VolumeX, Volume2 } from 'lucide-react';
 import { useChat } from '../../hooks/useChat';
 import auth from '../../stores/auth';
 import VoiceRecorder from './VoiceRecorder';
@@ -19,15 +19,10 @@ import MessageContextMenu from './MessageContextMenu';
 import ReactMarkdown from 'react-markdown';
 import LinkPreview from './LinkPreview';
 import FileUploader from './FileUploader';
+import ChatAttachment, { useChatAttachmentCohort } from './ChatAttachment';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { useToast } from '../../components/common/Toast';
 import logger from '../../utils/logger';
-// audit/phase-2, BS-53: import sanitizeURL to filter `javascript:` and other
-// dangerous protocols from chat message `content` before using it as
-// `<img src>`, `<a href>`, or `window.open()` argument. ReactMarkdown already
-// has its own URL filter (urlTransform) — this import covers the image/file
-// branches which were previously unprotected.
-import { sanitizeURL } from '../../utils/sanitizer';
 import './Chat.css';
 import { Input } from '../ui/macos';
 import { useTranslation } from '../../i18n/useTranslation';
@@ -41,17 +36,6 @@ const groupReactions = (reactions: { reaction: string; user_id: number }[] | und
     groups[r.reaction].push(r.user_id);
   });
   return groups;
-};
-
-// audit/phase-2, BS-53: helper that sanitizes chat message `content` for use
-// as a URL. Returns the safe URL string, or null if the URL is dangerous
-// (e.g., `javascript:alert(...)`, `data:text/html,...`, `vbscript:...`).
-// Callers should render a fallback (e.g., "blocked" placeholder) when null.
-// We intentionally do NOT log the rejected URL — it could itself contain
-// sensitive data the user typed into a chat message.
-const safeMessageURL = (raw: unknown): string | null => {
-  if (raw === null || raw === undefined) return null;
-  return sanitizeURL(String(raw));
 };
 
 const COMPACT_CHAT_BREAKPOINT = 768;
@@ -107,6 +91,9 @@ const ChatWindow = ({ isOpen, onClose }: { isOpen: boolean; onClose: () => void 
   const confirm = confirmRaw;
   const [authState, setAuthState] = useState(auth.getState());
   const user = authState.profile;
+  // ChatContext currently exposes history without per-row session provenance.
+  // Never promote a retained history row to a replacement login generation.
+  const attachmentCohort = useChatAttachmentCohort();
   const { addToast } = useToast() as { addToast: (toast: unknown) => void };
   const { t: rawT } = useTranslation();
   const t = rawT;  // PR-72
@@ -1122,61 +1109,14 @@ const ChatWindow = ({ isOpen, onClose }: { isOpen: boolean; onClose: () => void 
 
                           <>
                                                                         <div className="message-content">
-                                                                            {item.message_type === 'image' ?
-                              // audit/phase-2, BS-53: sanitize `content` before
-                              // using it as <img src> or window.open() argument.
-                              // A malicious backend (or a buggy one) could store
-                              // `javascript:alert(document.cookie)` as message
-                              // content; ReactMarkdown branch below already
-                              // filters protocols, but image/file branches did not.
-                              // We compute the safe URL once and skip rendering
-                              // the click target if it's null.
-                              (() => {
-                                const safeImgUrl = safeMessageURL(item.content);
-                                if (!safeImgUrl) {
-                                  return (
-                                    <div className="message-image" aria-label={t('misc.cw_file_default')}>
-                                      <span style={{ color: 'var(--text-secondary, #888)', fontStyle: 'italic' }}>
-                                        {t('misc.cw_file_default')}
-                                      </span>
-                                    </div>
-                                  );
-                                }
-                                return (
-                                  <div className="message-image">
-                                    <img
-                                      src={safeImgUrl}
-                                      alt="Attached"
-                                      role="button"
-                                      tabIndex={0}
-                                      aria-label={t('misc.cw_open_image_aria')}
-                                      onClick={() => window.open(safeImgUrl, '_blank')}
-                                      onKeyDown={(event: React.KeyboardEvent<HTMLElement>) => handleActivationKeyDown(event, () => window.open(safeImgUrl, '_blank'))}
-                                      style={{ cursor: 'pointer', maxWidth: '100%', borderRadius: 8 }} />
-                                  </div>
-                                );
-                              })() :
-                              (item.message_type === 'file' || (item.file_id && item.file_url && item.message_type !== 'voice')) ?
-                              // Same BS-53 sanitization for the file <a href> branch.
-                              (() => {
-                                const safeFileUrl = safeMessageURL(item.content);
-                                if (!safeFileUrl) {
-                                  return (
-                                    <div className="message-file">
-                                      <Paperclip size={16} />
-                                      <span>{t('misc.cw_file_default')}</span>
-                                    </div>
-                                  );
-                                }
-                                return (
-                                  <div className="message-file">
-                                    <a href={safeFileUrl} target="_blank" rel="noopener noreferrer" className="file-link">
-                                      <Paperclip size={16} />
-                                      <span>{String(item.content).split('name=')[1] || t('misc.cw_file_default')}</span>
-                                    </a>
-                                  </div>
-                                );
-                              })() :
+                                                                            {(item.message_type === 'image' || item.message_type === 'file' ||
+                              (item.file_id && item.file_url && item.message_type !== 'voice')) ?
+                              <ChatAttachment
+                                messageId={item.id}
+                                content={item.content}
+                                image={item.message_type === 'image'}
+                                sessionGeneration={attachmentCohort.sessionGeneration}
+                                participant={attachmentCohort.active && user?.id != null && (user.id === item.sender_id || user.id === item.recipient_id)} /> :
 
                               <ReactMarkdown
                                 urlTransform={(url) => {
