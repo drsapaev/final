@@ -23,6 +23,7 @@ import ChatAttachment, { useChatAttachmentCohort } from './ChatAttachment';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { useToast } from '../../components/common/Toast';
 import logger from '../../utils/logger';
+import { sanitizeURL } from '../../utils/sanitizer';
 import './Chat.css';
 import { Input } from '../ui/macos';
 import { useTranslation } from '../../i18n/useTranslation';
@@ -36,6 +37,15 @@ const groupReactions = (reactions: { reaction: string; user_id: number }[] | und
     groups[r.reaction].push(r.user_id);
   });
   return groups;
+};
+
+// BS-53: retain the shared XSS protocol rejection before the stricter
+// attachment resolver. sanitizeURL may turn a relative URL into an absolute
+// one or normalize it; forward only the original string after approval so
+// resolveChatAttachment still rejects external, malformed and mismatched paths.
+export const safeMessageURL = (raw: unknown): string | null => {
+  if (typeof raw !== 'string') return null;
+  return sanitizeURL(raw) === null ? null : raw;
 };
 
 const COMPACT_CHAT_BREAKPOINT = 768;
@@ -1113,7 +1123,7 @@ const ChatWindow = ({ isOpen, onClose }: { isOpen: boolean; onClose: () => void 
                               (item.file_id && item.file_url && item.message_type !== 'voice')) ?
                               <ChatAttachment
                                 messageId={item.id}
-                                content={item.content}
+                                content={safeMessageURL(item.content)}
                                 image={item.message_type === 'image'}
                                 sessionGeneration={attachmentCohort.sessionGeneration}
                                 participant={attachmentCohort.active && user?.id != null && (user.id === item.sender_id || user.id === item.recipient_id)} /> :
