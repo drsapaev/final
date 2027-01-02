@@ -337,7 +337,8 @@ describe('authenticated chat attachment', () => {
       // jsdom and Node's Fetch globals can differ, so use the actual Response's
       // Blob constructor in this isolated test if needed; no Blob is fabricated.
       const responseBlob = await new Response('SYNTHETIC-probe').blob();
-      if (!(responseBlob instanceof Blob)) vi.stubGlobal('Blob', responseBlob.constructor);
+      const responseBlobConstructor = responseBlob.constructor;
+      if (!(responseBlob instanceof Blob)) vi.stubGlobal('Blob', responseBlobConstructor);
       vi.stubGlobal('fetch', transport);
       vi.resetModules();
       const { default: axios } = await import('axios');
