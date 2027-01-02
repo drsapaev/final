@@ -21,7 +21,7 @@ function pendingRenewal() {
 
 function renderWarning(cashier = false) {
   const dismiss = vi.fn();
-  const closed = { isOpen: false, selectedItem: null, closeModal: vi.fn() };
+  const closed = { isOpen: false, isAnimating: false, selectedItem: null, closeModal: vi.fn() };
   const { unmount } = render(cashier
     ? <CashierDialogsLayer
         sessionWarning={{ active: true }} sessionSecondsLeft={40} dismissSessionWarning={dismiss}

@@ -18,7 +18,7 @@ const data = {
 function setup(multiple = true) {
   const handleRefund = vi.fn();
   const closeRefundDialog = vi.fn();
-  const closed = { isOpen: false, selectedItem: null, closeModal: vi.fn() };
+  const closed = { isOpen: false, isAnimating: false, selectedItem: null, closeModal: vi.fn() };
   const inactiveDialogs = {
     cancelDialogOpen: false, closeCancelDialog: vi.fn(), cancelPaymentContext: null,
     cancelReason: '', setCancelReason: vi.fn(), handleCancelPayment: vi.fn(),

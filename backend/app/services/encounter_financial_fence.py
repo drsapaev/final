@@ -607,26 +607,31 @@ def _preflight_recheck(
         raise FinancialFenceError("Состав счётов изменился")
     # Mutex is acquired only after every Visit, Encounter and Invoice lock.
     _pending_reconciliation(db, schema)
-    for encounter_id, generation, members in marker.groups:
-        current = (
-            db.query(Encounter.generation).filter(Encounter.id == encounter_id).scalar()
-        )
-        ids = tuple(
-            row[0]
-            for row in db.query(Visit.id)
-            .filter(Visit.encounter_id == encounter_id)
-            .order_by(Visit.id)
-            .all()
-        )
-        if current != generation or ids != members:
+    if schema and encounter_ids:
+        # Re-read the caller-visible state and the independent definer probe
+        # together, after the mutex. Never reuse results across rechecks.
+        private = _financial_private_schema(db)
+        groups = db.execute(
+            text(
+                f"""
+                SELECT e.id, e.generation,
+                       ARRAY(SELECT v.id FROM {schema}.visits v
+                             WHERE v.encounter_id = e.id ORDER BY v.id),
+                       {private}.financial_probe_group(e.id)
+                FROM {schema}.encounters e
+                WHERE e.id = ANY(:ids)
+                ORDER BY e.id
+                """
+            ),
+            {"ids": encounter_ids},
+        ).all()
+        if len(groups) != len(marker.groups):
             raise FinancialFenceError("Состав обращения изменился")
-        if schema:
-            probe = db.execute(
-                text(
-                    f"SELECT {_financial_private_schema(db)}.financial_probe_group(:encounter)"
-                ),
-                {"encounter": encounter_id},
-            ).scalar_one()
+        for row, expected in zip(groups, marker.groups, strict=True):
+            encounter_id, generation, ids, probe = row
+            members = tuple(ids)
+            if (encounter_id, generation, members) != expected:
+                raise FinancialFenceError("Состав обращения изменился")
             if (
                 not isinstance(probe, dict)
                 or probe.get("members") != list(members)
@@ -635,14 +640,29 @@ def _preflight_recheck(
                 raise FinancialFenceError("Финансовая проверка недоступна")
             if probe["pending"]:
                 raise FinancialFenceError("Есть заявка на бесплатные услуги")
-        elif (
-            db.query(AllFreeRequest.id)
-            .filter(
-                AllFreeRequest.visit_id.in_(members), AllFreeRequest.status == "pending"
+    elif not schema:
+        for encounter_id, generation, members in marker.groups:
+            current = db.query(Encounter.generation).filter(
+                Encounter.id == encounter_id
+            ).scalar()
+            ids = tuple(
+                row[0]
+                for row in db.query(Visit.id)
+                .filter(Visit.encounter_id == encounter_id)
+                .order_by(Visit.id)
+                .all()
             )
-            .first()
-        ):
-            raise FinancialFenceError("Есть заявка на бесплатные услуги")
+            if current != generation or ids != members:
+                raise FinancialFenceError("Состав обращения изменился")
+            if (
+                db.query(AllFreeRequest.id)
+                .filter(
+                    AllFreeRequest.visit_id.in_(members),
+                    AllFreeRequest.status == "pending",
+                )
+                .first()
+            ):
+                raise FinancialFenceError("Есть заявка на бесплатные услуги")
     for visit_id in marker.ungrouped:
         lock_visit_without_pending(db, visit_id)
 

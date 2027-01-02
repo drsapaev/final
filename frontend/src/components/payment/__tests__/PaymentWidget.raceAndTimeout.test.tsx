@@ -663,7 +663,7 @@ describe('PaymentWidget — #3854 review follow-up: single-flight, identity, no 
             paymentWidget.closeModal();
           }} handlePaymentError={noop} handlePaymentCancel={paymentWidget.closeModal} paymentError={null}
           paymentSuccess={null} setPaymentSuccess={noop}
-          refundDialogOpen={false} closeRefundDialog={noop} refundPaymentAmount={0}
+          refundDialogOpen={false} refundRequiresSelection={false} refundPaymentId={null} refundLimit={0} closeRefundDialog={noop} refundPaymentAmount={0}
           refundAmount="" setRefundAmount={noop} refundReason="" setRefundReason={noop} handleRefund={noop}
           showHourlyChart={false} closeHourlyChart={noop} hourlyStats={[]} selectedDate="2027-01-02"
           sessionWarning={null} sessionSecondsLeft={null} dismissSessionWarning={noop}
@@ -736,7 +736,7 @@ describe('PaymentWidget — #3854 review follow-up: single-flight, identity, no 
             paymentWidget={paymentWidget} handlePaymentSuccess={parentSuccess}
             handlePaymentError={parentError} handlePaymentCancel={paymentWidget.closeModal} paymentError={null}
             paymentSuccess={null} setPaymentSuccess={noop}
-            refundDialogOpen={false} closeRefundDialog={noop} refundPaymentAmount={0}
+            refundDialogOpen={false} refundRequiresSelection={false} refundPaymentId={null} refundLimit={0} closeRefundDialog={noop} refundPaymentAmount={0}
             refundAmount="" setRefundAmount={noop} refundReason="" setRefundReason={noop} handleRefund={noop}
             showHourlyChart={false} closeHourlyChart={noop} hourlyStats={[]} selectedDate="2027-01-02"
             sessionWarning={null} sessionSecondsLeft={null} dismissSessionWarning={noop}
@@ -847,7 +847,7 @@ describe('PaymentWidget — #3854 review follow-up: single-flight, identity, no 
               paymentWidget.closeModal();
             }} handlePaymentError={parentError} handlePaymentCancel={paymentWidget.closeModal} paymentError={null}
             paymentSuccess={null} setPaymentSuccess={noop}
-            refundDialogOpen={false} closeRefundDialog={noop} refundPaymentAmount={0}
+            refundDialogOpen={false} refundRequiresSelection={false} refundPaymentId={null} refundLimit={0} closeRefundDialog={noop} refundPaymentAmount={0}
             refundAmount="" setRefundAmount={noop} refundReason="" setRefundReason={noop} handleRefund={noop}
             showHourlyChart={false} closeHourlyChart={noop} hourlyStats={[]} selectedDate="2027-01-02"
             sessionWarning={null} sessionSecondsLeft={null} dismissSessionWarning={noop}

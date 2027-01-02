@@ -196,6 +196,13 @@ def _configure(engine, web, subject, finance, decision, reconciliation):
             appointments nurse_workplace_assignments emr_records payment_invoices payment_invoice_visits
             schedules queue_direction_public_addresses telegram_users display_boards two_factor_auth two_factor_devices notification_settings""".split():
             permit(table, "SELECT")
+        # The lab scheduler checks pending retries on each worker startup.
+        permit(
+            "notification_history",
+            "SELECT",
+            "recipient_type,recipient_id,related_entity_type,related_entity_id,"
+            "notification_type,channel,status",
+        )
         permit("encounters", "SELECT")
         permit(
             "encounters",

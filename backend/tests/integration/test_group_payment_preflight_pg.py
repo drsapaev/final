@@ -343,6 +343,34 @@ def test_financial_checks_use_four_live_reads_and_detect_trigger_change(pg_case)
             _financial_schema(db)
 
 
+def test_recheck_batches_all_encounters_and_detects_changed_sibling(pg_case):
+    from dataclasses import replace
+
+    from app.services.encounter_financial_fence import _PAYMENT_PREFLIGHT_KEY
+
+    runtime, ids, _ = pg_case
+    with Session(runtime) as db:
+        preflight_payment_groups(db, ids[:2])
+        probes = []
+
+        @event.listens_for(db.connection(), "before_cursor_execute")
+        def record(conn, cursor, statement, parameters, context, executemany):
+            if ".financial_probe_group(" in statement:
+                probes.append(statement)
+
+        preflight_payment_groups(db, [ids[0]])
+        assert len(probes) == 1
+        marker = db.info[_PAYMENT_PREFLIGHT_KEY]
+        first, sibling = marker.groups
+        encounter_id, generation, members = sibling
+        db.info[_PAYMENT_PREFLIGHT_KEY] = replace(
+            marker, groups=(first, (encounter_id, generation + 1, members))
+        )
+        with pytest.raises(FinancialFenceError, match="Состав обращения"):
+            preflight_payment_groups(db, [ids[0]])
+        assert len(probes) == 2
+
+
 def test_discovery_reads_a_closed_encounter_in_one_statement(pg_case):
     runtime, ids, admin = pg_case
     with Session(admin) as db:
