@@ -216,16 +216,18 @@ describe('PaymentDialog', () => {
     expect(getRegistrarPaymentSummary).toHaveBeenCalledTimes(2);
   });
 
-  it('keeps the pending receipt locked when the same selected row is refreshed', async () => {
+  it.each([false, true])('keeps the pending receipt locked across refresh (reorder=%s)', async (reorder) => {
     let finish!: (value: RegistrarPaymentSummary) => void;
     const onPaymentSuccess = vi.fn(() => new Promise<RegistrarPaymentSummary>(resolve => { finish = resolve; }));
     const props = { isOpen: true, onPaymentSuccess, onClose: vi.fn() };
-    const row = { ...appointment, grouped_record_refs: [{ record_kind: 'visit', record_id: 501 }] };
+    const refs = [{ record_kind: 'visit', record_id: 501 }];
+    if (reorder) refs.push({ record_kind: 'visit', record_id: 502 });
+    const row = { ...appointment, grouped_record_refs: refs };
     const { rerender } = render(<PaymentDialog {...props} appointment={row} />);
     const pay = screen.getByRole('button', { name: 'misc.pd_oplatit' });
     await waitFor(() => expect(pay).toBeEnabled());
     fireEvent.click(pay);
-    rerender(<PaymentDialog {...props} appointment={{ ...row }} />);
+    rerender(<PaymentDialog {...props} appointment={{ ...row, grouped_record_refs: [...refs].reverse() }} />);
     expect(getRegistrarPaymentSummary).toHaveBeenCalledOnce();
     expect(pay).toBeDisabled();
     fireEvent.click(pay);

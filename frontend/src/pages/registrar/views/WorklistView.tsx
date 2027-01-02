@@ -33,6 +33,16 @@ import { ArrowUpDown, AlertTriangle, FileText, Plus, Search, X } from 'lucide-re
 import QueueTransferForm from './QueueTransferForm';
 import DiagnosticReferrals from './DiagnosticReferrals';
 
+function worklistDateLocale(language?: string): string {
+  const [code, script] = (language ?? '').toLowerCase().split('-');
+  switch (code) {
+    case 'en': return 'en-US';
+    case 'kk': return 'kk-KZ';
+    case 'uz': return script === 'cyrl' ? 'uz-Cyrl-UZ' : 'uz-Latn-UZ';
+    default: return 'ru-RU';
+  }
+}
+
 interface WorklistViewProps {
   // presentation inputs
   activeTab: string | null;
@@ -148,7 +158,7 @@ const WorklistView = ({
     loadedPage: paginationInfo.hasMore,
   };
   const isDisplayedToday = displayedDate === today;
-  const dateLocale = language?.startsWith('ru') ? 'ru-RU' : language?.startsWith('en') ? 'en-US' : 'uz-UZ';
+  const dateLocale = worklistDateLocale(language);
   const worklistRef = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     // Do not carry the right-hand columns of a previous department/day into a new worklist.

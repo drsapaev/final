@@ -8,7 +8,11 @@ from typing import Any
 from sqlalchemy import and_, case, desc, func, or_, text, tuple_
 from sqlalchemy.orm import Session, joinedload
 
-from app.models.notification import NotificationDelivery, NotificationEvent
+from app.models.notification import (
+    NotificationDelivery,
+    NotificationEvent,
+    NotificationHistory,
+)
 
 
 def _legacy_cashier_payment_event():
@@ -29,22 +33,42 @@ def _not_expired_event_filter():
 class NotificationPlatformRepository:
     """Persistence boundary for notification events and deliveries."""
 
+    # Keep the original integer cursor contract. On a tied boundary, use
+    # a negative integer containing both 32-bit ordering columns.
+    _CURSOR_BASE = 1 << 32
+
+    @classmethod
+    def page_cursor(cls, last: NotificationDelivery, following: NotificationDelivery) -> str:
+        if last.sequence_id != following.sequence_id:
+            return str(last.sequence_id)
+        return str(-(last.sequence_id * cls._CURSOR_BASE + last.id))
+
     def __init__(self, db: Session):
         self.db = db
+
+    def external_history_counts(self, *, since: datetime) -> dict[str, dict[str, int]]:
+        rows = (
+            self.db.query(NotificationHistory.channel, NotificationHistory.status,
+                          func.count(NotificationHistory.id))
+            .filter(NotificationHistory.created_at >= since)
+            .group_by(NotificationHistory.channel, NotificationHistory.status)
+            .all()
+        )
+        counts: dict[str, dict[str, int]] = {}
+        for channel, status, count in rows:
+            counts.setdefault(channel, {})[status] = count
+        return counts
 
     # ---------------------------------------------------------------------
     # Events
     # ---------------------------------------------------------------------
-    def lock_and_get_event(self, *, dedup_key: str) -> NotificationEvent | None:
-        # Acquire before the lookup: there is no row to lock for a first
-        # delivery. Identical retries must see the committed event.
+    def get_event_by_dedup_key(self, *, dedup_key: str) -> NotificationEvent | None:
+        # Concurrent producers of this same event must see the winner's
+        # transaction before deciding whether to insert and broadcast.
         if self.db.get_bind().dialect.name == "postgresql":
             self.db.execute(
-                text(
-                    "SELECT pg_catalog.pg_advisory_xact_lock("
-                    "pg_catalog.hashtext('notification_event'), pg_catalog.hashtext(:key))"
-                ),
-                {"key": dedup_key},
+                text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+                {"key": f"notification-event:{dedup_key}"},
             )
         return (
             self.db.query(NotificationEvent)
@@ -134,6 +158,8 @@ class NotificationPlatformRepository:
         search: str | None = None,
         cursor: int | None = None,
         limit: int = 50,
+        offset: int = 0,
+        delivery_id: str | None = None,
     ) -> list[NotificationDelivery]:
         query = (
             self.db.query(NotificationDelivery)
@@ -145,6 +171,8 @@ class NotificationPlatformRepository:
             )
         )
 
+        if delivery_id is not None:
+            query = query.filter(NotificationDelivery.delivery_id == delivery_id)
         if role:
             query = query.filter(func.lower(NotificationDelivery.role) == role.lower())
 
@@ -185,29 +213,13 @@ class NotificationPlatformRepository:
             )
 
         if cursor is not None and cursor < 0:
-            # Old rows may share a sequence. A tied boundary points to the
-            # last delivery, scoped to this inbox even for a forged cursor.
-            if cursor < -2_147_483_647:
+            sequence, row_id = divmod(-cursor, self._CURSOR_BASE)
+            if not (0 < sequence < 2**31 and 0 < row_id < 2**31):
                 return []
-            anchor = (
-                self.db.query(NotificationDelivery.sequence_id)
-                .filter(
-                    NotificationDelivery.recipient_id == recipient_id,
-                    NotificationDelivery.id == -cursor,
-                )
-                .scalar()
-            )
-            if anchor is None:
-                return []
-            query = query.filter(
-                or_(
-                    NotificationDelivery.sequence_id < anchor,
-                    and_(
-                        NotificationDelivery.sequence_id == anchor,
-                        NotificationDelivery.id < -cursor,
-                    ),
-                )
-            )
+            query = query.filter(or_(
+                NotificationDelivery.sequence_id < sequence,
+                and_(NotificationDelivery.sequence_id == sequence, NotificationDelivery.id < row_id),
+            ))
         elif cursor is not None:
             query = query.filter(NotificationDelivery.sequence_id < cursor)
 
@@ -216,6 +228,7 @@ class NotificationPlatformRepository:
                 desc(NotificationDelivery.sequence_id),
                 desc(NotificationDelivery.id),
             )
+            .offset(offset)
             .limit(limit)
             .all()
         )

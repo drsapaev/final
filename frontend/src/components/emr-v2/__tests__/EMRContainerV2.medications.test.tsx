@@ -249,7 +249,7 @@ describe('Signed EMR corrections', () => {
     const onDirtyChange = vi.fn();
     await renderEditor({ isReadOnly: true, readOnlyActions: 'review', onDirtyChange });
     const open = screen.getByRole('button', { name: /Внести поправку/ });
-    const field = () => within(screen.getByRole('dialog')).getByRole('textbox', { name: new RegExp(label) });
+    const field = () => within(screen.getByRole('dialog')).getByLabelText(new RegExp(label), { selector: 'textarea' });
     const unload = () => window.dispatchEvent(new Event('beforeunload', { cancelable: true }));
     fireEvent.click(open);
     expect(unload()).toBe(true);
@@ -258,11 +258,12 @@ describe('Signed EMR corrections', () => {
     expect(unload()).toBe(false);
     expect(mocks.leaveGuard.mock.lastCall?.[0]).toMatchObject({ enabled: true, isDirty: true });
     fireEvent.keyDown(field(), { key: 'Escape' });
-    expect(screen.getByRole('button', { name: 'Закрыть без сохранения' })).toBeVisible();
+    const discard = () => within(screen.getByRole('dialog')).getByRole('button', { name: 'Закрыть без сохранения' });
+    expect(discard()).toBeVisible();
     fireEvent.keyDown(document.body, { key: 'Escape' });
     expect(field()).toHaveValue('DEV-DEMO local');
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: /Отмен/ }));
-    fireEvent.click(screen.getByRole('button', { name: 'Закрыть без сохранения' }));
+    fireEvent.click(discard());
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(unload()).toBe(true);
     expect(onDirtyChange).toHaveBeenLastCalledWith(false);

@@ -16,8 +16,10 @@ from typing import Iterable
 
 try:
     from scripts.check_pr_review_template import HTML_COMMENT_RE, validate_pr_body
+    from scripts.run_pr_review_gate_checks import _is_dependabot_author
 except ModuleNotFoundError:  # pragma: no cover - supports direct script execution
     from check_pr_review_template import HTML_COMMENT_RE, validate_pr_body
+    from run_pr_review_gate_checks import _is_dependabot_author
 
 
 DEFAULT_MAIN_BRANCHES = {"main", "master"}
@@ -69,17 +71,19 @@ class Recommendation:
     risk_labels: tuple[str, ...]
     domain_labels: tuple[str, ...]
     source_labels: tuple[str, ...]
-    gate_passed: bool
+    gate_passed: bool | None  # None means the human body template does not apply.
     gate_errors: tuple[str, ...]
     reasons: tuple[str, ...]
     next_actions: tuple[str, ...]
 
     @property
     def labels(self) -> tuple[str, ...]:
-        gate_label = "pr-gate:passed" if self.gate_passed else "pr-gate:failed"
+        gate_labels = () if self.gate_passed is None else (
+            "pr-gate:passed" if self.gate_passed else "pr-gate:failed",
+        )
         decision_labels = tuple(f"decision:{decision}" for decision in self.decisions)
         return (
-            gate_label,
+            *gate_labels,
             *decision_labels,
             *self.source_labels,
             *self.risk_labels,
@@ -118,7 +122,8 @@ def _event_to_context(event: dict, files: tuple[str, ...]) -> PullRequestContext
         html_url=pr.get("html_url") or pr.get("url") or "",
         is_draft=bool(pr.get("draft")),
         mergeable=pr.get("mergeable"),
-        author_login=user.get("login") or user.get("name") or "",
+        # A display name is not a verified author login for template exemption.
+        author_login=user.get("login") or "",
         files=files,
     )
 
@@ -145,8 +150,7 @@ def _contains_any(haystack: str, needles: tuple[str, ...]) -> bool:
 
 
 def _is_dependabot_pr(ctx: PullRequestContext) -> bool:
-    author = ctx.author_login.strip().lower()
-    return author in {"app/dependabot", "dependabot[bot]"} or ctx.head_ref.startswith(
+    return _is_dependabot_author(ctx.author_login) or ctx.head_ref.startswith(
         "dependabot/"
     )
 
@@ -161,17 +165,44 @@ def _is_ai_pr(ctx: PullRequestContext) -> bool:
 
 
 def _is_possible_duplicate(ctx: PullRequestContext) -> bool:
-    text = " ".join((ctx.title, ctx.body, ctx.head_ref)).lower()
-    return _contains_any(
+    # A bare technical word (e.g. "avoid duplicate writes") says nothing
+    # about the relationship between this PR and another one. Require an
+    # explicit relationship or a standalone duplicate declaration instead.
+    text = "\n".join((ctx.title, HTML_COMMENT_RE.sub("", ctx.body))).lower()
+    pr = r"(?:pr|pull\s+request)"
+    pull_url = r"https://github\.com/[^/\s]+/[^/\s]+/pull/\d+\b"
+    short_ref = r"(?:[a-z0-9_.-]+/[a-z0-9_.-]+)?#\d+\b"
+    reference = rf"(?:{short_ref}|{pull_url}|\[{short_ref}\]\({pull_url}\))"
+    relation = r"(?:duplicate\s+of|duplicates?|supersedes|superseded\s+by|replaces|same\s+as)"
+    if re.search(rf"\b{relation}(?:\s+|\s*:\s*)(?:{pr}\s*)?{reference}", text):
+        return True
+    if re.search(
+        rf"\b(?:duplicate\s+of|duplicates|supersedes|superseded\s+by|replaces|same\s+as)\s+"
+        rf"(?:(?:a|an|the|another|previous|earlier|older|newer)\s+)*{pr}\b",
         text,
-        (
-            "duplicate",
-            "possible duplicate",
-            "supersedes",
-            "superseded by",
-            "replaces #",
-            "same as #",
-        ),
+    ):
+        return True
+    if re.search(
+        rf"\b(?:this(?:\s+{pr})?|(?:the|current)\s+{pr})\s+(?:is|may\s+be|appears\s+to\s+be)\s+"
+        r"(?:a\s+)?(?:possible\s+)?duplicate(?=$|[.!,:;]|\s+of\b)",
+        text,
+        re.MULTILINE,
+    ):
+        return True
+    if re.search(
+        rf"^\s*(?:[-*]\s*)?(?:possible\s+)?duplicate(?:\s+{pr})?\s*[.!:]?\s*$",
+        text,
+        re.MULTILINE,
+    ):
+        return True
+    # Keep explicit numbered relationship markers in a branch name, not a
+    # generic feature/fix name describing duplicate application records.
+    return bool(
+        re.search(
+            r"(?:^|[/_-])(?:duplicate[-_]of|possible[-_]duplicate|supersedes|superseded[-_]by|replaces|same[-_]as)"
+            r"[-_](?:pr[-_])?\d+(?=$|[/_-])",
+            ctx.head_ref.lower(),
+        )
     )
 
 
@@ -284,8 +315,9 @@ def classify_source(ctx: PullRequestContext) -> tuple[str, ...]:
 
 
 def recommend(ctx: PullRequestContext) -> Recommendation:
-    validation = validate_pr_body(ctx.body)
-    gate_passed = not validation.errors
+    # Match the trusted required-quality check, not branch naming heuristics.
+    validation = None if _is_dependabot_author(ctx.author_login) else validate_pr_body(ctx.body)
+    gate_passed = None if validation is None else not validation.errors
     risk_labels, domain_labels = classify_risk(ctx)
     source_labels = classify_source(ctx)
     base_is_main = ctx.base_ref in DEFAULT_MAIN_BRANCHES
@@ -316,15 +348,20 @@ def recommend(ctx: PullRequestContext) -> Recommendation:
         reasons.append("PR text indicates it may duplicate or supersede another PR.")
         next_actions.append("Apply label/comment only; close manually after reviewer confirmation.")
 
-    if not gate_passed:
+    if gate_passed is False:
         decisions.append("needs-review")
         reasons.append("PR body does not satisfy the review quality gate.")
         next_actions.append("Fill the required gate sections before review/merge decision.")
 
-    if runtime_or_deps and not gate_passed:
+    if runtime_or_deps and gate_passed is False:
         decisions.append("needs-tests")
         reasons.append("Runtime/dependency change lacks complete validation proof in the PR body.")
         next_actions.append("Add targeted test, smoke, or explicit not-run rationale.")
+
+    if gate_passed is None:
+        decisions.extend(("needs-review", "needs-tests"))
+        reasons.append("Dependabot-generated release notes are exempt from the human PR body template; technical review and validation still apply.")
+        next_actions.append("Record targeted validation or an explicit not-run rationale, review the exact head, and wait for required CI checks.")
 
     if ai_runtime_without_validation:
         decisions.append("needs-review")
@@ -353,7 +390,7 @@ def recommend(ctx: PullRequestContext) -> Recommendation:
         domain_labels=domain_labels,
         source_labels=source_labels,
         gate_passed=gate_passed,
-        gate_errors=tuple(validation.errors),
+        gate_errors=() if validation is None else tuple(validation.errors),
         reasons=tuple(dict.fromkeys(reasons)),
         next_actions=tuple(dict.fromkeys(next_actions)),
     )
@@ -367,7 +404,10 @@ def render_comment(ctx: PullRequestContext, rec: Recommendation) -> str:
         or "none detected"
     )
     domain_text = ", ".join(label.removeprefix("domain:") for label in rec.domain_labels) or "none detected"
-    gate_text = "passed" if rec.gate_passed else "failed"
+    gate_text = (
+        "not applicable (Dependabot-generated body)" if rec.gate_passed is None
+        else "passed" if rec.gate_passed else "failed"
+    )
     pr_label = f"PR #{ctx.number}" if ctx.number else "PR"
 
     lines = [

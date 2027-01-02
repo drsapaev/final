@@ -38,6 +38,7 @@ from app.models.lab import (
     LabReportTemplate,
 )
 from app.models.lab_specimen import LabSpecimen
+from app.models.notification import NotificationHistory
 from app.models.online_queue import DailyQueue, OnlineQueueEntry, QueueResource
 from app.models.patient import Patient
 from app.models.visit import Visit
@@ -703,6 +704,66 @@ def _filtered_work_rows(db: Session, payload: LabWorklistSearch, now: datetime):
     if payload.to_date:
         stmt = stmt.where(base.c.work_date <= payload.to_date)
     return stmt.cte("filtered_lab_work_rows")
+
+
+def ready_lab_orders_for_notifications(
+    db: Session, *, released_since: datetime
+) -> list[LabOrder]:
+    """Apply the same release, correction and test coverage rules as the worklist."""
+    work = _filtered_work_rows(db, LabWorklistSearch(), datetime.now(ZoneInfo("UTC")))
+    # The worklist hides reports outside their exact patient/visit context.
+    # Never treat such an order as a completed reportless legacy order.
+    mismatched_report = exists().where(
+        LabReportInstance.order_id == LabOrder.id,
+        or_(
+            LabReportInstance.patient_id != LabOrder.patient_id,
+            LabReportInstance.visit_id.is_distinct_from(LabOrder.visit_id),
+        ),
+    )
+    legacy_completed = and_(
+        work.c.order_status == "completed",
+        work.c.total_reports == 0,
+        work.c.ordered_tests.is_(None),
+    )
+    # Expanding eligibility must not turn all past releases into a new SMS
+    # campaign. Preserve the original completed queue and explicit retries.
+    recent_release = exists().where(
+        LabReportInstance.order_id == LabOrder.id,
+        LabReportInstance.status.in_(FINAL_INSTANCE_STATUSES),
+        LabReportInstance.finalized_at >= released_since,
+    )
+    pending_retry = exists().where(
+        NotificationHistory.recipient_type == "patient",
+        NotificationHistory.recipient_id == LabOrder.patient_id,
+        NotificationHistory.related_entity_type == "lab_order",
+        NotificationHistory.related_entity_id == LabOrder.id,
+        NotificationHistory.notification_type == "lab_results",
+        NotificationHistory.channel == "sms",
+        NotificationHistory.status == "pending",
+    )
+    statement = (
+        select(LabOrder)
+        .join(work, work.c.order_id == LabOrder.id)
+        .where(
+            work.c.source == "order",
+            LabOrder.patient_id.is_not(None),
+            LabOrder.status.in_(("ordered", "in_progress", "done", "completed")),
+            work.c.hold_reason.is_(None),
+            ~mismatched_report,
+            or_(work.c.status == "ready", legacy_completed),
+            or_(
+                LabOrder.status == "completed",
+                recent_release,
+                pending_retry,
+                and_(
+                    LabOrder.status == "done",
+                    func.coalesce(LabOrder.completed_at, LabOrder.created_at)
+                    >= released_since,
+                ),
+            ),
+        )
+    )
+    return list(db.scalars(statement))
 
 
 def _cursor_hash(payload: LabWorklistSearch, today: date) -> str:

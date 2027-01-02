@@ -223,6 +223,14 @@ export const getRegistrarRecordRefs = (record: RegistrarRecordLike | null | unde
   }, []);
 };
 
+// Payment targets are a set on the server. Keep the dialog and request bytes
+// stable across worklist refreshes without changing other actions or row order.
+export const getRegistrarPaymentRefs = (record: RegistrarRecordLike): RegistrarRecordRef[] =>
+  getRegistrarRecordRefs(record).sort((a, b) => {
+    if (a.record_kind === b.record_kind) return a.record_id - b.record_id;
+    return a.record_kind < b.record_kind ? -1 : 1;
+  });
+
 export const getRegistrarSelectionKey = (record: RegistrarRecordLike | null | undefined): string | null => {
   const refs = getRegistrarRecordRefs(record);
   if (refs.length > 0) {

@@ -1,6 +1,8 @@
 // @ts-check
 import { test, expect } from '@playwright/test';
 import type { Page, Request, Response, Route } from '@playwright/test';
+import { stat } from 'node:fs/promises';
+import path from 'node:path';
 
 /**
  * PR5 (lab workflow hardening plan): mocked workflow spec.
@@ -550,6 +552,26 @@ test.describe('Lab dirty-state guard (PR5, mocked)', () => {
     releaseRecentReportsHold = null;
     await installSession(page);
     await installApiMocks(page);
+    const dist = process.env.SYNTHETIC_PRELOAD_DIST;
+    if (dist) {
+      // Optional production-build rehearsal: serve the isolated artifact through
+      // Playwright, not an actual server. All API responses remain the existing mocks.
+      const root = path.resolve(dist);
+      await page.context().route('**/*', route => route.abort());
+      await page.routeWebSocket('**/*', socket => socket.close());
+      await page.route('http://127.0.0.1:5998/**', async route => {
+        const url = new URL(route.request().url());
+        if (url.pathname.startsWith('/api/')) return route.fallback();
+        const target = route.request().isNavigationRequest()
+          ? path.join(root, 'index.html')
+          : path.resolve(root, '.' + decodeURIComponent(url.pathname));
+        if (!target.startsWith(root + path.sep)) return route.abort();
+        const file = await stat(target).catch(() => null);
+        return file?.isFile()
+          ? route.fulfill({ path: target, headers: { 'Cache-Control': 'no-store' } })
+          : route.fulfill({ status: 404 });
+      });
+    }
   });
 
   test('dirty value -> select another queue patient -> Cancel preserves input', async ({ page }) => {
@@ -1248,10 +1270,25 @@ test.describe('Lab dirty-state guard (PR5, mocked)', () => {
   // pending-only операция не блокирует уход; P2: фантомная sentinel-запись.
 
   test('message notification opens chat without discarding a dirty lab draft (review round 3)', async ({ page }) => {
+    // The mounted notification center confirms the active recipient with
+    // /auth/me; the generic empty API fallback is not a valid profile.
+    await page.route('**/api/v1/auth/me', (route) => route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ ...LAB_PROFILE, is_active: true, is_superuser: false }),
+    }));
     await page.route('**/api/v1/notifications/inbox**', (route) => route.fulfill({
       status: 200,
       contentType: 'application/json',
       body: JSON.stringify({
+        // The role-less inbox response supplies the canonical panel role.
+        role: 'lab',
+        status: 'all',
+        total: 1,
+        unread_count: 1,
+        cursor: null,
+        next_cursor: null,
+        has_more: false,
         items: [{
           id: 501,
           type: 'message_received',
@@ -1286,11 +1323,103 @@ test.describe('Lab dirty-state guard (PR5, mocked)', () => {
     expect(new URL(page.url()).pathname).toBe('/lab');
   });
 
+  test('stale chat chunk must not discard an unsaved Lab draft', async ({ page }) => {
+    const dist = process.env.SYNTHETIC_PRELOAD_DIST;
+    await page.addInitScript(() => {
+      const state = { events: 0, prevented: false, beforeUnload: 0 };
+      Object.defineProperty(window, '__syntheticPreloadProbe', { value: state });
+      window.addEventListener('vite:preloadError', event => {
+        state.events += 1;
+        queueMicrotask(() => { state.prevented = event.defaultPrevented; });
+      });
+      window.addEventListener('beforeunload', () => { state.beforeUnload += 1; });
+    });
+    await page.goto('/lab');
+    await page.getByRole('button', { name: /Пациент Один/ }).first().click();
+    const field = page.getByLabel('Результат: Лейкоциты');
+    await expect(field).toBeVisible();
+    await field.fill('6.5');
+    await expect(page.getByText(/несохранённые изменения/).first()).toBeVisible();
+    const savedBefore = bulkSavePostCount;
+    const chatChunk = /\/(?:assets\/ChatWindow-[^/?]+\.js|src\/components\/chat\/ChatWindow\.tsx)(?:\?.*)?$/;
+    await page.route(chatChunk, route => route.fulfill({ status: 404, contentType: 'application/javascript', body: '' }));
+    const missingChunk = page.waitForResponse(response => chatChunk.test(response.url()) && response.status() === 404);
+    await page.getByRole('button', { name: /Открыть сообщения/ }).click();
+    await missingChunk;
+    const readProbe = () => page.evaluate(() => (window as unknown as {
+      __syntheticPreloadProbe: { events: number; prevented: boolean; beforeUnload: number };
+    }).__syntheticPreloadProbe);
+    if (dist) await expect.poll(async () => (await readProbe()).events).toBe(1);
+    await expect(page.getByRole('status').filter({ hasText: /Загрузка/ })).toHaveCount(0);
+    await waitForReactToSettle(page);
+    await test.info().attach('stale-lazy-import', {
+      contentType: 'application/json',
+      body: JSON.stringify({ ...await readProbe(), appFallback: await page.getByRole('heading', { name: 'Что-то пошло не так' }).isVisible() }),
+    });
+    // Safety contract: an optional lazy feature failure must not replace a dirty draft or silently navigate away.
+    await expect(field).toHaveValue('6.5');
+    const warning = page.getByRole('alert').filter({ hasText: 'Не удалось открыть чат' });
+    await expect(warning).toBeVisible();
+    await expect(warning).toContainText('Сохраните несохранённые изменения перед ручным обновлением страницы.');
+    await expect(page.getByRole('heading', { name: 'Что-то пошло не так' })).toHaveCount(0);
+    expect((await readProbe()).beforeUnload).toBe(0);
+    expect(new URL(page.url()).pathname).toBe('/lab');
+    expect(bulkSavePostCount).toBe(savedBefore);
+
+    await warning.getByRole('button', { name: 'Закрыть', exact: true }).click();
+    await expect(warning).toHaveCount(0);
+    await expect(field).toHaveValue('6.5');
+    // React.lazy caches the rejected import: reopening may show the honest local warning,
+    // but must not navigate, reload or discard the unrelated draft.
+    await page.getByRole('button', { name: /Открыть сообщения/ }).click();
+    await expect(warning).toBeVisible();
+    await expect(field).toHaveValue('6.5');
+    await warning.getByRole('button', { name: 'Закрыть', exact: true }).click();
+
+    // Exercise the actual language selector and each warning's accessible
+    // dismiss label, without a reload or another failed import.
+    for (const locale of [
+      { code: 'en', option: 'English', title: 'Could not open chat', close: 'Close' },
+      { code: 'kk', option: 'Қазақ', title: 'Чатты ашу мүмкін болмады', close: 'Жабу' },
+      { code: 'uz-Cyrl', option: 'Ўзбекча', title: 'Чатни очиб бўлмади', close: 'Ёпиш' },
+      { code: 'uz-Latn', option: "O'zbek", title: 'Chatni ochib bo‘lmadi', close: 'Yopish' },
+      { code: 'ru', option: 'Русский', title: 'Не удалось открыть чат', close: 'Закрыть' },
+    ]) {
+      await page.locator('button[aria-haspopup="listbox"]').first().click();
+      await page.getByRole('option', { name: locale.option, exact: true }).click();
+      await expect.poll(() => page.evaluate(() => localStorage.getItem('language'))).toBe(locale.code);
+      await page.evaluate(() => window.dispatchEvent(new CustomEvent('openChat')));
+      const localized = page.getByRole('alert').filter({ hasText: locale.title });
+      await expect(localized).toBeVisible();
+      await expect(localized.getByRole('button', { name: locale.close, exact: true })).toBeVisible();
+      await localized.getByRole('button', { name: locale.close, exact: true }).click();
+      await expect(localized).toHaveCount(0);
+    }
+    await expect(field).toHaveValue('6.5');
+    expect((await readProbe()).beforeUnload).toBe(0);
+    expect(bulkSavePostCount).toBe(savedBefore);
+  });
+
   test('notification lab_results deep-link asks the guard instead of unmounting the panel (review round 3)', async ({ page }) => {
+    // The mounted notification center confirms the active recipient with
+    // /auth/me; the generic empty API fallback is not a valid profile.
+    await page.route('**/api/v1/auth/me', (route) => route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ ...LAB_PROFILE, is_active: true, is_superuser: false }),
+    }));
     await page.route('**/api/v1/notifications/inbox**', (route) => route.fulfill({
       status: 200,
       contentType: 'application/json',
       body: JSON.stringify({
+        // The role-less inbox response supplies the canonical panel role.
+        role: 'lab',
+        status: 'all',
+        total: 1,
+        unread_count: 1,
+        cursor: null,
+        next_cursor: null,
+        has_more: false,
         items: [{
           id: 502,
           type: 'lab_results',

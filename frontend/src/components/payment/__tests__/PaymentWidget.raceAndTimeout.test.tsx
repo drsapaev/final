@@ -21,7 +21,8 @@
  *  - 038 runs on REAL timers with deferred provider responses (the race is
  *    orchestrated manually, so no timer control is needed).
  */
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
+import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const apiMocks = vi.hoisted(() => ({
@@ -47,6 +48,8 @@ vi.mock('../../../i18n/useTranslation', () => ({
 
 import PaymentWidget from '../PaymentWidget';
 import { ThemeProvider } from '../../../contexts/ThemeContext';
+import { useModal } from '../../../hooks/useModal';
+import CashierDialogsLayer from '../../../pages/cashier/views/CashierDialogsLayer';
 
 const renderWidget = (ui: React.ReactElement) => render(<ThemeProvider>{ui}</ThemeProvider>);
 
@@ -326,8 +329,12 @@ describe('PaymentWidget — CSH-FE-038 stale provider responses (real timers)', 
 describe('PaymentWidget — #3854 review follow-up: single-flight, identity, no terminal rollback', () => {
   const createDeferred = <T,>() => {
     let resolve!: (value: T) => void;
-    const promise = new Promise<T>((res) => { resolve = res; });
-    return { promise, resolve };
+    let reject!: (reason: unknown) => void;
+    const promise = new Promise<T>((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    return { promise, resolve, reject };
   };
 
   type Deferred<T> = ReturnType<typeof createDeferred<T>>;
@@ -457,6 +464,533 @@ describe('PaymentWidget — #3854 review follow-up: single-flight, identity, no 
     expect(payButton).not.toBeNull();
     expect(payButton).toBeDisabled();
   }, 20000);
+
+  it('overlapping poll and manual paid observations notify success exactly once for the same payment', async () => {
+    const onSuccess = vi.fn();
+    const statusDeferreds = await initHangingPollPayment(onSuccess);
+    const statusRequests = () => apiMocks.get.mock.calls
+      .filter(([url]) => url !== '/payments/providers').map(([url]) => url);
+
+    expect(statusDeferreds).toHaveLength(1);
+    expect(statusRequests()).toEqual(['/payments/777']);
+    expect(onSuccess).not.toHaveBeenCalled();
+
+    // Deliberately ask for status while the automatic poll is unresolved.
+    // Coalescing the manual check with that poll is also a safe solution;
+    // every admitted GET must refer to the original synthetic payment.
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /pay_widg_check_status/ }));
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    const admitted = statusDeferreds.length;
+    expect([1, 2]).toContain(admitted);
+    expect(statusRequests()).toEqual(Array(admitted).fill('/payments/777'));
+    expect(onSuccess).not.toHaveBeenCalled();
+
+    // Both admitted observations confirm the same terminal status in a
+    // single batch, before a parent could close the widget after callback.
+    // Resolve the newer manual request first if it was sent.
+    await act(async () => {
+      [...statusDeferreds].reverse().forEach(({ resolve }) => resolve({ data: { status: 'paid' } }));
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(onSuccess).toHaveBeenCalledTimes(1);
+    expect(onSuccess).toHaveBeenCalledWith(expect.objectContaining({ payment_id: 777, status: 'paid' }));
+    expect(screen.getByText(/pay_widg_paid_success/)).toBeInTheDocument();
+    expect(screen.getByText(/pay_widg_pay_amount/).closest('button')).toBeDisabled();
+
+    // No second initialization, and no further poll after confirmed success.
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    expect(statusRequests()).toEqual(Array(admitted).fill('/payments/777'));
+    expect(apiMocks.post.mock.calls.map(([url, payload]) => [url, payload.visit_id]))
+      .toEqual([['/payments/init', 1]]);
+    expect(onSuccess).toHaveBeenCalledTimes(1);
+  }, 20000);
+
+  it('a distinct payment in the same mounted widget can notify its own paid status', async () => {
+    const onSuccess = vi.fn();
+    const statusDeferreds = await initHangingPollPayment(onSuccess);
+
+    expect(statusDeferreds).toHaveLength(1);
+    await act(async () => {
+      statusDeferreds[0].resolve({ data: { status: 'paid' } });
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(onSuccess).toHaveBeenCalledTimes(1);
+    expect(onSuccess).toHaveBeenNthCalledWith(1, expect.objectContaining({ payment_id: 777, status: 'paid' }));
+
+    // No parent unmount: this is a synthetic observation-only callback.
+    // Closing local tracking resets the same widget, not its payment owner.
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /pay_widg_cancel/ }));
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(screen.getByText(/pay_widg_select_method/)).toBeInTheDocument();
+    expect(screen.queryByText(/pay_widg_paid_success/)).toBeNull();
+
+    apiMocks.post.mockResolvedValueOnce({
+      data: { success: true, payment_id: 888, payment_url: 'https://provider.example/pay/888' },
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByText(/pay_widg_pay_amount/));
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(window.open).toHaveBeenLastCalledWith('https://provider.example/pay/888', '_blank');
+    await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+    expect(statusDeferreds).toHaveLength(2);
+    await act(async () => {
+      statusDeferreds[1].resolve({ data: { status: 'paid' } });
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(onSuccess).toHaveBeenCalledTimes(2);
+    expect(onSuccess).toHaveBeenNthCalledWith(2, expect.objectContaining({ payment_id: 888, status: 'paid' }));
+    expect(screen.getByText(/pay_widg_paid_success/)).toBeInTheDocument();
+    expect(apiMocks.get.mock.calls.filter(([url]) => url !== '/payments/providers').map(([url]) => url))
+      .toEqual(['/payments/777', '/payments/888']);
+    expect(apiMocks.post.mock.calls.map(([url, payload]) => [url, payload.visit_id]))
+      .toEqual([['/payments/init', 1], ['/payments/init', 1]]);
+  }, 20000);
+
+  it.each(['paid', 'processing'] as const)(
+    'parent close/reopen: late A %s must not notify the parent or close B; current B paid still does',
+    async (oldStatus) => {
+      const parentSuccess = vi.fn();
+      const old = createDeferred<{ data: { payment_id: number; status: string } }>();
+      const current = createDeferred<{ data: { payment_id: number; status: string } }>();
+      apiMocks.post.mockImplementation((url: string, request: { visit_id: number }) => {
+        expect(url).toBe('/payments/init');
+        const id = request.visit_id === 1 ? 777 : 888;
+        return Promise.resolve({ data: {
+          success: true, payment_id: id, payment_url: `https://provider.example/pay/${id}`,
+        } });
+      });
+      apiMocks.get.mockImplementation((url: string) => {
+        if (url === '/payments/providers') return Promise.resolve(providersResponse());
+        if (url === '/payments/777') return old.promise;
+        if (url === '/payments/888') return current.promise;
+        throw new Error(`Unexpected synthetic GET: ${url}`);
+      });
+
+      // Same parent lifecycle as the cashier: its close control uses useModal,
+      // not PaymentWidget's internal cancel action. A success callback closes
+      // whichever modal is current. All provider operations are test doubles.
+      function Parent() {
+        const modal = useModal();
+        const [visitId, setVisitId] = useState(1);
+        const open = (id: number) => { setVisitId(id); modal.openModal(); };
+        return <>
+          <button onClick={() => open(1)}>Synthetic open A</button>
+          <button onClick={() => open(2)}>Synthetic open B</button>
+          {modal.isOpen && <section aria-label={`Synthetic visit ${visitId}`}>
+            <button onClick={modal.closeModal}>Synthetic parent close</button>
+            <PaymentWidget visitId={visitId} amount={100} currency="UZS" onSuccess={(data) => {
+              parentSuccess(data);
+              modal.closeModal();
+            }} />
+          </section>}
+        </>;
+      }
+
+      const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+      const openAndRead = async (label: 'A' | 'B') => {
+        fireEvent.click(screen.getByRole('button', { name: `Synthetic open ${label}` }));
+        await advance(0);
+        fireEvent.click(screen.getByText(/pay_widg_pay_amount/));
+        await advance(0);
+        await advance(15_000);
+      };
+
+      renderWidget(<Parent />);
+      await openAndRead('A');
+      expect(apiMocks.get).toHaveBeenCalledWith('/payments/777');
+      fireEvent.click(screen.getByRole('button', { name: 'Synthetic parent close' }));
+      await advance(300);
+      expect(screen.queryByRole('region', { name: 'Synthetic visit 1' })).toBeNull();
+
+      await openAndRead('B');
+      expect(apiMocks.get).toHaveBeenCalledWith('/payments/888');
+      expect(screen.getByRole('region', { name: 'Synthetic visit 2' })).toBeInTheDocument();
+      expect(parentSuccess).not.toHaveBeenCalled();
+
+      await act(async () => {
+        old.resolve({ data: { payment_id: 777, status: oldStatus } });
+        await vi.advanceTimersByTimeAsync(300);
+      });
+      expect(parentSuccess).not.toHaveBeenCalled();
+      expect(screen.getByRole('region', { name: 'Synthetic visit 2' })).toBeInTheDocument();
+
+      await act(async () => {
+        current.resolve({ data: { payment_id: 888, status: 'paid' } });
+        await vi.advanceTimersByTimeAsync(300);
+      });
+      expect(parentSuccess).toHaveBeenCalledTimes(1);
+      expect(parentSuccess).toHaveBeenCalledWith(expect.objectContaining({ payment_id: 888, status: 'paid' }));
+      expect(screen.queryByRole('region', { name: 'Synthetic visit 2' })).toBeNull();
+      expect(apiMocks.post.mock.calls.map(([url, payload]) => [url, payload.visit_id])).toEqual([
+        ['/payments/init', 1], ['/payments/init', 2],
+      ]);
+      expect(apiMocks.get.mock.calls.filter(([url]) => url !== '/payments/providers').map(([url]) => url))
+        .toEqual(['/payments/777', '/payments/888']);
+    },
+    20000,
+  );
+
+  it('parent close window: A paid 100ms after close request must not trigger success', async () => {
+    const parentSuccess = vi.fn();
+    const pending = createDeferred<{ data: { payment_id: number; status: string } }>();
+    apiMocks.post.mockResolvedValueOnce({ data: {
+      success: true, payment_id: 777, payment_url: 'https://provider.example/pay/777',
+    } });
+    apiMocks.get.mockImplementation((url: string) => {
+      if (url === '/payments/providers') return Promise.resolve(providersResponse());
+      if (url === '/payments/777') return pending.promise;
+      throw new Error(`Unexpected synthetic GET: ${url}`);
+    });
+
+    function Parent() {
+      const paymentWidget = useModal(false, 'first');
+      const paymentModal = useModal();
+      const appointment = { visit_id: 1, can_create_direct_payment: true, remaining_amount: 100, patient_name: 'Synthetic', department: 'Synthetic' };
+      const noop = () => {};
+      return <>
+        <button onClick={() => paymentWidget.openModal(appointment as unknown as null)}>Synthetic open A</button>
+        <CashierDialogsLayer
+          cancelDialogOpen={false} closeCancelDialog={noop} cancelPaymentContext={null}
+          cancelReason="" setCancelReason={noop} handleCancelPayment={noop} processingAction={null}
+          paymentModal={paymentModal} processPayment={async () => {}}
+          paymentWidget={paymentWidget} handlePaymentSuccess={(data) => {
+            parentSuccess(data);
+            paymentWidget.closeModal();
+          }} handlePaymentError={noop} handlePaymentCancel={paymentWidget.closeModal} paymentError={null}
+          paymentSuccess={null} setPaymentSuccess={noop}
+          refundDialogOpen={false} closeRefundDialog={noop} refundPaymentAmount={0}
+          refundAmount="" setRefundAmount={noop} refundReason="" setRefundReason={noop} handleRefund={noop}
+          showHourlyChart={false} closeHourlyChart={noop} hourlyStats={[]} selectedDate="2027-01-02"
+          sessionWarning={null} sessionSecondsLeft={null} dismissSessionWarning={noop}
+          confirmDialog={null} tI18n={(key) => key}
+        />
+      </>;
+    }
+    renderWidget(<Parent />);
+    fireEvent.click(screen.getByRole('button', { name: 'Synthetic open A' }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    fireEvent.click(screen.getByText(/pay_widg_pay_amount/));
+    // Flush mocked init before starting the 10s redirect timer and first 5s poll.
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+    expect(apiMocks.get).toHaveBeenCalledWith('/payments/777');
+    expect(parentSuccess).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'cashier.close_btn' }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+    // Status arrives inside the original 300ms close delay, not after unmount.
+    await act(async () => {
+      pending.resolve({ data: { payment_id: 777, status: 'paid' } });
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(parentSuccess).not.toHaveBeenCalled();
+    await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(apiMocks.post).toHaveBeenCalledTimes(1);
+    expect(apiMocks.get.mock.calls.filter(([url]) => url !== '/payments/providers').map(([url]) => url))
+      .toEqual(['/payments/777']);
+  }, 20000);
+
+  it.each(['success', 'error'] as const)(
+    'late init %s after logical parent close cannot redirect, report error or poll; current B still initializes',
+    async (outcome) => {
+      const parentSuccess = vi.fn();
+      const parentError = vi.fn();
+      const pending = createDeferred<{
+        data: { success: boolean; payment_id: number; payment_url: string }
+      }>();
+      apiMocks.post.mockImplementation((url: string, request: { visit_id: number }) => {
+        expect(url).toBe('/payments/init');
+        if (request.visit_id === 1) return pending.promise;
+        expect(request.visit_id).toBe(2);
+        return Promise.resolve({ data: {
+          success: true, payment_id: 888, payment_url: 'https://provider.example/pay/888',
+        } });
+      });
+      apiMocks.get.mockImplementation((url: string) => {
+        if (url === '/payments/providers') return Promise.resolve(providersResponse());
+        if (url === '/payments/888') return Promise.resolve({ data: { status: 'processing' } });
+        throw new Error(`Unexpected synthetic GET: ${url}`);
+      });
+
+      function Parent() {
+        const paymentWidget = useModal(false, 'first');
+        const paymentModal = useModal();
+        const noop = () => {};
+        const open = (visit_id: number) => paymentWidget.openModal({
+          visit_id, can_create_direct_payment: true, remaining_amount: 100,
+          patient_name: 'Synthetic', department: 'Synthetic',
+        } as unknown as null);
+        return <>
+          <button onClick={() => open(1)}>Synthetic open A</button>
+          <button onClick={() => open(2)}>Synthetic open B</button>
+          <CashierDialogsLayer
+            cancelDialogOpen={false} closeCancelDialog={noop} cancelPaymentContext={null}
+            cancelReason="" setCancelReason={noop} handleCancelPayment={noop} processingAction={null}
+            paymentModal={paymentModal} processPayment={async () => {}}
+            paymentWidget={paymentWidget} handlePaymentSuccess={parentSuccess}
+            handlePaymentError={parentError} handlePaymentCancel={paymentWidget.closeModal} paymentError={null}
+            paymentSuccess={null} setPaymentSuccess={noop}
+            refundDialogOpen={false} closeRefundDialog={noop} refundPaymentAmount={0}
+            refundAmount="" setRefundAmount={noop} refundReason="" setRefundReason={noop} handleRefund={noop}
+            showHourlyChart={false} closeHourlyChart={noop} hourlyStats={[]} selectedDate="2027-01-02"
+            sessionWarning={null} sessionSecondsLeft={null} dismissSessionWarning={noop}
+            confirmDialog={null} tI18n={(key) => key}
+          />
+        </>;
+      }
+      const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+      renderWidget(<Parent />);
+      fireEvent.click(screen.getByRole('button', { name: 'Synthetic open A' }));
+      await advance(0);
+      fireEvent.click(screen.getByText(/pay_widg_pay_amount/));
+      await advance(0);
+      expect(apiMocks.post).toHaveBeenCalledTimes(1);
+      expect(window.open).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole('button', { name: 'cashier.close_btn' }));
+      await advance(100);
+      expect(screen.queryByText(/pay_widg_pay_amount/)).toBeNull();
+      await act(async () => {
+        if (outcome === 'success') {
+          pending.resolve({ data: {
+            success: true, payment_id: 777, payment_url: 'https://provider.example/pay/777',
+          } });
+        } else {
+          pending.reject(new Error('Synthetic retired initialization'));
+        }
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(window.open).not.toHaveBeenCalled();
+      expect(parentError).not.toHaveBeenCalled();
+      expect(parentSuccess).not.toHaveBeenCalled();
+      await advance(200);
+      expect(screen.queryByRole('dialog')).toBeNull();
+      await advance(15_000);
+      expect(apiMocks.post).toHaveBeenCalledTimes(1);
+      expect(apiMocks.get.mock.calls.filter(([url]) => url !== '/payments/providers')).toEqual([]);
+
+      fireEvent.click(screen.getByRole('button', { name: 'Synthetic open B' }));
+      await advance(0);
+      fireEvent.click(screen.getByText(/pay_widg_pay_amount/));
+      await advance(0);
+      expect(window.open).toHaveBeenCalledTimes(1);
+      expect(window.open).toHaveBeenCalledWith('https://provider.example/pay/888', '_blank');
+      await advance(15_000);
+      expect(apiMocks.get.mock.calls.filter(([url]) => url !== '/payments/providers').map(([url]) => url))
+        .toEqual(['/payments/888']);
+      expect(apiMocks.post.mock.calls.map(([url, payload]) => [url, payload.visit_id]))
+        .toEqual([['/payments/init', 1], ['/payments/init', 2]]);
+      expect(parentError).not.toHaveBeenCalled();
+      expect(parentSuccess).not.toHaveBeenCalled();
+    },
+    20000,
+  );
+
+  it.each(['paid', 'rejected'] as const)(
+    'late localhost smoke confirmation %s from closed A cannot notify or close B; B still confirms',
+    async (outcome) => {
+      // Fully mocked existing localhost path, with DEV false, no provider or
+      // actual confirmation calls and no real payment data.
+      Object.defineProperty(window, 'location', {
+        value: {
+          ...window.location,
+          hostname: 'localhost',
+          origin: 'http://localhost',
+          href: 'http://localhost/cashier',
+        },
+        writable: true,
+        configurable: true,
+      });
+      const parentSuccess = vi.fn();
+      const parentError = vi.fn();
+      const old = createDeferred<{ data: { status: string } }>();
+      const current = createDeferred<{ data: { status: string } }>();
+      apiMocks.post.mockImplementation((url: string, request?: { visit_id: number }) => {
+        if (url === '/payments/init') {
+          expect([1, 2]).toContain(request?.visit_id);
+          const id = request?.visit_id === 1 ? 777 : 888;
+          return Promise.resolve({ data: {
+            success: true, payment_id: id, payment_url: `https://provider.example/pay/${id}`,
+          } });
+        }
+        if (url === '/cashier/payments/777/confirm') return old.promise;
+        if (url === '/cashier/payments/888/confirm') return current.promise;
+        throw new Error(`Unexpected synthetic POST: ${url}`);
+      });
+      apiMocks.get.mockImplementation((url: string) => {
+        if (url === '/payments/providers') return Promise.resolve(providersResponse());
+        throw new Error(`Unexpected synthetic GET: ${url}`);
+      });
+
+      function Parent() {
+        const paymentWidget = useModal(false, 'first');
+        const paymentModal = useModal();
+        const noop = () => {};
+        const open = (visit_id: number) => paymentWidget.openModal({
+          visit_id, can_create_direct_payment: true, remaining_amount: 100,
+          patient_name: 'Synthetic', department: 'Synthetic',
+        } as unknown as null);
+        return <>
+          <button onClick={() => open(1)}>Synthetic open A</button>
+          <button onClick={() => open(2)}>Synthetic open B</button>
+          <CashierDialogsLayer
+            cancelDialogOpen={false} closeCancelDialog={noop} cancelPaymentContext={null}
+            cancelReason="" setCancelReason={noop} handleCancelPayment={noop} processingAction={null}
+            paymentModal={paymentModal} processPayment={async () => {}}
+            paymentWidget={paymentWidget} handlePaymentSuccess={(data) => {
+              parentSuccess(data);
+              paymentWidget.closeModal();
+            }} handlePaymentError={parentError} handlePaymentCancel={paymentWidget.closeModal} paymentError={null}
+            paymentSuccess={null} setPaymentSuccess={noop}
+            refundDialogOpen={false} closeRefundDialog={noop} refundPaymentAmount={0}
+            refundAmount="" setRefundAmount={noop} refundReason="" setRefundReason={noop} handleRefund={noop}
+            showHourlyChart={false} closeHourlyChart={noop} hourlyStats={[]} selectedDate="2027-01-02"
+            sessionWarning={null} sessionSecondsLeft={null} dismissSessionWarning={noop}
+            confirmDialog={null} tI18n={(key) => key}
+          />
+        </>;
+      }
+      const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+      const openAndInit = async (name: 'A' | 'B') => {
+        fireEvent.click(screen.getByRole('button', { name: `Synthetic open ${name}` }));
+        await advance(0);
+        fireEvent.click(screen.getByText(/pay_widg_pay_amount/));
+        await advance(0);
+      };
+      renderWidget(<Parent />);
+      await openAndInit('A');
+      expect(apiMocks.post.mock.calls.map(([url]) => url))
+        .toEqual(['/payments/init', '/cashier/payments/777/confirm']);
+      fireEvent.click(screen.getByRole('button', { name: 'cashier.close_btn' }));
+      await advance(300);
+      expect(screen.queryByRole('dialog')).toBeNull();
+
+      await openAndInit('B');
+      expect(screen.getByRole('dialog')).toBeInTheDocument();
+      expect(apiMocks.post.mock.calls.map(([url]) => url))
+        .toEqual(['/payments/init', '/cashier/payments/777/confirm',
+          '/payments/init', '/cashier/payments/888/confirm']);
+
+      await act(async () => {
+        if (outcome === 'paid') old.resolve({ data: { status: 'paid' } });
+        else old.reject(new Error('Synthetic retired confirmation'));
+        await vi.advanceTimersByTimeAsync(300);
+      });
+      expect(parentSuccess).not.toHaveBeenCalled();
+      expect(parentError).not.toHaveBeenCalled();
+      expect(screen.getByRole('dialog')).toBeInTheDocument();
+
+      await act(async () => {
+        current.resolve({ data: { status: 'paid' } });
+        await vi.advanceTimersByTimeAsync(300);
+      });
+      expect(parentSuccess).toHaveBeenCalledTimes(1);
+      expect(parentSuccess).toHaveBeenCalledWith(expect.objectContaining({
+        payment_id: 888, status: 'paid', confirmed: true,
+      }));
+      expect(parentError).not.toHaveBeenCalled();
+      expect(screen.queryByRole('dialog')).toBeNull();
+      expect(apiMocks.post.mock.calls.map(([url]) => url))
+        .toEqual(['/payments/init', '/cashier/payments/777/confirm',
+          '/payments/init', '/cashier/payments/888/confirm']);
+      expect(apiMocks.get.mock.calls.filter(([url]) => url !== '/payments/providers')).toEqual([]);
+      expect(window.open).not.toHaveBeenCalled();
+    },
+    20000,
+  );
+
+  it('programmatic useModal reopen: old close timer must not retire B opened 100ms later', async () => {
+    // This is an imperative hook test, not a claim that a pointer can click
+    // underlying cashier actions through the still-mounted full-screen overlay.
+    const A = { visit_id: 1 };
+    const B = { visit_id: 2 };
+    const { result } = renderHook(() => useModal());
+    act(() => result.current.openModal(A as unknown as null));
+    expect(result.current.selectedItem).toBe(A);
+    act(() => result.current.closeModal());
+    await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+    act(() => result.current.openModal(B as unknown as null));
+    expect(result.current.isOpen).toBe(true);
+    expect(result.current.selectedItem).toBe(B);
+    await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+    expect(result.current.isOpen).toBe(true);
+    expect(result.current.selectedItem).toBe(B);
+    expect(apiMocks.get).not.toHaveBeenCalled();
+    expect(apiMocks.post).not.toHaveBeenCalled();
+  });
+
+  it('useModal ordinary close retains the shell 299ms, then clears only at 300ms despite repeat close', async () => {
+    const item = { visit_id: 1 };
+    const { result } = renderHook(() => useModal());
+    act(() => result.current.openModal(item as unknown as null));
+    act(() => result.current.closeModal());
+    expect(result.current.isAnimating).toBe(false);
+    await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+    act(() => result.current.closeModal());
+    await act(async () => { await vi.advanceTimersByTimeAsync(199); });
+    expect(result.current.isOpen).toBe(true);
+    expect(result.current.selectedItem).toBe(item);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(result.current.isOpen).toBe(false);
+    expect(result.current.selectedItem).toBeNull();
+  });
+
+  it('useModal timers belong to each instance and are cleared on unmount', async () => {
+    const first = renderHook(() => useModal());
+    const second = renderHook(() => useModal());
+    const A = { visit_id: 1 };
+    const B = { visit_id: 2 };
+    const C = { visit_id: 3 };
+    act(() => {
+      first.result.current.openModal(A as unknown as null);
+      second.result.current.openModal(B as unknown as null);
+      first.result.current.closeModal();
+      second.result.current.closeModal();
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+    act(() => first.result.current.openModal(C as unknown as null));
+    await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+    expect(second.result.current.isOpen).toBe(false);
+    expect(second.result.current.selectedItem).toBeNull();
+    expect(first.result.current.isOpen).toBe(true);
+    expect(first.result.current.selectedItem).toBe(C);
+    const existingTimers = vi.getTimerCount();
+    act(() => first.result.current.closeModal());
+    expect(vi.getTimerCount()).toBe(existingTimers + 1);
+    first.unmount();
+    expect(vi.getTimerCount()).toBe(existingTimers);
+  });
+
+  it('keeps explicit online first deadline and main default distinct from explicit latest deadline', async () => {
+    const online = renderHook(() => useModal(false, 'first'));
+    const ordinary = renderHook(() => useModal());
+    const latest = renderHook(() => useModal(false, 'latest'));
+    act(() => {
+      for (const modal of [online, ordinary, latest]) {
+        modal.result.current.openModal();
+        modal.result.current.closeModal();
+      }
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+    act(() => {
+      for (const modal of [online, ordinary, latest]) modal.result.current.closeModal();
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(199); });
+    for (const modal of [online, ordinary, latest]) expect(modal.result.current.isOpen).toBe(true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(online.result.current.isOpen).toBe(false);
+    expect(ordinary.result.current.isOpen).toBe(false);
+    expect(latest.result.current.isOpen).toBe(true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+    expect(latest.result.current.isOpen).toBe(false);
+    expect(apiMocks.get).not.toHaveBeenCalled();
+    expect(apiMocks.post).not.toHaveBeenCalled();
+  });
 
   it('a status response that settles after cancelling the payment session is discarded', async () => {
     const onSuccess = vi.fn();

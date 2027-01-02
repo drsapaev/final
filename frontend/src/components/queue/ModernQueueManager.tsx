@@ -53,6 +53,8 @@ export interface ModernQueueManagerProps {
   mode: 'doctor' | 'registrar';
   /** Currently selected date (YYYY-MM-DD). */
   selectedDate?: string;
+  /** An implicit registrar date delegates clinic-wide QR dating to the server. */
+  clinicQrUsesServerDay?: boolean;
   /** Currently selected doctor id. */
   selectedDoctor?: string | number;
   /** Called when the queue snapshot needs to be reloaded. */
@@ -94,6 +96,7 @@ interface DoctorQueueActionSnapshot {
 const ModernQueueManager = ({
   mode,
   selectedDate,
+  clinicQrUsesServerDay = false,
   // PR-3856 review follow-up: NO default for selectedDoctor — `undefined` now
   // strictly means "uncontrolled mode" (internal UI state drives the
   // selection), while any passed value (INCLUDING the empty string) means
@@ -437,11 +440,12 @@ const ModernQueueManager = ({
     }
 
     try {
-      await generateClinicQRCode({ targetDate: effectiveDate });
+      await generateClinicQRCode({ targetDate: clinicQrUsesServerDay ? undefined : effectiveDate });
       setShowQrDialog(true);
       toast.success(t('misc.mqm_clinic_qr_generated'));
     } catch (error) {
-      toast.error(getErrorMessage(error) || t('misc.mqm_clinic_qr_gen_error'));
+      const detail = error instanceof RangeError ? undefined : getErrorMessage(error);
+      toast.error(detail || t('misc.mqm_clinic_qr_gen_error'));
     }
   };
 
@@ -1066,7 +1070,8 @@ const ModernQueueManager = ({
                   {new Date(qrData.target_date).toLocaleDateString('ru-RU', {
                   day: 'numeric',
                   month: 'long',
-                  year: 'numeric'
+                  year: 'numeric',
+                  timeZone: qrData.is_clinic_wide ? 'UTC' : undefined
                 })}
                 </span>
               </div>

@@ -82,6 +82,20 @@ describe('REG-FE-056 — registrar ticket scope', () => {
 });
 
 describe('registrar worklist date label', () => {
+  it.each([
+    ['ru', 'ru-RU'], ['en', 'en-US'], ['kk', 'kk-KZ'],
+    ['uz-Latn', 'uz-Latn-UZ'], ['uz-Cyrl', 'uz-Cyrl-UZ'],
+    ['uz', 'uz-Latn-UZ'], ['uz-Cyrl-UZ', 'uz-Cyrl-UZ'], ['unknown', 'ru-RU'],
+  ])('displays the loaded calendar day in %s', (language, expectedLocale) => {
+    const { container, rerender } = render(<WorklistView {...baseProps} language={language} />);
+    for (const day of ['2026-09-10', '2026-09-11', '2026-09-12']) {
+      rerender(<WorklistView {...baseProps} language={language} loadedDate={day} />);
+      const expected = new Intl.DateTimeFormat(expectedLocale, { timeZone: 'UTC' })
+        .format(new Date(day + 'T12:00:00Z'));
+      expect(container.querySelector('.registrar-workflow-meta')?.textContent).toContain(expected);
+    }
+  });
+
   it('labels the verified historical sample date when the URL selected an archive day', () => {
     const { container } = render(<WorklistView
       {...baseProps}

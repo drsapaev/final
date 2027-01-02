@@ -21,7 +21,11 @@ from app.core.rate_limiter import limiter
 from app.crud import user as crud_user
 from app.db.session import get_db
 from app.models.user import User
-from app.services.fcm_service import FCMResponse, is_unregistered_token_response, get_fcm_service
+from app.services.fcm_service import (
+    FCMResponse,
+    get_fcm_service,
+    is_unregistered_token_response,
+)
 
 router = APIRouter()
 
@@ -48,6 +52,10 @@ class FCMTokenRequest(BaseModel):
         if not stripped:
             raise ValueError("device_token must contain non-whitespace characters")
         return stripped
+
+
+class FCMUnregisterRequest(BaseModel):
+    device_token: str = Field(min_length=1, max_length=255)
 
 
 class FCMNotificationRequest(BaseModel):
@@ -105,11 +113,19 @@ async def register_fcm_token(  # P1-7: token ownership validated via current_use
 
 @router.delete("/unregister-token", response_model=dict[str, Any])
 async def unregister_fcm_token(
-    current_user: User = Depends(get_current_user), db: Session = Depends(get_db)
+    current_user: User = Depends(get_current_user), db: Session = Depends(get_db),
+    payload: FCMUnregisterRequest | None = None,
 ):
     """Отмена регистрации FCM токена"""
     try:
-        # PR-2: clear device_token + mobile metadata
+        # A delayed logout must not unregister a replacement device.
+        if payload is not None:
+            cleared = crud_user.clear_device_token_if_unchanged(
+                db, user_id=current_user.id, expected_token=payload.device_token
+            )
+            return {"success": True, "cleared": cleared}
+
+        # Older clients explicitly unregister the account's current token.
         crud_user.update_user(
             db,
             user_id=current_user.id,

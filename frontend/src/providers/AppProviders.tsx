@@ -10,10 +10,12 @@ import { NotificationCenterProvider } from '../contexts/NotificationCenterContex
 import { NotificationWebSocketProvider } from '../contexts/NotificationWebSocketContext';
 import { resolvePublicSiteRoute } from '../routing/publicSiteRouteEntries';
 import { findRouteByPath } from '../routing/routeRegistry';
+import { getEffectiveRouteByPath } from '../routing/routeSelectors';
 
 function RouteNotificationPrompt() {
   const { pathname } = useLocation();
-  if (resolvePublicSiteRoute(pathname) || findRouteByPath(pathname)?.owner === 'public-site.booking') {
+  if (resolvePublicSiteRoute(pathname) || findRouteByPath(pathname)?.owner === 'public-site.booking' ||
+      getEffectiveRouteByPath(pathname)?.owner === 'queue.display') {
     return null;
   }
   return <NotificationPrompt />;

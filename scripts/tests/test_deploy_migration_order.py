@@ -30,6 +30,8 @@ $script:Migrated = $false
 $script:FreshHealth = $false
 $script:LaunchId = $null
 $script:Listener = 12001
+$script:Pending = $env:PROBE_SCENARIO -eq 'pending-restart'
+if ($env:PROBE_SCENARIO -like 'auto-*') { $script:LocalRevision = $script:OtherRevision }
 $script:Now = [datetime]'2026-01-01T00:00:00Z'
 if ($env:PROBE_SCENARIO -eq 'no-listener') { $script:Listener = $null }
 if ($env:PROBE_SCENARIO -eq 'pinned-deploy') { $script:LocalRevision = $script:OtherRevision }
@@ -68,10 +70,22 @@ function Push-Location {
 }
 function Pop-Location { $script:InBackend = $false }
 function Test-Path {
-    param($Path, $LiteralPath, $PathType)
+    param($Path, $LiteralPath, $PathType, $ErrorAction)
+    if ($LiteralPath -like '*pending.json') { return $script:Pending }
     if ($env:PROBE_SCENARIO -eq 'missing-config' -and $LiteralPath -like '*alembic.ini') { return $false }
     if ($env:PROBE_SCENARIO -eq 'missing-env' -and $LiteralPath -like '*env.py') { return $false }
     return $true
+}
+function Get-CimInstance {
+    if ($env:PROBE_SCENARIO -eq 'auto-foreign') { return [pscustomobject]@{ Name = 'other.exe' } }
+    return [pscustomobject]@{ Name = 'python.exe'; CommandLine = 'python.exe -m app.windows_server' }
+}
+function Invoke-SiteProbe {
+    if ($args[3] -ne (Join-Path $env:PROBE_ROOT 'ops\windows\release_site.ps1') -or
+        $args[7] -cne $script:OtherRevision -or $args[9] -cne $script:Revision -or
+        !$script:Pending -or !$script:DeployMutex) { throw 'Illegal site invocation' }
+    Record-Probe $args[5]
+    $global:LASTEXITCODE = [int]($env:PROBE_SCENARIO -eq "auto-$($args[5])-failure")
 }
 function New-ProbeListener([int]$ProcessId, [string]$Address = '127.0.0.1') {
     return [pscustomobject]@{ OwningProcess = $ProcessId; LocalAddress = $Address; LocalPort = 18000 }
@@ -104,6 +118,15 @@ function Get-Date {
     return $script:Now
 }
 function Invoke-MigrationProbe {
+    if ($args[2] -eq (Join-Path $env:PROBE_ROOT 'windows_release.py')) {
+        if (!$script:DeployMutex -or $args[4] -cne $script:OtherRevision -or $args[5] -cne $script:Revision) {
+            throw 'Unexpected release arguments'
+        }
+        Record-Probe $args[3]
+        $global:LASTEXITCODE = [int]($env:PROBE_SCENARIO -eq 'auto-arm-failure')
+        $script:Pending = $args[3] -eq '--arm' -and $global:LASTEXITCODE -eq 0
+        return
+    }
     if (-not $script:InBackend) { throw 'Python must run from backend' }
     $command = $args -join ' '
     $helper = Join-Path $env:PROBE_ROOT 'scripts\verify_frontend_release.py'
@@ -146,7 +169,7 @@ function Invoke-MigrationProbe {
     }
     Record-Probe 'migrate'
     $global:LASTEXITCODE = 0
-    if ($env:PROBE_SCENARIO -eq 'migration-failure') { $global:LASTEXITCODE = 1 }
+    if ($env:PROBE_SCENARIO -like '*migration-failure') { $global:LASTEXITCODE = 1 }
     $script:Migrated = $global:LASTEXITCODE -eq 0
 }
 function Start-Process {
@@ -202,8 +225,16 @@ foreach ($anchor in @($rootAssignment, $mutexAssignment, $pythonAssignment)) {
 $text = $text.Replace($rootAssignment, ("`$MainTree = '" + $env:PROBE_ROOT + "'"))
 $text = $text.Replace($mutexAssignment, ("`$MutexName = 'review-test-" + [guid]::NewGuid().ToString('D') + "'"))
 $text = $text.Replace($pythonAssignment, "`$python = 'Invoke-MigrationProbe'")
+$text = $text.Replace('C:\ProgramData\FinalClinicDelivery', $env:PROBE_ROOT)
+if (!$text.Contains('& powershell.exe -NoProfile -NonInteractive')) { throw 'Missing mock anchor' }
+$text = $text.Replace('& powershell.exe -NoProfile -NonInteractive', '& Invoke-SiteProbe -NoProfile -NonInteractive')
 $block = [scriptblock]::Create($text)
+if ($env:PROBE_SCENARIO -like 'auto-*') {
+    & $block -Deploy -ExpectedRevision $script:Revision -AutomaticFrom $script:OtherRevision
+    exit $LASTEXITCODE
+}
 switch ($env:PROBE_SCENARIO) {
+    'pending-restart' { & $block -RestartRuntime }
     'deploy' { & $block -Deploy }
     'default-deploy' { & $block }
     'no-listener' { & $block -Deploy }
@@ -224,6 +255,17 @@ switch ($env:PROBE_SCENARIO) {
     ('scenario', 'expected_exit', 'expected_events'),
     [
         ('deploy', 0, ['fetch', 'preflight', 'stop', 'migrate', 'start']),
+        ('pending-restart', 1, []),
+        ('auto-foreign', 1, ['fetch', 'preflight']),
+        ('auto-arm-failure', 1, ['fetch', 'preflight', '--arm']),
+        ('auto-Pause-failure', 1, ['fetch', 'preflight', '--arm', 'Pause']),
+        ('auto-Backup-failure', 1, ['fetch', 'preflight', '--arm', 'Pause', 'stop', 'Backup']),
+        ('auto-migration-failure', 1, [
+            'fetch', 'preflight', '--arm', 'Pause', 'stop', 'Backup', 'merge', 'migrate']),
+        ('auto-Resume-failure', 1, [
+            'fetch', 'preflight', '--arm', 'Pause', 'stop', 'Backup', 'merge', 'migrate', 'start', 'Resume']),
+        ('auto-ok', 0, ['fetch', 'preflight', '--arm', 'Pause', 'stop', 'Backup', 'merge', 'migrate',
+                        'start', 'Resume', 'verify-release', '--finish']),
         ('default-deploy', 0, ['fetch', 'preflight', 'stop', 'migrate', 'start']),
         ('pinned-deploy', 0, ['fetch', 'merge', 'preflight', 'stop', 'migrate', 'start', 'verify-release']),
         ('pinned-synced', 0, ['fetch', 'preflight', 'stop', 'migrate', 'start', 'verify-release']),

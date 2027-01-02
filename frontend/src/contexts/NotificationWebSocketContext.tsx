@@ -1,7 +1,9 @@
-import { createContext, useCallback, useContext, useEffect, useRef, useState, useMemo, type ReactNode, type MutableRefObject } from 'react';
+import { createContext, useCallback, useContext, useEffect, useRef, useState, useMemo, useSyncExternalStore, type ReactNode, type MutableRefObject } from 'react';
 import { useLocation } from 'react-router-dom';
 import { buildWsUrl } from '../api/runtime';
-import notify from '../services/notify';
+import { getAuthSessionGeneration } from '../api/client';
+import notify, { type ToastId } from '../services/notify';
+import i18n from '../i18n';
 import { tokenManager } from '../utils/tokenManager';
 import logger from '../utils/logger';
 import { parseWsEvent } from '../utils/ws-schemas';
@@ -42,33 +44,6 @@ interface NormalizedNotification {
   nested: WsPayload;
 }
 
-interface UnreadSnapshot {
-  total: number;
-  by_role?: Record<string, unknown> | null;
-  by_channel?: Record<string, unknown> | null;
-  by_severity?: Record<string, unknown> | null;
-}
-
-interface AppendMeta {
-  replace?: boolean;
-}
-
-interface ReplaceMeta {
-  source?: string;
-  unreadSnapshot?: UnreadSnapshot;
-  lastSyncAt?: string;
-}
-
-// NotificationCenterContext is still @ts-nocheck. Cast its return type to
-// a structural interface here so we get strong typing on the three methods
-// we actually depend on. When NotificationCenterContext is migrated, the
-// cast can be removed.
-interface NotificationCenterHandle {
-  appendNotification: (event: WsPayload | Record<string, unknown>, source?: string) => unknown;
-  replaceNotifications: (items: unknown[], meta?: ReplaceMeta) => void;
-  updateUnreadSnapshot: (snapshot: UnreadSnapshot, options?: AppendMeta) => void;
-}
-
 type ToastType = 'error' | 'warning' | 'success' | 'info';
 
 interface NotificationWebSocketContextValue {
@@ -76,6 +51,24 @@ interface NotificationWebSocketContextValue {
 }
 
 const NotificationWebSocketContext = createContext<NotificationWebSocketContextValue | null>(null);
+
+function subscribeAuthSession(onChange: () => void): () => void {
+  window.addEventListener('authStateChanged', onChange);
+  // A credential-only chat rejection must also re-read the existing
+  // generation, without broadcasting a stale auth-store profile.
+  window.addEventListener('authSessionEnded', onChange);
+  return () => {
+    window.removeEventListener('authStateChanged', onChange);
+    window.removeEventListener('authSessionEnded', onChange);
+  };
+}
+
+// Toastify can keep the dismissed shell mounted during its exit animation.
+// The notification text itself must follow the login lifetime, not the shell.
+function SessionNotificationText({ owner, message }: { owner: number; message: string }) {
+  const generation = useSyncExternalStore(subscribeAuthSession, getAuthSessionGeneration, getAuthSessionGeneration);
+  return generation === owner ? message : null;
+}
 
 const TYPE_ALIASES: Record<string, string> = {
   queue_changed: 'queue_update',
@@ -128,6 +121,7 @@ export function NotificationWebSocketProvider({ children }: NotificationWebSocke
   // identity between socket changes.
   const ws = useRef<WebSocket | null>(null);
   const [wsState, setWsState] = useState<WebSocket | null>(null);
+  const ownedToastIds = useRef(new Map<ToastId, number>());
   const handleMessageRef = useRef<(data: WsPayload) => void>(() => {});
   // One server-owned inbox catch-up per authenticated WebSocket session.
   const replayRequestedForRef = useRef<WebSocket | null>(null);
@@ -138,9 +132,38 @@ export function NotificationWebSocketProvider({ children }: NotificationWebSocke
   const closeOnOpenReasonRef = useRef<string>('');
   const reconnectTimeout = useRef<ReturnType<typeof setTimeout> | null>(null);
   const shouldReconnect = useRef<boolean>(true);
+  const activeRouteGeneration = useRef<number | null>(null);
   const location = useLocation();
+  const isPublicRoute = isPublicRoutePath(location.pathname);
+  const authGeneration = useSyncExternalStore(subscribeAuthSession, getAuthSessionGeneration, getAuthSessionGeneration);
+  const hasAccessToken = Boolean(tokenManager.getAccessToken());
   const { appendNotification, replaceNotifications, updateUnreadSnapshot } =
-    useNotificationCenter() as NotificationCenterHandle;
+    useNotificationCenter();
+
+  // These notifications use the stable application ToastContainer, which
+  // survives navigation and logout. Retire only IDs issued by this provider
+  // for a superseded login, independently of socket cleanup or navigation.
+  useEffect(() => {
+    const ids = ownedToastIds.current;
+    const unsubscribeRemoved = notify.onRemoval(id => { ids.delete(id); });
+    const retireOldToasts = () => {
+      const generation = getAuthSessionGeneration();
+      for (const [id, owner] of ids) {
+        if (owner !== generation) {
+          ids.delete(id);
+          notify.dismiss(id);
+        }
+      }
+    };
+    const unsubscribeAuth = subscribeAuthSession(retireOldToasts);
+    retireOldToasts();
+    return () => {
+      unsubscribeAuth();
+      unsubscribeRemoved();
+      for (const id of ids.keys()) notify.dismiss(id);
+      ids.clear();
+    };
+  }, []);
 
   const closeSocketSafely = useCallback((socket: WebSocket | null, reason: string) => {
     if (!socket) {
@@ -184,13 +207,16 @@ export function NotificationWebSocketProvider({ children }: NotificationWebSocke
       data?.by_channel ||
       data?.by_severity
     ) {
-      const snapshot: UnreadSnapshot = {
+      const snapshot = {
         total: Number(data?.unread_count ?? data?.unreadCount ?? 0),
         by_role: data?.by_role ?? null,
         by_channel: data?.by_channel ?? null,
         by_severity: data?.by_severity ?? null
       };
-      updateUnreadSnapshot(snapshot, { replace: false });
+      updateUnreadSnapshot(snapshot, {
+        replace: false,
+        ...(typeof data.role === 'string' ? { role: data.role } : {})
+      });
     }
   }, [updateUnreadSnapshot]);
 
@@ -236,6 +262,8 @@ export function NotificationWebSocketProvider({ children }: NotificationWebSocke
         const items = Array.isArray(data.items) ? data.items : [];
         replaceNotifications(items, {
           source: 'ws',
+          role: typeof data.role === 'string' ? data.role : null,
+          nextCursor: typeof data.next_cursor === 'string' ? data.next_cursor : null,
           unreadSnapshot: {
             total: Number(data.unread_count ?? data.unreadCount ?? 0),
             by_role: data.by_role || {},
@@ -289,12 +317,14 @@ export function NotificationWebSocketProvider({ children }: NotificationWebSocke
             message: normalized.message
           },
           'ws'
-        ) as { message?: string; title?: string; type?: string };
+        );
+        if (!notification || notification.isRead || notification.isSeen || notification.isArchived) return;
 
         const toastMessage = notification.message
           ? `${notification.title}: ${notification.message}`
           : (notification.title ?? '');
-        const toastType: ToastType = (notification.type ?? '').includes('error')
+        const toastType: ToastType = String(notification.severity ?? '').toLowerCase() === 'critical' ||
+          (notification.type ?? '').includes('error')
           ? 'error'
           : (notification.type ?? '').includes('warning') || (notification.type ?? '').includes('alert')
             ? 'warning'
@@ -302,14 +332,19 @@ export function NotificationWebSocketProvider({ children }: NotificationWebSocke
               ? 'success'
               : 'info';
 
-        notify[toastType](toastMessage);
+        const owner = getAuthSessionGeneration();
+        const toastId = notify[toastType](<SessionNotificationText owner={owner} message={toastMessage} />);
+        if (toastId !== undefined) ownedToastIds.current.set(toastId, owner);
 
         if (
+          // ChatContext owns desktop alerts for incoming chat messages.
+          notification.type !== 'message_received' &&
           typeof Notification !== 'undefined' &&
           document.hidden &&
           Notification.permission === 'granted'
         ) {
-          new Notification(notification.title ?? '', { body: notification.message ?? '' });
+          // Keep clinical text off the OS notification surface.
+          new Notification(i18n.t('misc.ni_tsentr_uvedomleniy'), { tag: notification.id });
         }
       }
     };
@@ -334,6 +369,9 @@ export function NotificationWebSocketProvider({ children }: NotificationWebSocke
       return () => {};
     }
 
+    // Bind each existing connection callback to its login generation.
+    const generation = getAuthSessionGeneration();
+    if (!shouldReconnect.current || activeRouteGeneration.current !== generation) return;
     const wsUrl = `${buildWsUrl('/api/v1/ws/notifications/connect')}`;
     const socket = new WebSocket(wsUrl, [`bearer.${token}`]);  // P1-6: token via subprotocol;
     ws.current = socket;
@@ -358,8 +396,9 @@ export function NotificationWebSocketProvider({ children }: NotificationWebSocke
     };
 
     socket.onmessage = (event: MessageEvent) => {
-      // A replaced socket must not mutate the current user's inbox.
-      if (ws.current !== socket) return;
+      // Reject a replaced connection or login before processing, even while
+      // React is still committing the previous connection's cleanup.
+      if (ws.current !== socket || getAuthSessionGeneration() !== generation) return;
       try {
         const parsed = parseWsEvent(event.data as string);
         if (!parsed) return;
@@ -407,10 +446,10 @@ export function NotificationWebSocketProvider({ children }: NotificationWebSocke
 
   (connectRef as MutableRefObject<typeof connect | null>).current = connect;
 
+  // Keep the existing per-route connection lifecycle; also retire it on a login boundary.
   useEffect(() => {
-    const isPublicRoute = isPublicRoutePath(location.pathname);
-
-    shouldReconnect.current = !isPublicRoute;
+    activeRouteGeneration.current = authGeneration;
+    shouldReconnect.current = !isPublicRoute && hasAccessToken;
 
     if (connectTimerRef.current) {
       clearTimeout(connectTimerRef.current);
@@ -422,13 +461,13 @@ export function NotificationWebSocketProvider({ children }: NotificationWebSocke
       reconnectTimeout.current = null;
     }
 
-    if (isPublicRoute) {
+    if (!shouldReconnect.current) {
       if (disconnectRef.current) {
         disconnectRef.current();
         disconnectRef.current = null;
       }
       const socket = ws.current;
-      closeSocketSafely(socket, 'Public route');
+      closeSocketSafely(socket, isPublicRoute ? 'Public route' : 'Session ended');
       return () => {};
     }
 
@@ -437,6 +476,8 @@ export function NotificationWebSocketProvider({ children }: NotificationWebSocke
     }, 0);
 
     return () => {
+      activeRouteGeneration.current = null;
+      shouldReconnect.current = false;
       if (connectTimerRef.current) {
         clearTimeout(connectTimerRef.current);
         connectTimerRef.current = null;
@@ -450,7 +491,7 @@ export function NotificationWebSocketProvider({ children }: NotificationWebSocke
       }
       closeSocketSafely(ws.current, 'Unmount');
     };
-  }, [closeSocketSafely, connect, location.pathname]);
+  }, [closeSocketSafely, connect, location.pathname, isPublicRoute, hasAccessToken, authGeneration]);
 
   // audit/phase-4, BS-20: memoize the value so its identity is stable
   // between socket changes. Consumers re-render only when wsState actually

@@ -1,5 +1,5 @@
 
-import { useState, useEffect, useLayoutEffect, useRef } from 'react';
+import { useState, useEffect, useLayoutEffect, useRef, useCallback } from 'react';
 import { Printer, CheckCircle, Clock, X } from 'lucide-react';
 import './MultipleTicketsPrinter.css';
 import {
@@ -42,6 +42,18 @@ interface Ticket {
   [key: string]: unknown;
 }
 
+// The UI's printed-state identity remains unchanged. For an in-flight
+// operation, preserve explicit source identities when the DTO has them.
+const operationTicketIdentity = (ticket: Ticket): string => JSON.stringify([
+  ticketIdentity(ticket), ticket.queue_entry_id ?? null, ticket.visit_id ?? null,
+]);
+
+interface TicketPrintOperation {
+  controller: AbortController;
+  tickets: Ticket[];
+  identities: Set<string>;
+}
+
 const MultipleTicketsPrinter = ({ tickets, onClose, onAllPrinted }: {
   tickets: Ticket[];
   onClose: () => void;
@@ -60,27 +72,63 @@ const MultipleTicketsPrinter = ({ tickets, onClose, onAllPrinted }: {
   // больше не открывается вовсе.
   const batchWindowRef = useRef<Window | null>(null);
   const printInProgress = useRef(false);
+  const activePrint = useRef<TicketPrintOperation | null>(null);
   const latestTickets = useRef(tickets);
+  const cancelActivePrint = useCallback((resetControls: boolean) => {
+    const operation = activePrint.current;
+    activePrint.current = null;
+    operation?.controller.abort();
+    const placeholder = batchWindowRef.current;
+    batchWindowRef.current = null;
+    try { if (placeholder && !placeholder.closed) placeholder.close(); } catch { /* best effort */ }
+    printInProgress.current = false;
+    if (resetControls) {
+      setCountdown(0);
+      setCurrentPrinting(null);
+      setBatchPrinting(false);
+    }
+  }, []);
+
+  useLayoutEffect(() => () => cancelActivePrint(false), [cancelActivePrint]);
   useLayoutEffect(() => {
     latestTickets.current = tickets;
-  }, [tickets]);
+    const operation = activePrint.current;
+    if (!operation) return;
+    const currentIdentities = new Set(tickets.map(operationTicketIdentity));
+    // Adding tickets is allowed; removing/replacing an active source is
+    // not authority to finish or mark the previous operation.
+    if ([...operation.identities].some((id) => !currentIdentities.has(id))) {
+      cancelActivePrint(true);
+    }
+  }, [tickets, cancelActivePrint]);
+
+  const beginOperation = (rows: Ticket[]): TicketPrintOperation => {
+    const operation = {
+      controller: new AbortController(),
+      tickets: [...rows],
+      identities: new Set(rows.map(operationTicketIdentity)),
+    };
+    activePrint.current = operation;
+    printInProgress.current = true;
+    return operation;
+  };
   const [batchError, setBatchError] = useState<string | null>(null);
   const pendingTickets = tickets.filter((ticket) => !printedTickets.has(ticketIdentity(ticket)));
 
   // Функция печати одного талона (кнопка на карточке — прямой жест).
-  // QUEUEPRINT-FE-001 (audit group97): успешный одиночный вывод помечает
-  // ТОЛЬКО этот талон напечатанным (invocation ≠ physical delivery —
-  // mark = честный сигнал браузер-уровня: окно открыто и наполнено);
-  // провал оставляет талон в очереди пакетной печати.
+  // Mark only after the native print call returns without throwing.
+  // The browser cannot confirm physical paper delivery; a closed popup
+  // before invocation leaves a ticket eligible for explicit retry.
   const printSingleTicket = async (ticket: Ticket) => {
     if (printInProgress.current) return false;
-    printInProgress.current = true;
+    const operation = beginOperation([ticket]);
     const identity = ticketIdentity(ticket);
     setCurrentPrinting(identity);
 
     try {
       // panelPrint normalizes the original row once, retaining its source timestamps.
-      const result = await printPanelTicketInBrowserAsync(ticket);
+      const result = await printPanelTicketInBrowserAsync(ticket, {}, { waitForInvocation: true, signal: operation.controller.signal });
+      if (activePrint.current !== operation) return false;
       if (!result?.opened) {
         logger.warn('Browser popup blocked for ticket print', ticket);
       } else if (!result?.success) {
@@ -95,8 +143,11 @@ const MultipleTicketsPrinter = ({ tickets, onClose, onAllPrinted }: {
       logger.error('Browser ticket print failed', error);
       return false;
     } finally {
-      printInProgress.current = false;
-      setCurrentPrinting(null);
+      if (activePrint.current === operation) {
+        activePrint.current = null;
+        printInProgress.current = false;
+        setCurrentPrinting(null);
+      }
     }
   };
 
@@ -105,35 +156,43 @@ const MultipleTicketsPrinter = ({ tickets, onClose, onAllPrinted }: {
   // порядком .ticket-page; искусственная пауза 800мс на талон удалена.
   const printAllTickets = async () => {
     const batchWindow = batchWindowRef.current;
-    if (!batchWindow) return;
+    const operation = activePrint.current;
+    if (!batchWindow || !operation) return;
     batchWindowRef.current = null;
 
     try {
       let preparedTickets = printedTickets;
-      if (pendingTickets.length === 0) {
+      if (operation.tickets.length === 0) {
         batchWindow.close();
       } else {
         const result = await printPanelTicketsBatchInExistingWindow(
           batchWindow,
-          pendingTickets
+          operation.tickets,
+          {},
+          { waitForInvocation: true, signal: operation.controller.signal },
         );
 
+        if (activePrint.current !== operation) return;
         if (!result.opened || !result.success) {
           throw new Error('Browser batch ticket print failed', { cause: result.error });
         }
-        preparedTickets = new Set([...printedTickets, ...pendingTickets.map(ticketIdentity)]);
+        preparedTickets = new Set([...printedTickets, ...operation.tickets.map(ticketIdentity)]);
         setPrintedTickets(preparedTickets);
       }
 
-      if (latestTickets.current.every((ticket) => preparedTickets.has(ticketIdentity(ticket)))) {
+      if (activePrint.current === operation && latestTickets.current.every((ticket) => preparedTickets.has(ticketIdentity(ticket)))) {
         onAllPrinted?.();
       }
     } catch (error) {
+      if (activePrint.current !== operation) return;
       logger.warn('Batch ticket print failed', error);
       setBatchError('Не удалось подготовить печать: повторите «Печать всех» или напечатайте талоны по одному.');
     } finally {
-      printInProgress.current = false;
-      setBatchPrinting(false);
+      if (activePrint.current === operation) {
+        activePrint.current = null;
+        printInProgress.current = false;
+        setBatchPrinting(false);
+      }
     }
   };
 
@@ -161,7 +220,7 @@ const MultipleTicketsPrinter = ({ tickets, onClose, onAllPrinted }: {
       setBatchError('Браузер заблокировал окно печати. Разрешите всплывающие окна для приложения и повторите.');
       return;
     }
-    printInProgress.current = true;
+    beginOperation(pendingTickets);
     batchWindowRef.current = batchWindow;
     setBatchPrinting(true);
     // ШАГ 2: отсчёт до заполнения/печати (окно уже открыто).
@@ -173,7 +232,7 @@ const MultipleTicketsPrinter = ({ tickets, onClose, onAllPrinted }: {
     <div className="multiple-tickets-printer">
       <div className="printer-header">
         <h3>Печать талонов ({tickets.length})</h3>
-        <button className="close-btn" onClick={onClose} aria-label="Close tickets printer">
+        <button className="close-btn" onClick={() => { cancelActivePrint(true); onClose(); }} aria-label="Close tickets printer">
           <X size={20} />
         </button>
       </div>

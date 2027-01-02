@@ -3,9 +3,19 @@
 """
 
 from datetime import date, datetime
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
+
+
+class MobilePushTestResponse(BaseModel):
+    """FCM acceptance is independent of the persistent inbox entry."""
+
+    status: Literal["success", "error"]
+    message: str
+    inbox_saved: bool
+    fcm_status: Literal["accepted", "failed", "unknown", "skipped"]
+    timestamp: datetime
 
 
 class MobileLoginRequest(BaseModel):

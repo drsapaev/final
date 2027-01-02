@@ -246,7 +246,7 @@ describe('Laboratory operations', () => {
       expect(await screen.findAllByText('Готово к сохранению')).toHaveLength(2);
       const [original, unchanged] = api.importRows.mock.calls[0][1] as LabImportEntry[];
 
-      fireEvent.change(screen.getByRole('textbox', { name: `${label} 2` }), { target: { value: target } });
+      fireEvent.change(screen.getByLabelText(`${label} 2`, { selector: 'input' }), { target: { value: target } });
       fireEvent.click(preview);
       expect(await screen.findAllByText('Готово к сохранению')).toHaveLength(3);
       const [reduced, moved, unaffected] = api.importRows.mock.calls[1][1] as LabImportEntry[];

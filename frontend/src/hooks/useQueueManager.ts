@@ -361,20 +361,24 @@ export const useQueueManager = (): UseQueueManagerReturn => {
 
   const generateClinicQRCode = useCallback(
     async ({ targetDate, expiresHours = 24 }: GenerateClinicQRCodeArgs) => {
-      if (!targetDate) {
-        throw new Error('Выберите дату');
-      }
-
       setLoading(true);
       try {
         const payload = (await generateClinicQrToken({
           targetDate,
           expiresHours,
         })) as QrData;
+        const day = payload.day;
+        if (typeof day !== 'string' || !/^(?!0000)\d{4}-\d{2}-\d{2}$/.test(day)
+          || !Number.isFinite(Date.parse(day + 'T00:00:00Z'))
+          || new Date(day + 'T00:00:00Z').toISOString().slice(0, 10) !== day
+          || (targetDate && day !== targetDate)) {
+          throw new RangeError('Invalid clinic QR day');
+        }
         setQrData({
           ...payload,
           specialist_name: 'Все специалисты',
-          day: payload.day || targetDate,
+          day,
+          target_date: day,
           is_clinic_wide: true,
         });
         return payload;

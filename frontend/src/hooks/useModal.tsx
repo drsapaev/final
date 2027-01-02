@@ -6,42 +6,44 @@
  * src/components/ui/macos/Modal.tsx.
  */
 
-import { useState, useCallback, useEffect, useRef } from 'react';
+import { useState, useCallback, useRef, useEffect } from 'react';
 
 // Хук для управления модальными окнами
-export const useModal = (initialOpen = false) => {
+export const useModal = (initialOpen = false, closeDeadline: 'latest' | 'first' = 'first') => {
   const [isOpen, setIsOpen] = useState(initialOpen);
   const [isAnimating, setIsAnimating] = useState(false);
   const [selectedItem, setSelectedItem] = useState(null);
   const [loading, setLoading] = useState(false);
   const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  const cancelClose = useCallback(() => {
-    if (closeTimer.current === null) return;
-    clearTimeout(closeTimer.current);
-    closeTimer.current = null;
+  const cancelCloseTimer = useCallback(() => {
+    if (closeTimer.current !== null) {
+      clearTimeout(closeTimer.current);
+      closeTimer.current = null;
+    }
   }, []);
-
-  useEffect(() => cancelClose, [cancelClose]);
+  useEffect(() => cancelCloseTimer, [cancelCloseTimer]);
 
   const openModal = useCallback((item = null) => {
-    // The previous exit animation must not unmount a newly opened dialog.
-    cancelClose();
+    cancelCloseTimer();
     setSelectedItem(item);
     setIsOpen(true);
     setIsAnimating(true);
-  }, [cancelClose]);
+  }, [cancelCloseTimer]);
 
   const closeModal = useCallback(() => {
-    cancelClose();
     setIsAnimating(false);
     setLoading(false);
+    // Preserve main's first close deadline by default. Reopening cancels
+    // the pending timer for this instance; callers may explicitly opt into
+    // restarting a close animation instead.
+    if (closeDeadline === 'first' && closeTimer.current !== null) return;
+    cancelCloseTimer();
     closeTimer.current = setTimeout(() => {
       closeTimer.current = null;
       setIsOpen(false);
       setSelectedItem(null);
     }, 300);
-  }, [cancelClose]);
+  }, [cancelCloseTimer, closeDeadline]);
 
   const toggleModal = useCallback((item = null) => {
     if (isOpen) {

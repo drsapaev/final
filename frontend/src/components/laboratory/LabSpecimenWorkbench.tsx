@@ -54,6 +54,7 @@ export default function LabSpecimenWorkbench({
   const [page, setPage] = useState<LabSpecimenPage | null>(orderId == null ? { items: [], data_status: 'unknown' } : null);
   const [loading, setLoading] = useState(orderId != null);
   const [unavailable, setUnavailable] = useState(false);
+  const [readFailed, setReadFailed] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [labelReady, setLabelReady] = useState(false);
   const [pending, setPending] = useState(false);
@@ -77,6 +78,8 @@ export default function LabSpecimenWorkbench({
   const restoreFocus = useRef(false);
   const heading = useRef<HTMLSpanElement | null>(null);
   const dateTime = new Intl.DateTimeFormat(language, { dateStyle: 'short', timeStyle: 'short', timeZone: 'Asia/Tashkent' });
+  const actionsDisabled = disabled || pending || loading || unavailable || readFailed;
+  const listRetryNeeded = readFailed && !unavailable;
 
   const load = useCallback(async () => {
     if (orderId == null) return;
@@ -89,9 +92,12 @@ export default function LabSpecimenWorkbench({
       if (!controller.signal.aborted) {
         setPage(next);
         setUnavailable(false);
+        setReadFailed(false);
+        setError((previous) => previous === 'specimenLoadError' ? null : previous);
       }
     } catch (failure) {
       if (controller.signal.aborted) return;
+      setReadFailed(true);
       if ((failure as { status?: number } | null)?.status === 404) setUnavailable(true);
       else setError('specimenLoadError');
     } finally {
@@ -118,7 +124,7 @@ export default function LabSpecimenWorkbench({
   }, [pending]);
 
   async function perform<T>(command: object, send: (requestId: string) => Promise<T>, showResult: (result: T) => void) {
-    if (busy.current || disabled) return;
+    if (busy.current || actionsDisabled) return;
     const key = JSON.stringify(command);
     const requestId = retryCommand.current?.key === key ? retryCommand.current.requestId : crypto.randomUUID();
     retryCommand.current = { key, requestId };
@@ -163,7 +169,7 @@ export default function LabSpecimenWorkbench({
 
   async function scanSpecimen() {
     const barcode = scan.trim();
-    if (!barcode || orderId == null || scanning || scanRequest.current) return;
+    if (actionsDisabled || !barcode || orderId == null || scanning || scanRequest.current) return;
     const controller = new AbortController();
     scanRequest.current = controller;
     setScanning(true);
@@ -226,7 +232,7 @@ export default function LabSpecimenWorkbench({
   );
 
   function submitForm() {
-    if (!form) return;
+    if (actionsDisabled || !form) return;
     if (formSpecimen && form.action !== 'create' && !formSpecimen.available_actions.includes(form.action)) return;
     if (form.action === 'hold' || form.action === 'reject') {
       if (!formSpecimen || !reason.trim()) return;
@@ -276,8 +282,6 @@ export default function LabSpecimenWorkbench({
     }
   }, [highlightedId, page]);
 
-  const actionsDisabled = disabled || pending || loading || unavailable;
-
   return (
     <Card variant="filled" padding="none" className="lab-specimens" aria-busy={loading || pending || scanning}>
       <header className="lab-specimen-header">
@@ -292,12 +296,17 @@ export default function LabSpecimenWorkbench({
         )}
       </header>
       <div className="lab-specimen-content">
-        {error && (
-          <Alert severity="error" action={error === 'specimenLoadError' ? (
-            <Button type="button" variant="outline" onClick={() => { setError(null); void load(); }}>
-              {t('common.refresh')}
-            </Button>
-          ) : undefined}>{t(`labWorkspace.${error}`)}</Alert>
+        {(error || listRetryNeeded) && (
+          <Alert severity="error">
+            {error && t(`labWorkspace.${error}`)}
+            {listRetryNeeded && error !== 'specimenLoadError' && <p>{t('labWorkspace.specimenLoadError')}</p>}
+            {!unavailable && (error === 'specimenLoadError' || listRetryNeeded) && (
+              <Button type="button" variant="outline" disabled={loading || pending}
+                onClick={() => { setError(null); void load(); }}>
+                {t('common.refresh')}
+              </Button>
+            )}
+          </Alert>
         )}
         {labelReady && <p role="status">{t('labWorkspace.labelReady')}</p>}
         {!page && loading && <p role="status">{t('queue.loading')}</p>}

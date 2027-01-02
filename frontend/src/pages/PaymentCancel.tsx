@@ -5,6 +5,9 @@ import {
 } from '../components/ui/macos';
 import { XCircle as CancelIcon, Home as HomeIcon, Headset as SupportIcon } from 'lucide-react';
 import { useTranslation } from '../i18n/useTranslation';
+import auth from '../stores/auth';
+import { getRouteForProfile, hasRouteAccess, roleToRoute } from '../constants/routes';
+import { tokenManager } from '../utils/tokenManager';
 
 const SUPPORT_TELEGRAM_HANDLE = '@clinic_support';
 const SUPPORT_TELEGRAM_URL = 'https://t.me/clinic_support';
@@ -52,8 +55,23 @@ const actionGridStyle = {
   marginTop: 8,
 };
 
+// This public callback only chooses a navigation hint. The destination's
+// existing RouteAccessBoundary and backend authorization remain authoritative.
+function getReturnRoute(language: string): string {
+  const publicHome = language === 'ru' ? '/ru' : '/';
+  const { token, profile } = auth.getState();
+  if (!token || !profile || !tokenManager.isTokenValid()) return publicHome;
+
+  const routeProfile = profile as Record<string, unknown>;
+  const cashierRoute = roleToRoute('cashier');
+  if (hasRouteAccess(routeProfile, cashierRoute)) return cashierRoute;
+
+  const roleHome = getRouteForProfile(routeProfile);
+  return hasRouteAccess(routeProfile, roleHome) ? roleHome : publicHome;
+}
+
 const PaymentCancel = () => {
-  const { t: rawT } = useTranslation();
+  const { t: rawT, language } = useTranslation();
   const t = rawT;
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
@@ -63,9 +81,11 @@ const PaymentCancel = () => {
   const reason = searchParams.get('reason');
   const error = searchParams.get('error');
 
-  const handleCashierPayment = () => {
-    // Возвращаемся в существующий кассовый маршрут без несуществующего retry-route.
-    navigate('/cashier');
+  const returnRoute = getReturnRoute(language);
+  const isCashierReturn = returnRoute === roleToRoute('cashier');
+  const handleReturn = () => {
+    // Re-read session state in case it changed while the callback was open.
+    navigate(getReturnRoute(language));
   };
 
   const handleContactSupport = () => {
@@ -138,10 +158,6 @@ const PaymentCancel = () => {
                 <Typography variant="body2" color="textSecondary">{t('misc.pc_nomer_platezha')}</Typography>
                 <Typography variant="h6">#{paymentId}</Typography>
               </div>
-              <div style={detailItemStyle}>
-                <Typography variant="body2" color="textSecondary">{t('misc.pc_vremya_otmeny')}</Typography>
-                <Typography variant="body1">{new Date().toLocaleString('ru-RU')}</Typography>
-              </div>
             </div>
           </CardContent>
         </Card>
@@ -177,9 +193,14 @@ const PaymentCancel = () => {
             Доступные действия
           </Typography>
           <div style={actionGridStyle}>
-            <Button onClick={handleCashierPayment}>{t('misc.pc_k_oplate_v_kasse')}</Button>
+            <Button onClick={handleReturn}>
+              {!isCashierReturn && <HomeIcon style={{ marginRight: 8 }} aria-hidden="true" />}
+              {t(isCashierReturn ? 'nav.cashier' : 'misc.ps_go_home')}
+            </Button>
             <Button variant="outline" onClick={handleContactSupport}><SupportIcon style={{ marginRight: 8 }} />{t('misc.pc_svyazatsya_v_telegram')}</Button>
-            <Button variant="outline" onClick={() => navigate('/')}><HomeIcon style={{ marginRight: 8 }} />{t('misc.pc_na_glavnuyu')}</Button>
+            {isCashierReturn &&
+              <Button variant="outline" onClick={() => navigate(language === 'ru' ? '/ru' : '/')}><HomeIcon style={{ marginRight: 8 }} aria-hidden="true" />{t('misc.ps_go_home')}</Button>
+            }
           </div>
         </CardContent>
       </Card>

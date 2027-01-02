@@ -20,6 +20,11 @@ if (-not $source.Contains($rootAssignment)) {
     throw 'Production root assignment changed. Refusing to execute the launcher.'
 }
 $source = $source.Replace($rootAssignment, '$Repo = $env:UVICORN_PROBE_ROOT')
+$source = $source.Replace('C:\ProgramData\FinalClinicDelivery\pending.json',
+    (Join-Path $env:UVICORN_PROBE_ROOT 'pending.json'))
+if ($env:UVICORN_PROBE_SCENARIO -eq 'interlocked') {
+    [IO.File]::WriteAllText((Join-Path $env:UVICORN_PROBE_ROOT 'pending.json'), '{}')
+}
 $env:ComSpec = 'Invoke-UvicornProbe'
 
 if ($env:UVICORN_PROBE_SCENARIO -eq 'git-unavailable') {
@@ -58,6 +63,7 @@ exit $LASTEXITCODE
     "scenario",
     [
         "clean-main",
+        "interlocked",
         "pinned-launch",
         "uppercase-launch",
         "short-launch",
@@ -161,6 +167,10 @@ def test_launcher_verifies_revision_and_still_boots_without_git_proof(
         check=False,
     )
     output = outcome.stdout + outcome.stderr
+    if scenario == "interlocked":
+        assert outcome.returncode != 0 and "Automatic delivery unresolved" in output
+        assert "launch_matches" not in output
+        return
     assert "c" * 32 not in output
     if launch:
         assert launch.strip() not in output

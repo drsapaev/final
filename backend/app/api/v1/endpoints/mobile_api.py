@@ -12,6 +12,7 @@ import json
 import logging
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from fastapi.responses import JSONResponse
@@ -43,6 +44,7 @@ from app.schemas.mobile import (
     MobileBookAppointmentRequest,
     MobileLoginRequest,
     MobileLoginResponse,
+    MobilePushTestResponse,
     MobileQuickStats,
     PatientProfileOut,
 )
@@ -85,6 +87,7 @@ def _get_mobile_notification_rows(
     patient_id: int | None,
     limit: int,
     offset: int,
+    delivery_id: UUID | None = None,
 ) -> list[dict]:
     """Fetch notifications via the canonical notification platform.
 
@@ -99,17 +102,11 @@ def _get_mobile_notification_rows(
         return []
 
     platform = get_notification_platform_service(db)
-    result = platform.get_inbox(
-        current_user=user,
-        status="all",
-        limit=limit,
-    )
-    # NOTIF-REAUDIT-28 P0-1: get_inbox returns "items" key, not "deliveries".
-    # Раньше всегда возвращался пустой список — мобильное приложение не
-    # показывало уведомления.
-    items = result.get("items", [])
-    # Apply offset manually since get_inbox uses cursor-based pagination
-    return items[offset : offset + limit] if items else []
+    if delivery_id is not None:
+        return platform.lookup_inbox_delivery(current_user=user, delivery_id=str(delivery_id))
+    return platform.get_inbox(
+        current_user=user, status="all", limit=limit, offset=offset
+    )["items"]
 
 
 _MOBILE_LOGIN_ERROR = {
@@ -611,14 +608,16 @@ async def book_mobile_appointment(
             if doctor.user is not None:
                 doctor_name = doctor.user.full_name or doctor.user.username or "Врач"
 
-        # Отправляем уведомление
-        # Используем notification_sender_service
+        # Booking has already committed. Keep its result independent of
+        # provider availability, while recording failures for operators.
         try:
-            await notification_sender_service.send_appointment_confirmation(
+            outcomes = await notification_sender_service.send_appointment_confirmation(
                 db, appointment.id
             )
-        except Exception:
-            pass  # Don't fail booking if notification fails
+            if not outcomes or not any(outcomes.values()):
+                logger.warning("No successful appointment notification channel")
+        except Exception as exc:
+            logger.warning("Appointment notification failed (%s)", type(exc).__name__)
 
         return AppointmentUpcomingOut(
             id=appointment.id,
@@ -829,6 +828,7 @@ def get_mobile_notifications(
     db: Session = Depends(get_db),
     limit: int = Query(50, ge=1, le=100),
     offset: int = Query(0, ge=0),
+    delivery_id: UUID | None = None,
 ):
     """История уведомлений для мобильного приложения"""
     try:
@@ -839,6 +839,7 @@ def get_mobile_notifications(
             patient_id=patient.id if patient else None,
             limit=limit,
             offset=offset,
+            delivery_id=delivery_id,
         )
 
         return [
@@ -899,33 +900,34 @@ def mobile_health_check():
     }
 
 
-@router.post("/notifications/test-push", response_model=dict[str, Any])
+@router.post("/notifications/test-push", response_model=MobilePushTestResponse)
 async def test_push_notification(
     current_user=Depends(get_current_user), db: Session = Depends(get_db)
 ):
     """Тестирование push-уведомлений"""
     try:
-        # Отправляем тестовое уведомление
-        success = await notification_sender_service.send_push(
+        from app.services.notifications_pkg._channels import PushOutcome
+
+        outcome = PushOutcome()
+        await notification_sender_service.send_push(
             user_id=current_user.id,
             title="Тестовое уведомление",
             message="Это тестовое push-уведомление от мобильного API",
             data={"test": "true", "timestamp": datetime.now(UTC).isoformat()},
             db=db,
+            outcome=outcome,
         )
-
-        if success:
-            return {
-                "status": "success",
-                "message": "Тестовое уведомление отправлено",
-                "timestamp": datetime.now(UTC).isoformat(),
-            }
-        else:
-            return {
-                "status": "error",
-                "message": "Не удалось отправить тестовое уведомление",
-                "timestamp": datetime.now(UTC).isoformat(),
-            }
+        accepted = outcome.fcm_status == "accepted"
+        return {
+            "status": "success" if accepted else "error",
+            "message": (
+                "FCM принял тестовое уведомление" if accepted
+                else "Отправка тестового уведомления через FCM не подтверждена"
+            ),
+            "inbox_saved": outcome.inbox_saved,
+            "fcm_status": outcome.fcm_status,
+            "timestamp": datetime.now(UTC).isoformat(),
+        }
 
     except Exception as exc:
         log_endpoint_error("app/api/v1/endpoints/mobile_api.py", exc)

@@ -1,6 +1,6 @@
 fastapi>=0.121,<0.164
-opentelemetry-api>=1.44,<1.46  # FastAPI 0.162 uses the pre-1.46 logger API.
-uvicorn[standard]>=0.29,<0.55
+opentelemetry-api>=1.44,<=1.46.2,!=1.46.0.*,!=1.46.1.*  # Keep old logger API range; 1.46.2 restores positional and legacy keyword compatibility.
+uvicorn[standard]>=0.29,<0.59
 pydantic>=2.7,<2.15
 pydantic-settings>=2.14.1,<2.17
 SQLAlchemy[asyncio]>=2.0,<2.2
@@ -15,7 +15,7 @@ cryptography>=50.0,<51.0  # F-009: AES encryption for encryption_service.py
 email-validator>=2.0,<3.0  # email validation for schemas/user_management.py
 starlette>=0.40,<1.4  # directly imported in middleware/* (also transitive via FastAPI)
 reportlab>=4.0,<5.2
-qrcode[pil]>=7.4,<8.3
+qrcode[pil]>=7.4,<8.4
 pydantic[email]>=2.7,<2.15  # email validator extra (pins email-validator transitively)
 # pyotp removed — code uses custom TOTP implementation (see services/two_factor_service.py)
 requests>=2.34.2,<3.0

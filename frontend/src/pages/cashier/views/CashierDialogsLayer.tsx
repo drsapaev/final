@@ -74,7 +74,7 @@ interface CashierDialogsLayerProps extends CashierRefundFormProps {
   processPayment: ProcessCashPayment;
   recovery?: UncertainPayment;
   receiptConfirmed?: (attempt: UncertainPayment) => void;
-  paymentWidget: ModalLike;
+  paymentWidget: ModalLike & { isAnimating: boolean };
   handlePaymentSuccess: (paymentData: unknown) => void;
   handlePaymentError: (error: unknown) => void;
   handlePaymentCancel: () => void;
@@ -231,7 +231,9 @@ const CashierDialogsLayer = ({
             </Alert>
           }
 
-          {paymentWidget.selectedItem &&
+          {/* Retire the active payment observer at logical close, before the
+              300ms dialog-shell animation finishes. */}
+          {paymentWidget.isAnimating && paymentWidget.selectedItem &&
           <PaymentWidget
             visitId={canCreateDirectCashierPayment(paymentWidget.selectedItem as unknown as Appointment) ? resolveSingleCashierVisitId(paymentWidget.selectedItem as unknown as Appointment) : null}
             amount={Number((paymentWidget.selectedItem as unknown as Appointment).remaining_amount || (paymentWidget.selectedItem as unknown as Appointment).total_amount || (paymentWidget.selectedItem as unknown as Appointment).cost || 0)}

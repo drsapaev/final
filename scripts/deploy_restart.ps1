@@ -31,6 +31,9 @@
       -RestartRuntime  restart the CURRENTLY DEPLOYED runtime only — no git
                        fetch/pull/mutation, no migrations. This is the only
                        mode a watchdog may call (it must never deploy).
+      -AutomaticFrom   internal, requires -Deploy and -ExpectedRevision. The
+                       installed poller owns admission and the recovery lock.
+                       Pause writers, stop, back up, then advance main.
       -CheckOnly       fetch origin and run the checkout guards only.
 
 .EXAMPLE
@@ -45,7 +48,9 @@ param(
     [switch]$Deploy,
     [switch]$SkipMigrations,
     [ValidatePattern('\A[0-9a-fA-F]{40}\z')]
-    [string]$ExpectedRevision
+    [string]$ExpectedRevision,
+    [ValidatePattern('\A[0-9a-f]{40}\z')]
+    [string]$AutomaticFrom
 )
 
 $ErrorActionPreference = 'Stop'
@@ -54,6 +59,7 @@ $MainTree = 'C:\final'
 $Port = 18000
 $HealthTimeoutSec = 90
 $MutexName = 'Global\FinalClinicProductionRestart'
+$delivery = 'C:\ProgramData\FinalClinicDelivery'
 
 function Fail {
     param([string] $Message)
@@ -68,6 +74,55 @@ function Get-LoopbackListenerPid {
     }
 }
 
+function Assert-ManagedListener {
+    $listener = Get-LoopbackListenerPid
+    if (!$listener) { Fail 'One managed listener is required for automatic delivery.' }
+    $process = Get-CimInstance Win32_Process -Filter "ProcessId=$listener" -ErrorAction Stop
+    if (!$process -or $process.Name -ine 'python.exe' -or
+        $process.CommandLine -cnotmatch '(?:^|\s)-m\s+app\.windows_server\s*$') {
+        Fail 'Refusing to stop an unidentified process.'
+    }
+    return $listener
+}
+
+function Set-DeliveryPhase([string]$Phase) {
+    [IO.File]::WriteAllText((Join-Path $delivery 'last-phase.txt'), $Phase)
+}
+
+function Invoke-DeliveryStep([string]$Phase) {
+    Set-DeliveryPhase $Phase
+    $runner = Join-Path $delivery 'windows_release.py'
+    $site = Join-Path $MainTree 'ops\windows\release_site.ps1'
+    $global:LASTEXITCODE = -1
+    $previous = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = 'Continue'
+        if ($Phase -in 'arm', 'finish') {
+            & $python -I -B $runner "--$Phase" $AutomaticFrom $deployRevision *> $null
+        } else {
+            & powershell.exe -NoProfile -NonInteractive -File $site -Phase $Phase -Previous $AutomaticFrom -Revision $deployRevision *> $null
+        }
+        $result = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $previous
+    }
+    if ($result -ne 0) { Fail "Automatic delivery held at $Phase." }
+}
+
+function Sync-SelectedRevision {
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    & git merge --ff-only $deployRevision 2>&1 | Out-Null
+    $mergeExit = $LASTEXITCODE
+    $ErrorActionPreference = $prevEap
+    if ($mergeExit -ne 0) { Fail 'Cannot fast-forward main. Resolve manually.' }
+    $selected = (& git rev-parse --verify HEAD)
+    if ($LASTEXITCODE -ne 0 -or $selected -cne $deployRevision) { Fail 'Fast-forward missed the selected revision.' }
+    $changes = @(& git status --porcelain --untracked-files=all)
+    if ($LASTEXITCODE -ne 0 -or $changes.Count) { Fail 'Checkout changed during fast-forward.' }
+    Write-Host "deploy_restart: main fast-forwarded to $deployRevision."
+}
+
 # --- Mode resolution ----------------------------------------------------------
 $modeCount = @($CheckOnly, $RestartRuntime, $Deploy | Where-Object { $_ }).Count
 if ($modeCount -gt 1) {
@@ -78,6 +133,9 @@ if (-not $CheckOnly -and -not $RestartRuntime -and -not $Deploy) {
 }
 if ($ExpectedRevision -and -not $Deploy) {
     Fail '-ExpectedRevision applies only to -Deploy.'
+}
+if ($AutomaticFrom -and (!$Deploy -or !$ExpectedRevision -or $SkipMigrations -or $AutomaticFrom -eq $ExpectedRevision)) {
+    Fail 'Automatic delivery requires two distinct pins and migrations.'
 }
 
 # --- Mutex: serialize deploy/restart/watchdog on this host --------------------
@@ -114,6 +172,13 @@ function Release-DeployMutex {
 try {
     Acquire-DeployMutex
 
+    # The durable interlock survives a crash or a reboot. Never clear it on
+    # an error, including an uncertain result after the API has started.
+    $pending = Join-Path $delivery 'pending.json'
+    if (!$CheckOnly -and (Test-Path -LiteralPath $pending -ErrorAction Stop)) {
+        Fail 'Unresolved automatic release. Inspect the host before restarting.'
+    }
+
     Set-Location -LiteralPath $MainTree
 
     # --- Guard 1: main tree is on main (ENFORCED FOR EVERY MODE) -------------
@@ -133,12 +198,9 @@ try {
     # legacy scratch) do not appear in porcelain and do not interfere.
     # We never move or delete foreign files automatically.
     if (-not $RestartRuntime) {
-        $dirty = @(& git status --porcelain)
-        if ($dirty.Count -gt 0) {
-            Fail ("main tree is not clean - refusing to deploy. Entries: " +
-                  ($dirty -join '; ') +
-                  " . Move session scratch into your worktree or extend " +
-                  ".gitignore deliberately; never auto-delete foreign files.")
+        $dirty = @(& git status --porcelain --untracked-files=all)
+        if ($LASTEXITCODE -ne 0 -or $dirty.Count -gt 0) {
+            Fail 'Main tree is not clean or git status failed.'
         }
     }
 
@@ -155,17 +217,10 @@ try {
         if ($ExpectedRevision -and $ExpectedRevision -ine $deployRevision) {
             Fail "fetched main is $deployRevision, expected $ExpectedRevision. No fast-forward or restart performed."
         }
-        if ($local -cne $deployRevision) {
-            # EAP=Continue around native 2>&1: with EAP='Stop' the first
-            # stderr line of git becomes a terminating NativeCommandError.
-            $prevEap = $ErrorActionPreference
-            $ErrorActionPreference = 'Continue'
-            & git merge --ff-only $deployRevision 2>&1 | Out-Null
-            $ErrorActionPreference = $prevEap
-            if ($LASTEXITCODE -ne 0) { Fail "fast-forward to origin/main failed - resolve (untracked collisions, divergence) manually. This script never loops." }
-            $local = (& git rev-parse --verify HEAD)
-            if ($LASTEXITCODE -ne 0 -or $local -cne $deployRevision) { Fail 'fast-forward did not reach the selected revision.' }
-            Write-Host "deploy_restart: main fast-forwarded to $deployRevision."
+        if ($AutomaticFrom) {
+            if ($local -cne $AutomaticFrom) { Fail 'Automatic baseline changed.' }
+        } elseif ($local -cne $deployRevision) {
+            Sync-SelectedRevision
         }
     }
     elseif ($CheckOnly) {
@@ -217,6 +272,14 @@ try {
         Write-Host 'deploy_restart: Alembic preflight passed.'
     }
 
+    if ($AutomaticFrom) {
+        $managed = Assert-ManagedListener
+        Invoke-DeliveryStep 'arm'
+        if (!(Test-Path -LiteralPath $pending -PathType Leaf -ErrorAction Stop)) { Fail 'Missing interlock.' }
+        Invoke-DeliveryStep 'Pause'
+        if ((Assert-ManagedListener) -ne $managed) { Fail 'Listener changed before stop.' }
+        Set-DeliveryPhase 'Stop'
+    }
     # --- Stop current uvicorn -------------------------------------------------
     # Remember the OLD listener pid: if the kill fails (e.g. an elevated
     # process vs a non-elevated shell) and the same pid still answers the
@@ -227,6 +290,7 @@ try {
     $conn = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue |
         Select-Object -First 1
     $oldPid = $null
+    if ($AutomaticFrom -and (!$conn -or $conn.OwningProcess -ne $managed)) { Fail 'Listener changed.' }
     if ($conn) {
         $oldPid = $conn.OwningProcess
         Write-Host "deploy_restart: stopping uvicorn pid=$oldPid."
@@ -241,6 +305,13 @@ try {
         Write-Host 'deploy_restart: no listener on port; starting fresh.'
     }
 
+    if ($AutomaticFrom) {
+        Invoke-DeliveryStep 'Backup'
+        Set-DeliveryPhase 'Sync'
+        $liveHead = (& git rev-parse --verify HEAD)
+        if ($LASTEXITCODE -ne 0 -or $liveHead -cne $AutomaticFrom) { Fail 'Checkout moved.' }
+        Sync-SelectedRevision
+    }
     # --- Database migrations: Deploy only --------------------------------------
     # Applied while the OLD runtime is stopped and the NEW one has not
     # started: production code and schema never disagree in service. A
@@ -256,7 +327,19 @@ try {
         try {
             # Keep native stderr separate so INFO lines are not PowerShell
             # errors and a failed process launch still terminates the deploy.
-            & $python @alembicArgs upgrade head
+            $global:LASTEXITCODE = -1
+            if ($AutomaticFrom) {
+                Set-DeliveryPhase 'Migrate'
+                $prior = $ErrorActionPreference
+                try {
+                    $ErrorActionPreference = 'Continue'
+                    & $python @alembicArgs upgrade head *> $null
+                } finally {
+                    $ErrorActionPreference = $prior
+                }
+            } else {
+                & $python @alembicArgs upgrade head
+            }
             if ($LASTEXITCODE -ne 0) {
                 Fail 'alembic upgrade head failed - resolve manually, then re-run deploy. The runtime was not restarted.'
             }
@@ -272,6 +355,7 @@ try {
     $verifyFrontend = $runMigrations -and $ExpectedRevision
     $launcherArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $launcher)
     if ($verifyFrontend) {
+        if ($AutomaticFrom) { Set-DeliveryPhase 'Launch' }
         # A later restart at the same commit cannot inherit this launch.
         $frontendLaunchId = [guid]::NewGuid().ToString('N')
         $launcherArgs += @('-FrontendLaunchId', $frontendLaunchId)
@@ -329,6 +413,11 @@ try {
             }
             Write-Host "deploy_restart: verified revision $deployRevision."
         }
+        if ($AutomaticFrom) {
+            if ((Assert-ManagedListener) -ne $listenerPid) { Fail 'Unexpected new listener.' }
+            Invoke-DeliveryStep 'Resume'
+            Set-DeliveryPhase 'Verify'
+        }
         # Keep the deploy mutex while the isolated helper verifies the DB
         # head and both API origins for this exact revision. Never retry a
         # failed attestation by restarting an already healthy backend.
@@ -353,6 +442,7 @@ try {
                 $verified = $false
             }
             if (-not $verified) { Fail 'API running, frontend promotion held.' }
+            if ($AutomaticFrom) { Invoke-DeliveryStep 'finish' }
             Write-Host "deploy_restart: frontend readiness verified for $deployRevision."
         }
         Write-Host "deploy_restart: healthy (db=$($health.db)) on port $Port (listener pid=$listenerPid)."

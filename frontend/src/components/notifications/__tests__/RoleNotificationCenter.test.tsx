@@ -12,7 +12,16 @@ vi.mock('../../../contexts/NotificationCenterContext', () => ({
 }));
 
 vi.mock('../../../stores/auth', () => ({
+  subscribe: (listener: (state: { token: string }) => void) => {
+    listener({ token: 'synthetic' });
+    return () => {};
+  },
   getProfile: getProfileMock
+}));
+
+vi.mock('../../../api/client', () => ({
+  api: { get: async () => ({ data: await getProfileMock() }) },
+  getAuthSessionGeneration: () => 1
 }));
 
 vi.mock('../../../utils/logger', () => ({
@@ -35,6 +44,7 @@ vi.mock('../NotificationInbox', () => ({
   default: () => <div data-testid="notification-inbox" />
 }));
 
+import GlobalNotificationCenter from '../GlobalNotificationCenter';
 import RoleNotificationCenter from '../RoleNotificationCenter';
 
 describe('RoleNotificationCenter', () => {
@@ -74,6 +84,16 @@ describe('RoleNotificationCenter', () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
 
     expect(loadNotifications).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['role', 'global'])('lets the server infer specialty for the %s doctor panel', async (kind) => {
+    getProfileMock.mockResolvedValueOnce({ id: 77, role: 'Doctor' });
+    render(kind === 'role' ? <RoleNotificationCenter userRole="doctor" /> : <GlobalNotificationCenter />);
+    await waitFor(() => expect(loadNotifications).toHaveBeenCalledTimes(1));
+    expect(loadNotifications.mock.calls[0][0]).toEqual({
+      recipient_id: 77, status: 'all', limit: 50,
+      ...(kind === 'role' ? { recipient_type: 'doctor' } : {}),
+    });
   });
 
   it('skips history load when the auth profile is unavailable', async () => {

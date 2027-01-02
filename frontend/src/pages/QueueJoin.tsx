@@ -2582,19 +2582,22 @@ const QueueJoin = () => {
               <span className="qj-info-value">{queueInfo?.department_name}</span>
             </div>
 
-            <div className="qj-info-row-accent">
-              <div className="flex items-center">
-                <Calendar style={{ width: '18px', height: '18px', color: 'var(--mac-accent-blue)', marginRight: 'var(--mac-spacing-2)' }} />
-                <span className="qj-info-label-accent">{t('misc.qj_label_appointment_day')}</span>
+            {queueInfo?.target_date && (
+              <div className="qj-info-row-accent">
+                <div className="flex items-center">
+                  <Calendar style={{ width: '18px', height: '18px', color: 'var(--mac-accent-blue)', marginRight: 'var(--mac-spacing-2)' }} />
+                  <span className="qj-info-label-accent">{t('misc.qj_label_appointment_day')}</span>
+                </div>
+                <span style={{ fontSize: 'var(--mac-font-size-base)', fontWeight: 'var(--mac-font-weight-semibold)', color: 'var(--mac-accent-blue)' }}>
+                  {new Date(queueInfo.target_date).toLocaleDateString('ru-RU', {
+                    timeZone: 'UTC', // target_date is a civil date, not a timestamp
+                    year: 'numeric',
+                    month: 'long',
+                    day: 'numeric'
+                  })}
+                </span>
               </div>
-              <span style={{ fontSize: 'var(--mac-font-size-base)', fontWeight: 'var(--mac-font-weight-semibold)', color: 'var(--mac-accent-blue)' }}>
-                {queueInfo?.target_date ? new Date(queueInfo.target_date).toLocaleDateString('ru-RU', {
-                  year: 'numeric',
-                  month: 'long',
-                  day: 'numeric'
-                }) : t('misc.qj_today')}
-              </span>
-            </div>
+            )}
           </div>
 
           <div className="qj-hint">
@@ -2946,6 +2949,7 @@ const QueueJoin = () => {
                   lineHeight: '1.4'
                 }}>
                   {t('misc.qj_appointment_day_value', { date: new Date(queueInfo.target_date).toLocaleDateString('ru-RU', {
+                    timeZone: 'UTC', // target_date is a civil date, not a timestamp
                     day: 'numeric',
                     month: 'long',
                     year: 'numeric'

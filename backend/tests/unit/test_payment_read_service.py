@@ -12,6 +12,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.models.audit import AuditLog
 from app.models.clinic import ClinicSettings
 from app.models.payment import Payment
+from app.models.visit import VisitService
 from app.services.payment_providers.base import PaymentResult
 from app.services.payment_providers.click import ClickProvider
 from app.services.payment_read_service import PaymentReadDomainError, PaymentReadService
@@ -407,6 +408,155 @@ class TestPaymentReadService:
             [f"Примечание: {note}"] if show_note else []
         )
         assert payment.note == note
+
+
+    def test_pdf_receipts_for_partial_payments_keep_individual_amounts(
+        self, db_session, test_visit, test_service, monkeypatch,
+    ):
+        """Each receipt records its own collection, not the visit or paid-to-date total."""
+        from reportlab.pdfgen import canvas
+
+        # The standard fixture is an isolated temporary SQLite database.
+        assert db_session.get_bind().dialect.name == "sqlite"
+        test_visit.status = "open"
+        line = VisitService(
+            visit_id=test_visit.id,
+            service_id=test_service.id,
+            name="SYNTHETIC receipt service",
+            qty=2,
+            price=Decimal("50000.00"),
+            currency="UZS",
+        )
+        first = Payment(
+            visit_id=test_visit.id, amount=Decimal("30000.25"), currency="UZS",
+            method="cash", status="paid", receipt_no="SYNTHETIC-PARTIAL-1",
+        )
+        second = Payment(
+            visit_id=test_visit.id, amount=Decimal("20000.75"), currency="UZS",
+            method="cash", status="paid", receipt_no="SYNTHETIC-PARTIAL-2",
+        )
+        db_session.add_all([line, first, second])
+        db_session.commit()
+        visit_id, first_id, second_id = test_visit.id, first.id, second.id
+        db_session.expire_all()
+        visit_lines = db_session.scalars(
+            select(VisitService).where(VisitService.visit_id == visit_id)
+        ).all()
+        payments = db_session.scalars(
+            select(Payment).where(Payment.visit_id == visit_id).order_by(Payment.id)
+        ).all()
+        assert first_id != second_id
+        assert sum(item.price * item.qty for item in visit_lines) == Decimal("100000.00")
+        assert sum(item.amount for item in payments) == Decimal("50001.00")
+        assert [item.amount for item in payments] == [Decimal("30000.25"), Decimal("20000.75")]
+
+        provider = Mock(side_effect=AssertionError("stored receipt must not call a provider"))
+        service = PaymentReadService(db_session, provider)
+        lines = []
+        original_draw = canvas.Canvas.drawString
+
+        def record_draw(instance, x, y, text, *args, **kwargs):
+            lines.append(text)
+            return original_draw(instance, x, y, text, *args, **kwargs)
+
+        monkeypatch.setattr(canvas.Canvas, "drawString", record_draw)
+        for payment_id, receipt_no, expected in [
+            (first_id, "SYNTHETIC-PARTIAL-1", "30 000.25"),
+            (second_id, "SYNTHETIC-PARTIAL-2", "20 000.75"),
+        ]:
+            lines.clear()
+            pdf_bytes = service.build_receipt_pdf(payment_id=payment_id)
+            assert pdf_bytes.startswith(b"%PDF") and len(pdf_bytes) > 500
+            assert [text for text in lines if text.startswith("Сумма: ")] == [
+                f"Сумма: {expected} UZS"
+            ]
+            assert [text for text in lines if text.startswith("Номер чека: ")] == [
+                f"Номер чека: {receipt_no}"
+            ]
+            assert f"Визит ID: {visit_id}" in lines
+            assert "Сумма: 100 000.00 UZS" not in lines
+            assert "Сумма: 50 001.00 UZS" not in lines
+            content = service.build_receipt_content(payment_id=payment_id)
+            assert [text for text in content.splitlines() if text.startswith("Сумма: ")] == [
+                f"Сумма: {expected} UZS"
+            ]
+            assert f"Номер платежа: {payment_id}" in content
+        assert provider.mock_calls == []
+
+    def test_receipt_keeps_recorded_amount_and_currency_after_catalog_change(
+        self, db_session, test_visit, test_service, monkeypatch,
+    ):
+        """Changing a catalog entry cannot reprice an already recorded receipt."""
+        from reportlab.pdfgen import canvas
+
+        # The existing test fixture creates an isolated temporary SQLite file.
+        assert db_session.get_bind().dialect.name == "sqlite"
+        test_visit.status = "open"
+        test_service.price = Decimal("25000.00")
+        test_service.currency = "UZS"
+        line = VisitService(
+            visit_id=test_visit.id, service_id=test_service.id,
+            name="SYNTHETIC catalog receipt", qty=2,
+            price=Decimal("25000.00"), currency="UZS",
+        )
+        payment = Payment(
+            visit_id=test_visit.id, amount=Decimal("12345.67"), currency="UZS",
+            method="cash", status="paid", receipt_no="SYNTHETIC-CATALOG-RECEIPT",
+        )
+        db_session.add_all([line, payment])
+        db_session.commit()
+        visit_id, line_id, payment_id = test_visit.id, line.id, payment.id
+        db_session.expire_all()
+
+        provider = Mock(side_effect=AssertionError("stored receipt must not call a provider"))
+        service = PaymentReadService(db_session, provider)
+        rendered_lines = []
+        original_draw = canvas.Canvas.drawString
+
+        def record_draw(instance, x, y, text, *args, **kwargs):
+            rendered_lines.append(text)
+            return original_draw(instance, x, y, text, *args, **kwargs)
+
+        monkeypatch.setattr(canvas.Canvas, "drawString", record_draw)
+
+        def render_receipt():
+            rendered_lines.clear()
+            pdf = service.build_receipt_pdf(payment_id=payment_id)
+            assert pdf.startswith(b"%PDF") and len(pdf) > 500
+            assert [text for text in rendered_lines if text.startswith("Сумма: ")] == [
+                "Сумма: 12 345.67 UZS"
+            ]
+            assert "Номер чека: SYNTHETIC-CATALOG-RECEIPT" in rendered_lines
+            assert f"Визит ID: {visit_id}" in rendered_lines
+            content = service.build_receipt_content(payment_id=payment_id)
+            assert [text for text in content.splitlines() if text.startswith("Сумма: ")] == [
+                "Сумма: 12 345.67 UZS"
+            ]
+            assert f"Номер платежа: {payment_id}" in content
+            return list(rendered_lines), content
+
+        before = render_receipt()
+        # This is a synthetic catalog edit, not a request to update a real
+        # service, and deliberately does not call catalog or payment commands.
+        test_service.price = Decimal("40.00")
+        test_service.currency = "USD"
+        db_session.commit()
+        db_session.expire_all()
+        assert (test_service.price, test_service.currency) == (Decimal("40.00"), "USD")
+        fixed_line = db_session.get(VisitService, line_id)
+        fixed_payment = db_session.get(Payment, payment_id)
+        assert (fixed_line.price, fixed_line.qty, fixed_line.currency) == (
+            Decimal("25000.00"), 2, "UZS"
+        )
+        assert (fixed_payment.amount, fixed_payment.currency) == (
+            Decimal("12345.67"), "UZS"
+        )
+
+        after = render_receipt()
+        assert after == before
+        assert "Сумма: 40.00 USD" not in rendered_lines
+        assert "Сумма: 50 000.00 UZS" not in rendered_lines
+        assert provider.mock_calls == []
 
     @pytest.mark.parametrize("currency,label", [
         ("USD", "USD"), ("UZS", "UZS"), (None, "валюта не указана"), ("usd", "валюта не указана"),

@@ -8,18 +8,21 @@ import { MESSAGE_EVENT_TYPES } from '../../constants/messagingContract';
 
 const {
   authMock,
+  generationMock,
   messagesApiMock,
   pushNotificationsMock,
   loggerMock,
   tokenManagerMock,
   runtimeMock,
 } = vi.hoisted(() => {
+  const generationMock = vi.fn(() => 1);
+  type SyntheticAuth = { profile: { id: number; username: string; full_name: string }; token: string };
   const authMock = {
     getState: vi.fn(() => ({
       profile: { id: 1, username: 'alice', full_name: 'Alice Demo' },
       token: 'token-1',
     })),
-    subscribe: vi.fn(() => () => {}),
+    subscribe: vi.fn((_listener: (state: SyntheticAuth) => void) => () => {}),
   };
 
   const messagesApiMock = {
@@ -55,6 +58,7 @@ const {
 
   return {
     authMock,
+    generationMock,
     messagesApiMock,
     pushNotificationsMock,
     loggerMock,
@@ -68,6 +72,8 @@ vi.mock('../../stores/auth', () => ({
 }));
 
 vi.mock('../../api/messages', () => messagesApiMock);
+
+vi.mock('../../api/client', () => ({ getAuthSessionGeneration: generationMock }));
 
 vi.mock('../../services/pushNotifications', () => ({
   pushNotifications: pushNotificationsMock,
@@ -202,6 +208,7 @@ function useChatTyped(): ChatContextValue {
 }
 
 function ChatHarness({ openChat = true }: { openChat?: boolean }) {
+  const { isConnected, typingUsers, onlineUsers } = useChat();
   const {
     messages,
     unreadCount,
@@ -222,6 +229,9 @@ function ChatHarness({ openChat = true }: { openChat?: boolean }) {
     <div>
       <div data-testid="active-conversation">{String(activeConversation ?? '')}</div>
       <div data-testid="chat-open">{String(isChatOpen)}</div>
+      <div data-testid="chat-connected">{String(isConnected)}</div>
+      <div data-testid="typing-count">{Object.keys(typingUsers).length}</div>
+      <div data-testid="online-count">{Object.keys(onlineUsers).length}</div>
       <div data-testid="unread-count">{String(unreadCount)}</div>
       <div data-testid="message-count">{String(messages.length)}</div>
       <div data-testid="latest-message-read">{String(latestMessage?.is_read ?? false)}</div>
@@ -244,6 +254,8 @@ describe('ChatContext', () => {
   beforeEach(() => {
     MockWebSocket.instances = [];
     vi.clearAllMocks();
+    generationMock.mockReturnValue(1);
+    tokenManagerMock.getAccessToken.mockReturnValue('token-1');
     global.WebSocket = MockWebSocket as unknown as typeof WebSocket;
     Object.defineProperty(window, 'WebSocket', {
       writable: true,
@@ -287,6 +299,141 @@ describe('ChatContext', () => {
     view.unmount();
     await vi.advanceTimersByTimeAsync(70_000);
     expect(MockWebSocket.instances).toHaveLength(2);
+  });
+
+  it('ignores a retired socket close without changing the current connection or its renewed retry', async () => {
+    const random = vi.spyOn(Math, 'random').mockReturnValue(0);
+    const view = renderChat();
+    await waitFor(() => expect(MockWebSocket.instances).toHaveLength(1));
+    vi.useFakeTimers();
+    const reject = async (socket: MockWebSocketInstance, code: number) => {
+      await act(async () => {
+        socket.readyState = MockWebSocket.CLOSED;
+        socket.onclose?.({ code });
+      });
+    };
+    const advance = async (ms: number) => { await act(async () => { await vi.advanceTimersByTimeAsync(ms); }); };
+    try {
+      const old = MockWebSocket.instances[0];
+      await act(async () => old.triggerOpen());
+      const archivedClose = old.onclose;
+      await reject(old, 1006);
+      await advance(1_000);
+      expect(MockWebSocket.instances).toHaveLength(2);
+      const current = MockWebSocket.instances[1];
+      await act(async () => current.triggerOpen());
+      expect(screen.getByTestId('chat-connected')).toHaveTextContent('true');
+      // Defensive replay of the obsolete callback. The original close has
+      // already completed; native WebSocket normally emits just one event.
+      await act(async () => archivedClose?.({ code: 4008 }));
+      expect.soft(screen.getByTestId('chat-connected')).toHaveTextContent('true');
+      tokenManagerMock.getAccessToken.mockReturnValue('synthetic-renewed');
+      await reject(current, 4001);
+      await reject(current, 4001);
+      await advance(999);
+      expect(MockWebSocket.instances).toHaveLength(2);
+      await advance(1);
+      expect(MockWebSocket.instances).toHaveLength(3);
+      const renewed = MockWebSocket.instances[2];
+      await act(async () => renewed.triggerOpen());
+      expect(renewed.send).toHaveBeenCalledWith(expect.stringContaining('"token":"synthetic-renewed"'));
+      expect(screen.getByTestId('chat-connected')).toHaveTextContent('true');
+      await advance(70_000);
+      expect(MockWebSocket.instances).toHaveLength(3);
+    } finally {
+      tokenManagerMock.getAccessToken.mockReturnValue('token-1');
+      view.unmount();
+      random.mockRestore();
+    }
+  });
+
+  it('clears only connection state when switching accounts on the same private route before the new socket opens', async () => {
+    const view = renderChat();
+    await waitFor(() => expect(MockWebSocket.instances).toHaveLength(1));
+    vi.useFakeTimers();
+    try {
+      const old = MockWebSocket.instances[0];
+      const archivedClose = old.onclose;
+      await act(async () => {
+        old.triggerOpen();
+        old.triggerMessage({ type: MESSAGE_EVENT_TYPES.TYPING, sender_id: 2, is_typing: true, contract_version: '2026-03' });
+        old.triggerMessage({ type: MESSAGE_EVENT_TYPES.ONLINE_STATUS, users: { '2': true }, contract_version: '2026-03' });
+      });
+      expect(screen.getByTestId('chat-connected')).toHaveTextContent('true');
+      expect(screen.getByTestId('typing-count')).toHaveTextContent('1');
+      expect(screen.getByTestId('online-count')).toHaveTextContent('1');
+      const publish = authMock.subscribe.mock.calls[0]?.[0];
+      expect(publish).toBeTypeOf('function');
+      await act(async () => {
+        generationMock.mockReturnValue(2);
+        tokenManagerMock.getAccessToken.mockReturnValue('synthetic-account-b');
+        publish?.({ profile: { id: 3, username: 'bob', full_name: 'Bob Demo' }, token: 'synthetic-account-b' });
+      });
+      expect(MockWebSocket.instances).toHaveLength(2);
+      const current = MockWebSocket.instances[1];
+      expect(current.readyState).toBe(MockWebSocket.CONNECTING);
+      expect.soft(screen.getByTestId('chat-connected')).toHaveTextContent('false');
+      expect.soft(screen.getByTestId('typing-count')).toHaveTextContent('0');
+      expect.soft(screen.getByTestId('online-count')).toHaveTextContent('0');
+      expect(screen.getByTestId('active-conversation')).toHaveTextContent('2');
+      expect(screen.getByTestId('chat-open')).toHaveTextContent('true');
+      await act(async () => archivedClose?.({ code: 4008 }));
+      expect.soft(screen.getByTestId('chat-connected')).toHaveTextContent('false');
+      await act(async () => current.triggerOpen());
+      expect(current.send).toHaveBeenCalledWith(expect.stringContaining('"token":"synthetic-account-b"'));
+      expect(screen.getByTestId('chat-connected')).toHaveTextContent('true');
+      await act(async () => archivedClose?.({ code: 4008 }));
+      expect(screen.getByTestId('chat-connected')).toHaveTextContent('true');
+      await act(async () => { await vi.advanceTimersByTimeAsync(70_000); });
+      expect(MockWebSocket.instances).toHaveLength(2);
+    } finally {
+      view.unmount();
+      generationMock.mockReturnValue(1);
+      tokenManagerMock.getAccessToken.mockReturnValue('token-1');
+    }
+  });
+
+  it('releases the previous CONNECTING socket when the account changes before its delayed open', async () => {
+    const view = renderChat();
+    await waitFor(() => expect(MockWebSocket.instances).toHaveLength(1));
+    vi.useFakeTimers();
+    try {
+      const old = MockWebSocket.instances[0];
+      expect(old.readyState).toBe(MockWebSocket.CONNECTING);
+      expect(old.send).not.toHaveBeenCalled();
+      const archivedClose = old.onclose;
+      const publish = authMock.subscribe.mock.calls[0]?.[0];
+      expect(publish).toBeTypeOf('function');
+      await act(async () => {
+        generationMock.mockReturnValue(2);
+        tokenManagerMock.getAccessToken.mockReturnValue('synthetic-account-b');
+        publish?.({ profile: { id: 3, username: 'bob', full_name: 'Bob Demo' }, token: 'synthetic-account-b' });
+      });
+      // No delayed open/close from A has happened. B must get its own socket now.
+      expect(MockWebSocket.instances).toHaveLength(2);
+      const current = MockWebSocket.instances[1];
+      expect(current.readyState).toBe(MockWebSocket.CONNECTING);
+      expect(screen.getByTestId('chat-connected')).toHaveTextContent('false');
+      await act(async () => current.triggerOpen());
+      expect(current.send).toHaveBeenCalledWith(expect.stringContaining('"token":"synthetic-account-b"'));
+      expect(screen.getByTestId('chat-connected')).toHaveTextContent('true');
+      // The cleanup-installed handler must close only A, without sending its
+      // old auth frame or disrupting B. Replay the archived close defensively.
+      await act(async () => old.triggerOpen());
+      expect(old.close).toHaveBeenCalledTimes(1);
+      expect(old.send).not.toHaveBeenCalled();
+      expect(current.close).not.toHaveBeenCalled();
+      await act(async () => archivedClose?.({ code: 4008 }));
+      expect(screen.getByTestId('chat-connected')).toHaveTextContent('true');
+      await act(async () => { await vi.advanceTimersByTimeAsync(70_000); });
+      expect(MockWebSocket.instances).toHaveLength(2);
+      expect(current.close).not.toHaveBeenCalled();
+      expect(screen.getByTestId('chat-connected')).toHaveTextContent('true');
+    } finally {
+      view.unmount();
+      generationMock.mockReturnValue(1);
+      tokenManagerMock.getAccessToken.mockReturnValue('token-1');
+    }
   });
 
   it('hydrates the inbox immediately after auth is available, before websocket open', async () => {

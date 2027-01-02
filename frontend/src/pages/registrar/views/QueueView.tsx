@@ -91,6 +91,7 @@ const QueueView = React.memo(({
           <ModernQueueManager
             mode="registrar"
             selectedDate={searchParams.get('date') || clinicDay || getLocalDateString()}
+            clinicQrUsesServerDay={!searchParams.get('date')}
             selectedDoctor={searchParams.get('doctor') ?? searchParams.get('doctor_id') ?? ''}
             searchQuery={searchParams.get('q') || ''}
             onQueueUpdate={() => { void loadAppointments(); }}

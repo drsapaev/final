@@ -289,9 +289,7 @@ def test_registrar_batch_characterization_mixed_specialist_batch_reuses_one_and_
     assert payload["success"] is True
     assert len(payload["entries"]) == 2
 
-    entries_by_specialist = {
-        item["specialist_id"]: item for item in payload["entries"]
-    }
+    entries_by_specialist = {item["specialist_id"]: item for item in payload["entries"]}
     assert entries_by_specialist[test_doctor.id]["number"] == 7
 
     patient_entries = (
@@ -302,7 +300,9 @@ def test_registrar_batch_characterization_mixed_specialist_batch_reuses_one_and_
     )
     assert len(patient_entries) == 2
 
-    created_entry = next(entry for entry in patient_entries if entry.id != existing_entry.id)
+    created_entry = next(
+        entry for entry in patient_entries if entry.id != existing_entry.id
+    )
     assert created_entry.source == "desk"
     assert created_entry.status == "waiting"
     assert entries_by_specialist[second_doctor.id]["number"] == created_entry.number
