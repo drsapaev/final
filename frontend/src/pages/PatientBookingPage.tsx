@@ -823,12 +823,12 @@ export default function PatientBookingPage() {
         });
         delivery = { ...attempt, rawBody, recoveryRecord: record };
       }
+      // A prepared server record may outlive the login that started it.
+      // Never dispatch its submission from a replacement patient session.
+      if (!sessionIsCurrent()) return;
       mutationStarted = true;
       await submitPatientPublicBookingAttemptRecovery(record, sessionGeneration);
-      if (!sessionIsCurrent()) {
-        setRecovery('session-changed');
-        return;
-      }
+      if (!sessionIsCurrent()) return;
       // A failed cleanup is safe: the next page load replays the same stored
       // bytes and idempotency key, then attempts cleanup again.
       try {
@@ -851,11 +851,14 @@ export default function PatientBookingPage() {
         : attempt.kind === 'resubmit' ? 'requestResubmitted' : 'requestSent');
       setNoticeKey(null);
     } catch (requestError) {
+      // The old outcome is owned by the original login, not by the current
+      // patient's recovery read or error presentation.
+      if (!sessionIsCurrent()) return;
       if (!mutationStarted || !record) {
         // The preparation request may have committed even when its response
         // was lost. Look up the server-owned record before allowing a new key.
         const current = await loadCurrentRecovery();
-        if (current) return;
+        if (!sessionIsCurrent() || current) return;
         const code = getPublicBookingErrorCode(requestError);
         setErrorKey(code ? getErrorMessageKey(code) : 'requestFailed');
         return;
@@ -863,9 +866,7 @@ export default function PatientBookingPage() {
       // A throttled replay may still be hiding the response to the first send.
       const rateLimited = Boolean(attempt.recoveryRecord)
         && isPublicBookingRateLimited(requestError);
-      if (!sessionIsCurrent()) {
-        setRecovery('session-changed');
-      } else if (attempt.kind === 'resubmit'
+      if (attempt.kind === 'resubmit'
         && getPublicBookingErrorCode(requestError) === 'idempotency_reconciliation_required') {
         // Resubmissions cannot replay a stored success. Keep the server record intact.
         setRecovery('reconcile-resubmit');

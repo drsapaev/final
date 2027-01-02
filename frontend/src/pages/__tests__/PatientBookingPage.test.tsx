@@ -1221,6 +1221,118 @@ describe('PatientBookingPage', () => {
     expect(mockedCreateRecovery).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { stage: 'prepare', outcome: 'resolved' },
+    { stage: 'prepare', outcome: 'rejected' },
+    { stage: 'submit', outcome: 'resolved' },
+    { stage: 'submit', outcome: 'rejected' },
+  ] as const)('keeps B recovery when old A $stage is $outcome before cleanup', async ({ stage, outcome }) => {
+    const date = todayInTashkent();
+    const recordA = {
+      id: 'synthetic-recovery-a', operation: 'create_request', request_id: null,
+      idempotency_key: 'key-a', request_body: JSON.stringify({ service_slug: 'cardiology', doctor_slug: 'doctor-one',
+        appointment_date: date, appointment_time: '10:00', expected_settings_version: 1 }),
+      expires_at: new Date(Date.now() + 900_000).toISOString(),
+    } as const;
+    const recordB = { ...recordA, id: 'synthetic-recovery-b', idempotency_key: 'key-b' };
+    let finishPreparation!: (value: NonNullable<Awaited<ReturnType<typeof getPatientPublicBookingAttemptRecovery>>>) => void;
+    let failPreparation!: (error: unknown) => void;
+    const preparation = new Promise<NonNullable<Awaited<ReturnType<typeof getPatientPublicBookingAttemptRecovery>>>>((resolve, reject) => { finishPreparation = resolve; failPreparation = reject; });
+    let finishSubmission!: () => void;
+    let failSubmission!: (error: unknown) => void;
+    const submission = new Promise<void>((resolve, reject) => { finishSubmission = resolve; failSubmission = reject; });
+    if (stage === 'prepare') {
+      mockedCreateRecovery.mockReturnValueOnce(preparation);
+      renderPage();
+      await chooseSlot();
+      fireEvent.click(screen.getByRole('button', { name: 'Отправить заявку' }));
+      await waitFor(() => expect(mockedCreateRecovery).toHaveBeenCalledTimes(1));
+    } else {
+      mockedGetRecovery.mockResolvedValueOnce(recordA);
+      mockedSubmitRecovery.mockReturnValueOnce(submission);
+      renderPage();
+      fireEvent.click(await screen.findByRole('button', { name: 'Повторить ту же отправку' }));
+      await waitFor(() => expect(mockedSubmitRecovery).toHaveBeenCalledExactlyOnceWith(recordA, 1));
+    }
+    const priorReadCount = mockedGetRecovery.mock.calls.length;
+    mockedAuthSessionGeneration.mockReturnValue(2);
+    mockedAuthState.mockReturnValue({ token: 'synthetic-other-patient', profile: { role: 'Patient' } } as never);
+    mockedGetRecovery.mockResolvedValue(recordB);
+    await act(async () => { window.dispatchEvent(new Event('authStateChanged')); });
+    await waitFor(() => expect(mockedGetRecovery).toHaveBeenCalledWith(2));
+    await act(async () => {
+      if (stage === 'prepare') {
+        if (outcome === 'resolved') {
+          // The mocked response carries precisely the original create request bytes.
+          const original = mockedCreateRecovery.mock.calls[0][0];
+          finishPreparation({
+            ...recordA, idempotency_key: original.idempotencyKey,
+            request_body: original.requestBody,
+          });
+        } else failPreparation({ isAxiosError: true, request: {} });
+      } else if (outcome === 'resolved') finishSubmission();
+      else failSubmission({ isAxiosError: true, request: {} });
+    });
+    expect(mockedGetRecovery).toHaveBeenCalledTimes(priorReadCount + 1);
+    expect(mockedSubmitRecovery).toHaveBeenCalledTimes(stage === 'submit' ? 1 : 0);
+    expect(mockedResolveRecovery).not.toHaveBeenCalled();
+    expect(screen.queryByRole('heading', { name: /Заявка отправлена регистратору/ })).not.toBeInTheDocument();
+    const retry = await screen.findByRole('button', { name: 'Повторить ту же отправку' });
+    expect(retry).toBeEnabled();
+    fireEvent.click(retry);
+    await waitFor(() => expect(mockedSubmitRecovery).toHaveBeenLastCalledWith(recordB, 2));
+    expect(mockedCreateRecovery).toHaveBeenCalledTimes(stage === 'prepare' ? 1 : 0);
+    expect(mockedResolveRecovery).not.toHaveBeenCalledWith(recordA.id, 1);
+  });
+
+  it('does not transfer a stale failed preparation error to a new patient without a pending attempt', async () => {
+    let failPreparation!: (error: unknown) => void;
+    mockedCreateRecovery.mockReturnValueOnce(new Promise((_resolve, reject) => { failPreparation = reject; }));
+    renderPage();
+    await chooseSlot();
+    fireEvent.click(screen.getByRole('button', { name: 'Отправить заявку' }));
+    await waitFor(() => expect(mockedCreateRecovery).toHaveBeenCalledTimes(1));
+    const priorReadCount = mockedGetRecovery.mock.calls.length;
+    mockedAuthSessionGeneration.mockReturnValue(2);
+    mockedAuthState.mockReturnValue({ token: 'synthetic-other-patient', profile: { role: 'Patient' } } as never);
+    mockedGetRecovery.mockResolvedValue(null);
+    await act(async () => { window.dispatchEvent(new Event('authStateChanged')); });
+    await waitFor(() => expect(mockedGetRecovery).toHaveBeenCalledWith(2));
+    await act(async () => { failPreparation({ isAxiosError: true, request: {} }); });
+    expect(mockedGetRecovery).toHaveBeenCalledTimes(priorReadCount + 1);
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.getByLabelText('Услуга')).toBeEnabled();
+    expect(mockedCreateRecovery).toHaveBeenCalledTimes(1);
+    expect(mockedSubmitRecovery).not.toHaveBeenCalled();
+    expect(mockedResolveRecovery).not.toHaveBeenCalled();
+  });
+
+  it('preserves same-owner recovery of a lost preparation response and the original serialized key', async () => {
+    let stored: Awaited<ReturnType<typeof getPatientPublicBookingAttemptRecovery>> = null;
+    mockedCreateRecovery.mockImplementationOnce(async (input) => {
+      stored = {
+        id: 'synthetic-prepared-a', operation: input.operation, request_id: input.requestId ?? null,
+        idempotency_key: input.idempotencyKey, request_body: input.requestBody,
+        expires_at: new Date(Date.now() + 900_000).toISOString(),
+      };
+      mockedGetRecovery.mockResolvedValue(stored);
+      throw { isAxiosError: true, request: {} };
+    });
+    renderPage();
+    await chooseSlot();
+    fireEvent.click(screen.getByRole('button', { name: 'Отправить заявку' }));
+    const retry = await screen.findByRole('button', { name: 'Повторить ту же отправку' });
+    expect(retry).toBeEnabled();
+    expect(mockedGetRecovery).toHaveBeenCalledTimes(2);
+    expect(mockedCreateRecovery).toHaveBeenCalledTimes(1);
+    expect(mockedSubmitRecovery).not.toHaveBeenCalled();
+    fireEvent.click(retry);
+    await screen.findByRole('heading', { name: /Заявка отправлена регистратору/ });
+    expect(stored).not.toBeNull();
+    expect(mockedSubmitRecovery).toHaveBeenCalledExactlyOnceWith(stored, 1);
+    expect(mockedCreateRecovery).toHaveBeenCalledTimes(1);
+  });
+
   describe('server recovery deadline', () => {
     beforeEach(() => { vi.useFakeTimers(); });
     afterEach(() => { vi.useRealTimers(); });
