@@ -360,7 +360,9 @@ export default function NotificationInbox({ userRole, notificationRole, onClose 
   React.useLayoutEffect(() => {
     const trigger = document.querySelector<HTMLElement>('[data-inbox-trigger]');
     const escape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
+      // A dirty-leave guard owns Escape even while its save is pending
+      // and intentionally cannot be cancelled. Keep its opener mounted.
+      if (event.key === 'Escape' && !leaveGuardOpen) {
         closeAndRestore();
       }
     };
