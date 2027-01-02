@@ -119,7 +119,7 @@ const CashierPanel = () => {
 
   // ✅ УЛУЧШЕНИЕ: Универсальные хуки вместо дублированных состояний
   const paymentModal = useModal();
-  const paymentWidget = useModal();
+  const paymentWidget = useModal(false, 'first');
 
   // PR-UI-14-4: business-action handlers + hotkeys + anti-double-click guard
   // moved verbatim to ./cashier/useCashierActions (13-5 deps-object precedent).

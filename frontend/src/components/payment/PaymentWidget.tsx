@@ -3,7 +3,7 @@
  * Поддерживает провайдеры: Click, Payme, Kaspi
  */
 
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useLayoutEffect, useCallback, useRef } from 'react';
 import {
   Box,
   Badge,
@@ -178,6 +178,12 @@ const PaymentWidget = ({
   // CURRENT epoch may release the guard, consume the budget or clear the
   // interval — a superseded session's continuation is fully inert.
   const pollingSessionRef = useRef(0);
+  // A request belongs to this particular mounted widget, not its parent dialog.
+  const mountedLifetimeRef = useRef<symbol | null>(null);
+  // The automatic poll and a manual status check may settle together.
+  // Claim the paid callback synchronously for this payment before notifying
+  // the parent; another payment in this mounted widget keeps its own claim.
+  const notifiedPaidStatusIdsRef = useRef(new Set<string>());
 
   // Иконки провайдеров — UX Audit #4 regression fix: brand colors в CSS-классах.
   const providerIcons = {
@@ -264,9 +270,12 @@ const PaymentWidget = ({
     loadProviders();
   }, [loadProviders]);
 
-  // HIGH #7: cleanup polling on unmount.
-  useEffect(() => {
+  // Invalidate already-sent observations synchronously when the parent unmounts us.
+  useLayoutEffect(() => {
+    mountedLifetimeRef.current = Symbol();
     return () => {
+      mountedLifetimeRef.current = null;
+      pollingSessionRef.current += 1;
       if (pollingRef.current) {
         clearInterval(pollingRef.current);
         pollingRef.current = null;
@@ -379,6 +388,8 @@ const PaymentWidget = ({
 
   // Инициализация платежа
   const initializePayment = async () => {
+    const lifetime = mountedLifetimeRef.current;
+    if (lifetime === null) return;
     // CSH-FE-038: truthiness alone is not enough — the selected code must
     // actually be offered by the CURRENT provider list, otherwise a stale
     // selection could POST a provider/currency pair the list never offered.
@@ -439,6 +450,11 @@ const PaymentWidget = ({
       });
 
       const response = await apiClient.post(endpoint, paymentRequest);
+      // Closing the parent retires this widget before the dialog shell stops
+      // animating. A late init response must not open a provider window or
+      // start tracking for that retired observer. The server result remains
+      // authoritative; this does not cancel or retry the request.
+      if (mountedLifetimeRef.current !== lifetime) return;
 
       if (response.data?.success) {
         const nextPaymentData: PaymentData = {
@@ -459,6 +475,7 @@ const PaymentWidget = ({
             const confirmResponse = await apiClient.post(
               `/cashier/payments/${response.data.payment_id}/confirm`
             );
+            if (mountedLifetimeRef.current !== lifetime) return;
 
             const confirmedPaymentData: PaymentData = {
               ...nextPaymentData,
@@ -501,6 +518,7 @@ const PaymentWidget = ({
         );
       }
     } catch (err) {
+      if (mountedLifetimeRef.current !== lifetime) return;
       logger.error('Ошибка инициализации платежа:', err);
       const errorMessage = getErrorMessage(err, t('payment.pay_widg_process_error'));
       setError(errorMessage);
@@ -510,7 +528,7 @@ const PaymentWidget = ({
         onError(errorMessage);
       }
     } finally {
-      setLoading(false);
+      if (mountedLifetimeRef.current === lifetime) setLoading(false);
     }
   };
 
@@ -519,6 +537,8 @@ const PaymentWidget = ({
   // errored) so the polling-budget branch can tell whether the last
   // observation was terminal before applying the monitoring-timeout state.
   const checkPaymentStatus = async (): Promise<string | null> => {
+    const lifetime = mountedLifetimeRef.current;
+    if (lifetime === null) return null;
     // CSH-FE-029: polling reads the CURRENT payment data from the ref —
     // the interval's closure cannot go stale.
     const currentPaymentData = paymentDataRef.current;
@@ -532,6 +552,7 @@ const PaymentWidget = ({
     try {
       const response = await apiClient.get(`/payments/${paymentId}`);
 
+      if (mountedLifetimeRef.current !== lifetime) return null;
       if (paymentDataRef.current?.payment_id !== paymentId) {
         // The payment session changed while this GET was in flight.
         return null;
@@ -551,11 +572,15 @@ const PaymentWidget = ({
         );
 
         if (nextStatus === 'paid' && onSuccess) {
-          onSuccess({
-            ...currentPaymentData,
-            ...(response.data as Record<string, unknown>),
-            status: response.data.status
-          });
+          const notificationId = String(paymentId);
+          if (!notifiedPaidStatusIdsRef.current.has(notificationId)) {
+            notifiedPaidStatusIdsRef.current.add(notificationId);
+            onSuccess({
+              ...currentPaymentData,
+              ...(response.data as Record<string, unknown>),
+              status: response.data.status
+            });
+          }
         }
         return nextStatus;
       }
