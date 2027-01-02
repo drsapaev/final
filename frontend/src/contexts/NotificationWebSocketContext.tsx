@@ -446,7 +446,7 @@ export function NotificationWebSocketProvider({ children }: NotificationWebSocke
 
   (connectRef as MutableRefObject<typeof connect | null>).current = connect;
 
-  // Keep the existing per-route connection lifecycle; also retire it on a login boundary.
+  // Keep one connection for a protected login; retire it at public-route or session boundaries.
   useEffect(() => {
     activeRouteGeneration.current = authGeneration;
     shouldReconnect.current = !isPublicRoute && hasAccessToken;
@@ -491,7 +491,7 @@ export function NotificationWebSocketProvider({ children }: NotificationWebSocke
       }
       closeSocketSafely(ws.current, 'Unmount');
     };
-  }, [closeSocketSafely, connect, location.pathname, isPublicRoute, hasAccessToken, authGeneration]);
+  }, [closeSocketSafely, connect, isPublicRoute, hasAccessToken, authGeneration]);
 
   // audit/phase-4, BS-20: memoize the value so its identity is stable
   // between socket changes. Consumers re-render only when wsState actually
