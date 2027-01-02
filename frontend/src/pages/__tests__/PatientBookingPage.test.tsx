@@ -223,6 +223,50 @@ describe('PatientBookingPage', () => {
     expect(screen.getByText(/не резервирует время/i)).toBeInTheDocument();
   });
 
+  it.each([
+    { mode: 'registrar_request', locale: 'ru', russian: 'Заявка отправлена регистратору. Это ещё не подтверждённая запись.', uzbek: 'So‘rov registratorga yuborildi. Bu hali tasdiqlangan qabul emas.' },
+    { mode: 'registrar_request', locale: 'uz-Latn', russian: 'Заявка отправлена регистратору. Это ещё не подтверждённая запись.', uzbek: 'So‘rov registratorga yuborildi. Bu hali tasdiqlangan qabul emas.' },
+    { mode: 'confirmed_appointment', locale: 'ru', russian: 'Запись подтверждена.', uzbek: 'Qabul tasdiqlandi.' },
+    { mode: 'confirmed_appointment', locale: 'uz-Latn', russian: 'Запись подтверждена.', uzbek: 'Qabul tasdiqlandi.' },
+    { mode: 'resubmit', locale: 'ru', russian: 'Новое время отправлено регистратору в рамках вашей прежней заявки.', uzbek: 'Yangi vaqt avvalgi so‘rovingiz doirasida registratorga yuborildi.' },
+    { mode: 'resubmit', locale: 'uz-Latn', russian: 'Новое время отправлено регистратору в рамках вашей прежней заявки.', uzbek: 'Yangi vaqt avvalgi so‘rovingiz doirasida registratorga yuborildi.' },
+  ] as const)('localizes a completed $mode after changing from $locale without another submission', async ({ mode, locale, russian, uzbek }) => {
+    const ru = locale === 'ru';
+    const before = ru ? russian : uzbek;
+    const after = ru ? uzbek : russian;
+    const requestId = '3d7bdb53-c26e-46ed-81ec-9e7bdebd12ab';
+    if (mode === 'confirmed_appointment') mockedOptions.mockResolvedValue({ ...OPTIONS, mode } as never);
+    renderPage(ru ? '/ru/booking' : '/booking', mode === 'resubmit' ? {
+      publicBookingResubmit: {
+        requestId, expectedVersion: 4, serviceSlug: 'cardiology', doctorSlug: 'doctor-one',
+      },
+    } : undefined);
+    if (mode === 'resubmit') {
+      fireEvent.change(await screen.findByLabelText(ru ? 'Дата' : 'Sana'), { target: { value: todayInTashkent() } });
+      fireEvent.click(await screen.findByLabelText('09:00'));
+    } else {
+      await chooseSlot(locale);
+    }
+    const submit = mode === 'confirmed_appointment' ? (ru ? 'Подтвердить запись' : 'Yozilishni tasdiqlash')
+      : mode === 'resubmit' ? (ru ? 'Отправить новое время' : 'Yangi vaqtni yuborish')
+      : (ru ? 'Отправить заявку' : 'So‘rov yuborish');
+    fireEvent.click(screen.getByRole('button', { name: submit }));
+    await screen.findByRole('heading', { name: before, exact: true });
+    expect(mockedSubmitRecovery).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole('link', { name: ru ? 'O‘zbekcha' : 'Русский', exact: true }));
+    await screen.findByRole('heading', { name: after, exact: true });
+    expect(screen.queryAllByText(before, { exact: true })).toHaveLength(0);
+    expect(document.documentElement).toHaveAttribute('lang', ru ? 'uz-Latn' : 'ru');
+    expect(screen.getByTestId('current-path')).toHaveTextContent(ru ? '/booking' : '/ru/booking');
+    expect(screen.queryByRole('button', { name: submit })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(ru ? 'Xizmat' : 'Услуга')).not.toBeInTheDocument();
+    expect(mockedSubmitRecovery).toHaveBeenCalledTimes(1);
+    expect(mockedCreateRequest).toHaveBeenCalledTimes(mode === 'registrar_request' ? 1 : 0);
+    expect(mockedCreateAppointment).toHaveBeenCalledTimes(mode === 'confirmed_appointment' ? 1 : 0);
+    expect(mockedResubmitRequest).toHaveBeenCalledTimes(mode === 'resubmit' ? 1 : 0);
+  });
+
   it('persists the exact serialized request before sending the mutation', async () => {
     const order: string[] = [];
     mockedCreateRecovery.mockImplementationOnce(async (input) => {

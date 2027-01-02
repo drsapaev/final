@@ -429,7 +429,12 @@ export default function PatientBookingPage() {
   const [notice, setNotice] = useState('');
   const [completed, setCompleted] = useState(false);
   const [completedAsAppointment, setCompletedAsAppointment] = useState(false);
-  const [completionMessage, setCompletionMessage] = useState('');
+  // Store the definitive outcome, not the language active when it arrived.
+  const [completionMessageKey, setCompletionMessageKey] = useState<
+    'appointmentCreated' | 'requestResubmitted' | 'requestSent' | null
+  >(null);
+  const completionMessage = completionMessageKey ? copy[completionMessageKey] : '';
+  const visibleNotice = completed ? completionMessage : notice;
   const [needsPolicyReview, setNeedsPolicyReview] = useState(false);
   const [policyAcknowledgedVersion, setPolicyAcknowledgedVersion] = useState<number | null>(null);
   const [recovery, setRecovery] = useState<PatientBookingRecovery | null>(null);
@@ -746,11 +751,10 @@ export default function PatientBookingPage() {
       setCompleted(true);
       const isConfirmedAppointment = attempt.kind === 'confirmed';
       setCompletedAsAppointment(isConfirmedAppointment);
-      const successMessage = isConfirmedAppointment
-        ? copy.appointmentCreated
-        : attempt.kind === 'resubmit' ? copy.requestResubmitted : copy.requestSent;
-      setCompletionMessage(successMessage);
-      setNotice(successMessage);
+      setCompletionMessageKey(isConfirmedAppointment
+        ? 'appointmentCreated'
+        : attempt.kind === 'resubmit' ? 'requestResubmitted' : 'requestSent');
+      setNotice('');
     } catch (requestError) {
       if (!mutationStarted || !record) {
         // The preparation request may have committed even when its response
@@ -1088,8 +1092,8 @@ export default function PatientBookingPage() {
           </p>
         )}
 
-        {!recovery && notice && !(needsPolicyReview && notice === copy.policyChanged)
-          ? <p role="status" aria-live="polite" className="public-site__empty">{notice}</p>
+        {!recovery && visibleNotice && !(needsPolicyReview && visibleNotice === copy.policyChanged)
+          ? <p role="status" aria-live="polite" className="public-site__empty">{visibleNotice}</p>
           : null}
         {showBookingAvailabilityStatus && error ? <p role="alert" className="public-site__empty">{error}</p> : null}
 
