@@ -231,3 +231,63 @@ describe('preserves distinct physical ticket identities through the worklist pri
       .toEqual([['7', '207'], ['7', '207']]);
   });
 });
+
+
+describe('explicitly unknown worklist cabinet must not become a destination', () => {
+  const day = '2027-01-01';
+  const entry = {
+    id: 1901, record_kind: 'online_queue', visit_id: 501, patient_id: 730,
+    daily_queue_id: 901, queue_entry_id: 1901, queue_owner_kind: 'resource',
+    queue_owner_id: 81, number: 7, record_date: day, queue_cabinet: null,
+    queue_tag: 'synthetic', queue_name: 'Synthetic resource', status: 'waiting',
+    patient_name: 'SYNTHETIC', can_print_ticket: true,
+  };
+  const bucket = { queue_id: 1, queue_resource_id: 81, resource_cabinet: '999', cabinet: '999' };
+  const adapt = (value: Record<string, unknown>, queue: Record<string, unknown> = bucket) => {
+    const row = adaptQueueEntry(value, queue, { date: day }, day, 'Unknown');
+    if (!row) throw new Error('Expected synthetic issued row');
+    return row;
+  };
+
+  it('preserves explicit null on resource row and child instead of a known bucket room', () => {
+    const row = adapt(entry);
+    expect(row).toMatchObject({ queue_cabinet: null, queue_numbers: [{ queue_cabinet: null }] });
+    expect(resolvePanelTicketPayloads(row)).toEqual([
+      expect.objectContaining({ queue_number: '7', cabinet: null }),
+    ]);
+  });
+
+  it('does not borrow the enclosing wrapper or doctor room when the canonical child says null', () => {
+    const row = adapt({ queue_cabinet: '998', data: { ...entry, queue_owner_kind: 'doctor' } },
+      { specialists: [{ id: 81, cabinet: '997' }] });
+    expect(row.queue_cabinet).toBeNull();
+    expect(resolvePanelTicketPayloads(row)[0].cabinet).toBeNull();
+    const { queue_cabinet: _omitted, ...nested } = entry;
+    expect(adapt({ queue_cabinet: null, data: nested }).queue_cabinet).toBeNull();
+  });
+
+  it('retains the existing real cabinet and the legacy fallback only when omitted', () => {
+    const real = adapt({ ...entry, queue_cabinet: '207' });
+    expect(resolvePanelTicketPayloads(real)[0].cabinet).toBe('207');
+    const { queue_cabinet: _omitted, ...legacy } = entry;
+    const fallback = adapt(legacy);
+    expect(fallback.queue_cabinet).toBe('999');
+    expect(resolvePanelTicketPayloads(fallback)[0].cabinet).toBe('999');
+  });
+
+  it('does not render a stale alias from direct and nested payloads with canonical null', () => {
+    const row = { ...entry, effective_cabinet: '998', cabinet: '999', doctor_cabinet: '997' };
+    expect(buildPanelTicketPayload(row).cabinet).toBeNull();
+    expect(resolvePanelTicketPayloads({ ...row, queue_numbers: [{ ...entry, cabinet: '999' }] })[0].cabinet).toBeNull();
+    expect(buildPanelTicketPayload(row, { cabinet: '205' }).cabinet).toBe('205');
+  });
+
+  it('keeps the separate physical ticket room when the other ticket has an unknown room', () => {
+    const first = adapt(entry);
+    const second = adapt({ ...entry, id: 1902, queue_entry_id: 1902,
+      daily_queue_id: 902, queue_cabinet: '207' });
+    const [aggregate] = aggregatePatientsForAllDepartments([first, second]);
+    expect(resolvePanelTicketPayloads(aggregate).map(({ queue_number, cabinet }) => [queue_number, cabinet]))
+      .toEqual([['7', null], ['7', '207']]);
+  });
+});

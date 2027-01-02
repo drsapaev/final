@@ -428,14 +428,22 @@ function resolveServicePriceForTicket(row: Record<string, unknown>, source: Reco
 }
 
 function resolveTicketCabinet(row: Record<string, unknown>, source: Record<string, unknown> | null = null, overrides: Record<string, unknown> = {}): unknown {
-  return getFirstDefined(
-    overrides.cabinet,
+  const override = getFirstDefined(overrides.cabinet);
+  if (override !== null) return override;
+  // A canonical null must not borrow an old alias or the aggregate room.
+  // Keep the existing non-null legacy priority and explicit print override.
+  if (source?.queue_cabinet === null) return null;
+  const sourceCabinet = getFirstDefined(
     source?.cabinet,
     source?.cabinet_number,
     source?.effective_cabinet,
     source?.queue_cabinet,
     source?.room,
-    source?.doctor_cabinet,
+    source?.doctor_cabinet
+  );
+  if (sourceCabinet !== null) return sourceCabinet;
+  if (row?.queue_cabinet === null) return null;
+  return getFirstDefined(
     row?.effective_cabinet,
     row?.queue_cabinet,
     row?.cabinet_number,
