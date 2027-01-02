@@ -1,7 +1,7 @@
 
 import { useTranslation } from '../../i18n/useTranslation';
 import { ChevronDown, ChevronRight, Edit, Link2, MoreHorizontal, RefreshCw, Search, Stethoscope, Trash2 } from 'lucide-react';
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 
 import AdminSpecialtyCatalog from './AdminSpecialtyCatalog';
 import DoctorModal from './DoctorModal';
@@ -72,6 +72,7 @@ const AdminDoctors = () => {
   const {
     doctors,
     availableUsers,
+    availableUsersLoading,
     loading,
     error,
     searchTerm,
@@ -89,6 +90,22 @@ const AdminDoctors = () => {
     refreshAvailableUsers,
   } = useDoctors();
   const doctorModal = useModal();
+  const doctorOpeningRef = useRef(0);
+  const [doctorOpening, setDoctorOpening] = useState(0);
+
+  // Save and dismissal belong to an opening, not the doctor's ID.
+  // Reopening even the same doctor creates a new form and callback owner.
+  const openDoctorModal = (doctor: Doctor | null) => {
+    const opening = ++doctorOpeningRef.current;
+    setDoctorOpening(opening);
+    doctorModal.openModal(doctor as unknown as null);
+  };
+
+  const closeDoctorModal = () => {
+    if (doctorOpeningRef.current !== doctorOpening) return;
+    doctorOpeningRef.current += 1;
+    doctorModal.closeModal();
+  };
 
   // Recovery/migration action ("Link existing user") lives under
   // ⋯ / Дополнительно — normal doctor creation moved to the Users module
@@ -123,13 +140,15 @@ const AdminDoctors = () => {
   const filtersActive = Boolean(searchTerm || filterSpecialization || filterDepartment || filterStatus);
 
   const handleCreateDoctor = () => {
-    void refreshAvailableUsers();
-    doctorModal.openModal(null);
+    // The hook logs failed reads and clears the current options. Keep the
+    // selected binding intact and avoid an unhandled background rejection.
+    void Promise.resolve(refreshAvailableUsers()).catch(() => undefined);
+    openDoctorModal(null);
   };
 
   const handleEditDoctor = (doctor: Doctor) => {
-    void refreshAvailableUsers(doctor?.id);
-    doctorModal.openModal(doctor as unknown as null);
+    void Promise.resolve(refreshAvailableUsers(doctor?.id)).catch(() => undefined);
+    openDoctorModal(doctor);
   };
 
   const handleDeleteDoctor = async (doctor: Doctor) => {
@@ -158,6 +177,7 @@ const AdminDoctors = () => {
   };
 
   const handleSaveDoctor = async (doctorData: Partial<Doctor>) => {
+    const opening = doctorOpening;
     doctorModal.setModalLoading(true);
     try {
       const selectedItem = doctorModal.selectedItem as Doctor | null;
@@ -166,12 +186,14 @@ const AdminDoctors = () => {
       } else {
         await createDoctor(doctorData);
       }
-      doctorModal.closeModal();
+      // DoctorModal closes through the opening-bound onClose after success.
     } catch (saveError) {
       logger.error('Ошибка сохранения врача:', saveError);
       throw saveError;
     } finally {
-      doctorModal.setModalLoading(false);
+      if (doctorOpeningRef.current === opening) {
+        doctorModal.setModalLoading(false);
+      }
     }
   };
 
@@ -428,11 +450,13 @@ const AdminDoctors = () => {
       </Card>
 
       <DoctorModal
+        key={doctorOpening}
         isOpen={doctorModal.isOpen}
-        onClose={doctorModal.closeModal}
+        onClose={closeDoctorModal}
         doctor={doctorModal.selectedItem as unknown as null}
         onSave={handleSaveDoctor}
         availableUsers={availableUsers as never[]}
+        availableUsersLoading={availableUsersLoading}
         loading={doctorModal.loading}
         departments={departmentOptions.filter((d) => d.value) as never[]}
       />

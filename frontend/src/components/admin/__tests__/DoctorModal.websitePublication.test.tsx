@@ -1,11 +1,31 @@
 import '@testing-library/jest-dom';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { ThemeProvider } from '@/contexts/ThemeContext';
 import DoctorModal from '../DoctorModal';
+import AdminDoctors from '../AdminDoctors';
 import { api } from '@/api/client';
+
+const doctorAdminFixture = vi.hoisted(() => ({
+  updateDoctor: vi.fn(),
+  doctors: [
+    { id: 54, user_id: 88, specialty: 'dentistry', active: true, experience_years: 4,
+      user: { id: 88, full_name: 'SYNTHETIC Website Doctor', role: 'Doctor', is_active: true } },
+    { id: 55, user_id: 89, specialty: 'dentistry', active: true, experience_years: 9,
+      user: { id: 89, full_name: 'SYNTHETIC Other Website Doctor', role: 'Doctor', is_active: true } },
+  ],
+}));
+
+vi.mock('../../../hooks/useDoctors', () => ({
+  default: () => ({ doctors: doctorAdminFixture.doctors, availableUsers: [], loading: false,
+    error: null, searchTerm: '', filterSpecialization: '', filterDepartment: '', filterStatus: '',
+    setSearchTerm: vi.fn(), setFilterSpecialization: vi.fn(), setFilterDepartment: vi.fn(), setFilterStatus: vi.fn(),
+    createDoctor: vi.fn(), updateDoctor: doctorAdminFixture.updateDoctor, deleteDoctor: vi.fn(),
+    refresh: vi.fn(), refreshAvailableUsers: vi.fn(),
+  }),
+}));
 
 const doctorWebsiteContent = vi.hoisted(() => ({
   id: 54,
@@ -304,5 +324,120 @@ describe('DoctorModal website publication editor', () => {
     await waitFor(() => expect(bioRu()).toHaveValue('SYNTHETIC doctor B updated biography'));
     expect(bioUz()).toHaveValue('SYNTHETIC doctor B updated biography UZ');
     expect(api.put).toHaveBeenCalledTimes(2);
+  });
+});
+
+
+describe('AdminDoctors operational editor ownership', () => {
+  it.each([
+    ['different doctor', 'SYNTHETIC Other Website Doctor', 9, 55],
+    ['same doctor', 'SYNTHETIC Website Doctor', 4, 54],
+  ])('keeps %s open after A save settles following an actual Escape and row Edit', async (_case, nextDoctor, initialYears, nextId) => {
+    let finishSave!: () => void;
+    const pending = new Promise<void>(resolve => { finishSave = resolve; });
+    doctorAdminFixture.updateDoctor.mockReturnValueOnce(pending);
+    const user = userEvent.setup();
+    render(<ThemeProvider><AdminDoctors /></ThemeProvider>);
+
+    const editRow = async (name: string) => {
+      const label = await screen.findByText(name);
+      const row = label.closest('tr');
+      if (!row) throw new Error('Expected synthetic doctor row');
+      await user.click(within(row).getByRole('button', { name: 'Редактировать врача' }));
+    };
+    await editRow('SYNTHETIC Website Doctor');
+    const dialogA = await screen.findByRole('dialog');
+    const yearsA = within(dialogA).getByLabelText('Стаж, лет');
+    expect(yearsA).toHaveValue(4);
+    fireEvent.change(yearsA, { target: { value: '18' } });
+    await user.click(within(dialogA).getByRole('button', { name: 'Сохранить изменения' }));
+    await waitFor(() => expect(doctorAdminFixture.updateDoctor).toHaveBeenCalledExactlyOnceWith(54,
+      expect.objectContaining({ experienceYears: '18' })));
+    expect(within(dialogA).getByRole('button', { name: 'Отмена' })).toBeDisabled();
+    expect(within(dialogA).getByRole('button', { name: 'Сохранить изменения' })).toBeDisabled();
+
+    // Escape is still an enabled native modal dismissal path while the form
+    // footer is disabled. Only click the background row after the dialog's
+    // actual delayed close, never behind an open overlay.
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    await editRow(nextDoctor);
+    const dialogB = await screen.findByRole('dialog');
+    const yearsB = within(dialogB).getByLabelText('Стаж, лет');
+    expect(yearsB).toHaveValue(initialYears);
+    fireEvent.change(yearsB, { target: { value: '23' } });
+    expect(yearsB).toHaveValue(23);
+    expect(within(dialogB).getByRole('button', { name: 'Сохранить изменения' })).toBeEnabled();
+
+    await act(async () => { finishSave(); await pending; });
+    // Wait past the hook's 300ms close deadline so a wrongly scheduled
+    // close is observable rather than passing before its timer fires.
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 350)); });
+    expect(screen.getByRole('dialog')).toBeVisible();
+    expect(within(screen.getByRole('dialog')).getByLabelText('Стаж, лет')).toHaveValue(23);
+    expect(doctorAdminFixture.updateDoctor).toHaveBeenCalledTimes(1);
+
+    // The new editor still accepts its deliberate save; only that opening
+    // closes and only its chosen doctor receives the second payload.
+    doctorAdminFixture.updateDoctor.mockResolvedValueOnce(undefined);
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Сохранить изменения' }));
+    await waitFor(() => expect(doctorAdminFixture.updateDoctor).toHaveBeenNthCalledWith(2, nextId,
+      expect.objectContaining({ experienceYears: '23' })));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(doctorAdminFixture.updateDoctor).toHaveBeenCalledTimes(2);
+  });
+
+  it('ignores a late A rejection without unlocking or showing an error in saving B', async () => {
+    let rejectA!: (error: Error) => void;
+    let rejectB!: (error: Error) => void;
+    const pendingA = new Promise<void>((_, reject) => { rejectA = reject; });
+    const pendingB = new Promise<void>((_, reject) => { rejectB = reject; });
+    doctorAdminFixture.updateDoctor.mockReturnValueOnce(pendingA).mockReturnValueOnce(pendingB);
+    const user = userEvent.setup();
+    render(<ThemeProvider><AdminDoctors /></ThemeProvider>);
+
+    const openDoctor = async (name: string, years: string) => {
+      const row = (await screen.findByText(name)).closest('tr');
+      if (!row) throw new Error('Expected synthetic doctor row');
+      await user.click(within(row).getByRole('button', { name: 'Редактировать врача' }));
+      const dialog = await screen.findByRole('dialog');
+      fireEvent.change(within(dialog).getByLabelText('Стаж, лет'), { target: { value: years } });
+      await user.click(within(dialog).getByRole('button', { name: 'Сохранить изменения' }));
+      return dialog;
+    };
+
+    await openDoctor('SYNTHETIC Website Doctor', '18');
+    await waitFor(() => expect(doctorAdminFixture.updateDoctor).toHaveBeenNthCalledWith(1, 54,
+      expect.objectContaining({ experienceYears: '18' })));
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    const dialogB = await openDoctor('SYNTHETIC Other Website Doctor', '23');
+    await waitFor(() => expect(doctorAdminFixture.updateDoctor).toHaveBeenNthCalledWith(2, 55,
+      expect.objectContaining({ experienceYears: '23' })));
+    const saveB = within(dialogB).getByRole('button', { name: 'Сохранить изменения' });
+    expect(saveB).toBeDisabled();
+
+    await act(async () => {
+      rejectA(new Error('SYNTHETIC stale A error'));
+      await pendingA.catch(() => undefined);
+    });
+    expect(dialogB).toBeVisible();
+    expect(within(dialogB).getByLabelText('Стаж, лет')).toHaveValue(23);
+    expect(saveB).toBeDisabled();
+    expect(within(dialogB).getByRole('button', { name: 'Отмена' })).toBeDisabled();
+    expect(within(dialogB).queryByText('SYNTHETIC stale A error')).not.toBeInTheDocument();
+    expect(doctorAdminFixture.updateDoctor).toHaveBeenCalledTimes(2);
+
+    // Only B's own rejection may unlock its editor and display its error.
+    await act(async () => {
+      rejectB(new Error('SYNTHETIC current B error'));
+      await pendingB.catch(() => undefined);
+    });
+    expect(within(dialogB).getByText('SYNTHETIC current B error')).toBeVisible();
+    expect(saveB).toBeEnabled();
+    expect(within(dialogB).getByLabelText('Стаж, лет')).toHaveValue(23);
+    await user.click(within(dialogB).getByRole('button', { name: 'Отмена' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(doctorAdminFixture.updateDoctor).toHaveBeenCalledTimes(2);
   });
 });

@@ -64,6 +64,7 @@ interface DoctorModalProps {
   onSave: (data: Record<string, unknown>) => Promise<void> | void;
   loading?: boolean;
   availableUsers?: DoctorUser[];
+  availableUsersLoading?: boolean;
   departments?: DepartmentDto[];
 }
 
@@ -86,6 +87,7 @@ const DoctorModal = ({
   onSave,
   loading = false,
   availableUsers = [],
+  availableUsersLoading = false,
   departments = [],
 }: DoctorModalProps) => {
   const { t: rawT, language } = useTranslation(); const t = rawT;
@@ -455,7 +457,13 @@ const DoctorModal = ({
             value={formData.userId}
             onChange={(e: SelectChangeEvent) => handleChange('userId', e.target.value)}
             options={userOptions}
-            disabled={loading}
+            // Show the existing binding without adding it as a selectable
+            // candidate when the available-users response has not admitted it.
+            placeholder={formData.userId && String(doctor?.user?.id) === formData.userId
+              ? (doctor?.user?.full_name || doctor?.user?.username || formData.userId)
+              : t('admin2.dmdl_user_select_placeholder')}
+            aria-busy={availableUsersLoading}
+            disabled={loading || availableUsersLoading || availableUsers.length === 0}
             size="large"
           />
           {renderFieldError('userId')}
