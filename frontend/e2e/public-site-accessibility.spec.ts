@@ -734,6 +734,85 @@ test.describe('public-site accessibility', () => {
     }
   }
 
+  test('mobile service-to-doctor navigation preserves the slug and booking locale', async ({ page, request }) => {
+    test.setTimeout(120_000);
+    await page.setViewportSize({ width: 320, height: 900 });
+    await installSyntheticApi(page, request);
+    // This scenario deliberately never submits or mutates. An unexpected write
+    // is blocked before the fixture handler can see it and fails the test.
+    const unexpectedWrites: string[] = [];
+    await page.route('**/api/v1/**', (route) => {
+      if (['GET', 'HEAD'].includes(route.request().method())) return route.fallback();
+      unexpectedWrites.push(new URL(route.request().url()).pathname);
+      return route.abort('blockedbyclient');
+    });
+    await page.route((url) => url.pathname === '/api/v1/public-site/booking-options', (route) => {
+      if (route.request().method() !== 'GET') return route.fallback();
+      return route.fulfill(jsonResponse({
+        available: true,
+        mode: 'registrar_request',
+        settings_version: 1,
+        booking_horizon_days: 90,
+        services: [{ slug: 'synthetic-service', name: 'SYNTHETIC service' }],
+        doctors: [{ slug: 'synthetic-profile', name: 'SYNTHETIC doctor' }],
+        compatible_pairs: [{ service_slug: 'synthetic-service', doctor_slug: 'synthetic-profile' }],
+      }));
+    });
+
+    const servicePath = '/services/synthetic-service';
+    const doctorPath = '/doctors/synthetic-profile';
+    const servicePage = PAGES.find(({ path }) => path === servicePath);
+    const doctorPage = PAGES.find(({ path }) => path === doctorPath);
+    if (!servicePage || !doctorPage) throw new Error('Expected the synthetic detail fixtures');
+
+    for (const runtime of PUBLIC_SITE_ORIGINS) {
+      for (const locale of LOCALES) {
+        const otherLocale = locale.lang === 'ru' ? LOCALES[0] : LOCALES[1];
+        await test.step(`${runtime.name} ${locale.lang} → ${otherLocale.lang}`, async () => {
+          const here = (path: string) => runtime.origin + locale.prefix + path;
+          const switched = (path: string) => runtime.origin + otherLocale.prefix + path;
+          const main = page.getByRole('main');
+          const header = page.locator('.public-site__header');
+
+          await page.goto(here('/services'));
+          await expect(main.getByRole('heading', { level: 1, name: SERVICE_TITLES[locale.lang], exact: true })).toBeVisible();
+          await main.getByRole('link', { name: servicePage.titles[locale.lang], exact: true }).click();
+          await expect(page).toHaveURL(here(servicePath));
+          await expect(main.getByRole('heading', { level: 1, name: servicePage.titles[locale.lang], exact: true })).toBeVisible();
+          await expect(page.locator('html')).toHaveAttribute('lang', locale.lang);
+
+          await main.getByRole('link', { name: locale.doctorName, exact: true }).click();
+          await expect(page).toHaveURL(here(doctorPath));
+          await expect(main.getByRole('heading', { level: 1, name: doctorPage.titles[locale.lang], exact: true })).toBeVisible();
+          await header.getByRole('link', { name: locale.languageSwitch, exact: true }).click();
+          await expect(page).toHaveURL(switched(doctorPath));
+          await expect(page.locator('html')).toHaveAttribute('lang', otherLocale.lang);
+          await expect(main.getByRole('heading', { level: 1, name: doctorPage.titles[otherLocale.lang], exact: true })).toBeVisible();
+          await expect(main.getByRole('heading', { level: 1, name: doctorPage.titles[locale.lang], exact: true })).toHaveCount(0);
+
+          // Nitro renders the informational pages and their canonical URLs;
+          // its standalone fixture does not serve the booking SPA assets.
+          if (runtime.name === 'Nitro') {
+            await expect(page.locator('link[rel="canonical"]')).toHaveAttribute('href', switched(doctorPath));
+          }
+          await header.locator('.public-site__mobile-menu summary').click();
+          const booking = header.getByRole('navigation', { name: otherLocale.navigation, exact: true })
+            .getByRole('link', { name: otherLocale.lang === 'ru' ? 'Записаться онлайн' : 'Onlayn yozilish', exact: true });
+          await expect(booking).toBeVisible();
+          await expect(booking).toHaveAttribute('href', otherLocale.prefix + '/booking');
+          if (runtime.name === 'Vite') {
+            await booking.click();
+            await expect(page).toHaveURL(switched('/booking'));
+            await expect(page.locator('html')).toHaveAttribute('lang', otherLocale.lang);
+            await expect(page.getByRole('heading', { level: 1, name: otherLocale.bookingTitle, exact: true })).toBeVisible();
+            await expect(page.locator('#public-booking-service')).toBeVisible();
+          }
+        });
+      }
+    }
+    expect(unexpectedWrites).toEqual([]);
+  });
+
   test('the 320px catalog stays usable without the filter asset or JavaScript', async ({ page, browser, request }) => {
     await page.setViewportSize({ width: 320, height: 900 });
     await installSyntheticApi(page, request);
