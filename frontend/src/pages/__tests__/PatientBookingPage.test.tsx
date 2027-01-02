@@ -317,6 +317,9 @@ describe('PatientBookingPage', () => {
       : 'Yangilangan shartlarni tekshirdim va davom etmoqchiman.';
     renderPage(ru ? '/ru/booking' : '/booking');
     await chooseSlot(locale);
+    const liveRegion = document.getElementById('booking-policy-status');
+    expect(liveRegion).toHaveAttribute('role', 'status');
+    expect(liveRegion).toBeEmptyDOMElement();
     mockedOptions.mockResolvedValue({ ...OPTIONS, mode: 'confirmed_appointment', settings_version: 2 } as never);
     mockedAvailability.mockImplementation(async ({ date }) => ({
       date,
@@ -326,14 +329,50 @@ describe('PatientBookingPage', () => {
     }) as never);
 
     fireEvent.click(screen.getByRole('button', { name: ru ? 'Отправить заявку' : 'So‘rov yuborish' }));
-    expect(await screen.findByRole('checkbox', { name: policyAck(ru) })).not.toBeChecked();
+    const checkbox = await screen.findByRole('checkbox', { name: policyAck(ru) });
+    expect(checkbox).not.toBeChecked();
+    expect(checkbox).toHaveAccessibleDescription(before);
+    expect(document.getElementById('booking-policy-status')).toBe(liveRegion);
+    expect(liveRegion).toHaveTextContent(before);
     expect(screen.getAllByText(before, { exact: true })).toHaveLength(1);
 
     fireEvent.click(screen.getByRole('link', { name: ru ? 'O‘zbekcha' : 'Русский' }));
-    expect(await screen.findByRole('checkbox', { name: policyAck(!ru) })).not.toBeChecked();
+    const translatedCheckbox = await screen.findByRole('checkbox', { name: policyAck(!ru) });
+    expect(translatedCheckbox).not.toBeChecked();
+    expect(translatedCheckbox).toHaveAccessibleDescription(after);
+    expect(document.getElementById('booking-policy-status')).toBe(liveRegion);
+    expect(liveRegion).toHaveTextContent(after);
     expect(screen.getAllByText(after, { exact: true })).toHaveLength(1);
     expect(screen.queryByText(before, { exact: true })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: ru ? 'Yozilishni tasdiqlash' : 'Подтвердить запись' })).toBeDisabled();
+    expect(mockedCreateRecovery).not.toHaveBeenCalled();
+    expect(mockedSubmitRecovery).not.toHaveBeenCalled();
+  });
+
+  it.each(['ru', 'uz-Latn'] as const)('uses only the identical policy alert as acknowledgement description in %s', async (locale) => {
+    const ru = locale === 'ru';
+    const policy = ru ? 'Условия записи изменились. Проверьте текущие варианты и подтвердите продолжение.'
+      : 'Yozilish shartlari o‘zgardi. Joriy variantlarni tekshiring va davom etishni tasdiqlang.';
+    renderPage(ru ? '/ru/booking' : '/booking');
+    await chooseSlot(locale);
+    const languageLink = screen.getByRole('link', { name: ru ? 'O‘zbekcha' : 'Русский' });
+    languageLink.focus();
+    expect(languageLink).toHaveFocus();
+    const liveRegion = document.getElementById('booking-policy-status');
+    expect(liveRegion).toBeEmptyDOMElement();
+    mockedAvailability.mockImplementation(async ({ date }) => ({
+      date, timezone: 'Asia/Tashkent', settings_version: 2, slots: ['09:00:00'],
+    }) as never);
+    fireEvent.click(screen.getByRole('button', { name: ru ? 'Отправить заявку' : 'So‘rov yuborish' }));
+    const checkbox = await screen.findByRole('checkbox', { name: ru ? 'Я проверил(а) обновлённые условия и хочу продолжить.'
+      : 'Yangilangan shartlarni tekshirdim va davom etmoqchiman.' });
+    expect(checkbox).not.toBeChecked();
+    expect(checkbox).toHaveAccessibleDescription(policy);
+    expect(screen.getByRole('alert')).toHaveTextContent(policy);
+    expect(screen.getAllByText(policy, { exact: true })).toHaveLength(1);
+    expect(document.getElementById('booking-policy-status')).toBe(liveRegion);
+    expect(liveRegion).toBeEmptyDOMElement();
+    expect(languageLink).toHaveFocus();
     expect(mockedCreateRecovery).not.toHaveBeenCalled();
     expect(mockedSubmitRecovery).not.toHaveBeenCalled();
   });
@@ -654,6 +693,11 @@ describe('PatientBookingPage', () => {
       : 'Я проверил(а) обновлённые условия и хочу продолжить.';
     if (policyChanged) {
       const checkbox = screen.getByRole('checkbox', { name: acknowledgement });
+      const policy = ru ? 'Yozilish shartlari o‘zgardi. Joriy variantlarni tekshiring va davom etishni tasdiqlang.'
+        : 'Условия записи изменились. Проверьте текущие варианты и подтвердите продолжение.';
+      expect(checkbox).toHaveAccessibleDescription(policy);
+      expect(document.getElementById('booking-policy-status')).toHaveTextContent(policy);
+      expect(screen.getByRole('alert')).not.toHaveTextContent(policy);
       expect(checkbox).not.toBeChecked();
       expect(submit).toBeDisabled();
       fireEvent.click(submit);
@@ -749,6 +793,86 @@ describe('PatientBookingPage', () => {
     expect(mockedCreateRecovery).not.toHaveBeenCalled();
     expect(mockedSubmitRecovery).not.toHaveBeenCalled();
     expect(mockedCreateRequest).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { reason: 'horizon', changed: true },
+    { reason: 'pair', changed: true },
+    { reason: 'slot', changed: true },
+    { reason: 'unavailable', changed: true },
+    { reason: 'slot', changed: false },
+  ] as const)('does not lose acknowledgement after $reason rejects a preflight (policy changed: $changed)', async ({ reason, changed }) => {
+    renderPage('/ru/booking');
+    await chooseSlot();
+    if (reason === 'horizon') {
+      fireEvent.change(screen.getByLabelText('Дата'), { target: { value: nextCalendarDay(nextCalendarDay(todayInTashkent())) } });
+      fireEvent.click(await screen.findByLabelText('09:00'));
+    }
+    const version = changed ? 2 : 1;
+    const freshCatalog: Awaited<ReturnType<typeof getPublicBookingOptions>> = {
+      ...OPTIONS,
+      settings_version: version,
+      booking_horizon_days: reason === 'horizon' ? 1 : OPTIONS.booking_horizon_days,
+      compatible_pairs: reason === 'pair' ? [{ service_slug: 'cardiology', doctor_slug: 'doctor-two' }] : OPTIONS.compatible_pairs,
+    };
+    mockedOptions.mockResolvedValue(reason === 'unavailable'
+      ? { ...freshCatalog, available: false, services: [], doctors: [], compatible_pairs: [] }
+      : freshCatalog);
+    mockedAvailability.mockImplementation(async ({ date }) => ({
+      date,
+      timezone: 'Asia/Tashkent',
+      settings_version: version,
+      slots: [reason === 'slot' ? '10:00:00' : '09:00:00'],
+    }) as never);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Отправить заявку' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(reason === 'unavailable'
+      ? 'Онлайн-запись сейчас недоступна.'
+      : 'Выбранное время уже недоступно.');
+    expect(mockedCreateRecovery).not.toHaveBeenCalled();
+    expect(mockedSubmitRecovery).not.toHaveBeenCalled();
+
+    const useUzbek = reason === 'unavailable';
+    if (useUzbek) {
+      // Public eligibility can recover without another version bump; reopening
+      // the locale must not discard the review already required by v2.
+      mockedOptions.mockResolvedValue(freshCatalog);
+      fireEvent.click(screen.getByRole('link', { name: 'O‘zbekcha' }));
+      await chooseSlot('uz-Latn');
+    } else if (reason === 'pair') {
+      fireEvent.change(await screen.findByLabelText('Услуга'), { target: { value: 'cardiology' } });
+      fireEvent.change(screen.getByLabelText('Врач'), { target: { value: 'doctor-two' } });
+      fireEvent.change(screen.getByLabelText('Дата'), { target: { value: todayInTashkent() } });
+      fireEvent.click(await screen.findByLabelText('09:00'));
+    } else if (reason === 'horizon') {
+      fireEvent.change(screen.getByLabelText('Дата'), { target: { value: todayInTashkent() } });
+      fireEvent.click(await screen.findByLabelText('09:00'));
+    } else {
+      fireEvent.click(await screen.findByLabelText('10:00'));
+    }
+
+    const submit = screen.getByRole('button', { name: useUzbek ? 'So‘rov yuborish' : 'Отправить заявку' });
+    const acknowledgement = useUzbek ? 'Yangilangan shartlarni tekshirdim va davom etmoqchiman.'
+      : 'Я проверил(а) обновлённые условия и хочу продолжить.';
+    if (changed) {
+      const checkbox = await screen.findByRole('checkbox', { name: acknowledgement });
+      expect(checkbox).not.toBeChecked();
+      expect(submit).toBeDisabled();
+      fireEvent.click(submit);
+      expect(mockedCreateRecovery).not.toHaveBeenCalled();
+      expect(mockedSubmitRecovery).not.toHaveBeenCalled();
+      fireEvent.click(checkbox);
+      expect(checkbox).toBeChecked();
+    } else {
+      expect(screen.queryByRole('checkbox', { name: acknowledgement })).not.toBeInTheDocument();
+    }
+    await waitFor(() => expect(submit).toBeEnabled());
+    fireEvent.click(submit);
+    await screen.findByRole('heading', { name: useUzbek ? /So‘rov registratorga yuborildi/ : /Заявка отправлена регистратору/ });
+    expect(mockedCreateRecovery).toHaveBeenCalledTimes(1);
+    expect(mockedSubmitRecovery).toHaveBeenCalledTimes(1);
+    expect(mockedCreateRequest).toHaveBeenCalledTimes(1);
+    expect(mockedCreateRequest.mock.calls[0][0].expected_settings_version).toBe(version);
   });
 
   it('persists the exact serialized request before sending the mutation', async () => {
