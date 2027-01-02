@@ -329,8 +329,12 @@ describe('PaymentWidget — CSH-FE-038 stale provider responses (real timers)', 
 describe('PaymentWidget — #3854 review follow-up: single-flight, identity, no terminal rollback', () => {
   const createDeferred = <T,>() => {
     let resolve!: (value: T) => void;
-    const promise = new Promise<T>((res) => { resolve = res; });
-    return { promise, resolve };
+    let reject!: (reason: unknown) => void;
+    const promise = new Promise<T>((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    return { promise, resolve, reject };
   };
 
   type Deferred<T> = ReturnType<typeof createDeferred<T>>;
