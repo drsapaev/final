@@ -380,9 +380,29 @@ test.describe('Security: chat attachment service worker isolation', () => {
       }
       const build = `SYNTHETIC-chat-${version}`;
       const cacheName = `clinic-static-${build}`;
-      const workerSource = source.toString('utf8').replaceAll('__SW_BUILD_VERSION__', build);
       const attachment = '/api/v1/messages/download/42/20270102_090000_SYNTHETIC.png';
       const otherAttachment = '/api/v1/messages/download/43/20270102_090000_SYNTHETIC.png';
+      // Add a passive diagnostics listener ONLY to the served synthetic worker.
+      // The exact historical fixture and actual current worker handlers stay
+      // unchanged: no respondWith, fetch, cache access, or request mutation here.
+      const workerSource = source.toString('utf8').replaceAll('__SW_BUILD_VERSION__', build) + `
+self.addEventListener('fetch', event => {
+  const url = new URL(event.request.url);
+  if (url.origin !== self.location.origin || event.request.method !== 'GET') return;
+  const slot = url.pathname === ${JSON.stringify(attachment)} ? 'attachment' :
+    url.pathname === ${JSON.stringify(otherAttachment)} ? 'other' : null;
+  if (!slot) return;
+  const metadata = {
+    kind: 'SYNTHETIC-cache-observation',
+    slot,
+    cache: event.request.cache,
+    queryFree: url.search === '',
+    noStoreHeader: (event.request.headers.get('cache-control') || '').split(',')
+      .some(value => value.trim().toLowerCase() === 'no-store')
+  };
+  event.waitUntil(self.clients.get(event.clientId).then(client => client?.postMessage(metadata)));
+});
+`;
       const tokenA = 'SYNTHETIC-session-A';
       const tokenB = 'SYNTHETIC-session-B';
       const bytesA = 'SYNTHETIC-cached-A';
@@ -432,7 +452,38 @@ test.describe('Security: chat attachment service worker isolation', () => {
           else await route.abort();
         });
         const page = await context.newPage();
+        type WorkerObservation = {
+          slot: 'attachment' | 'other';
+          cache: RequestCache;
+          queryFree: boolean;
+          noStoreHeader: boolean;
+        };
+        const observations: WorkerObservation[] = [];
+        let observationUnavailable = false;
+        await page.exposeFunction('observeSyntheticWorkerCache', (value: WorkerObservation) => {
+          // Allowlist only non-secret, non-content metadata from the synthetic
+          // worker. Never report an authorization header, body or raw URL.
+          if ((value.slot !== 'attachment' && value.slot !== 'other') ||
+              !['default', 'no-store', 'reload', 'no-cache', 'force-cache', 'only-if-cached'].includes(value.cache) ||
+              typeof value.queryFree !== 'boolean' || typeof value.noStoreHeader !== 'boolean') return;
+          observations.push({
+            slot: value.slot, cache: value.cache, queryFree: value.queryFree, noStoreHeader: value.noStoreHeader,
+          });
+        });
         await page.goto(origin + '/synthetic-chat-sw');
+        await page.evaluate(() => {
+          const observe = (window as Window & {
+            observeSyntheticWorkerCache: (metadata: unknown) => Promise<void>;
+          }).observeSyntheticWorkerCache;
+          navigator.serviceWorker.addEventListener('message', event => {
+            if (event.source !== navigator.serviceWorker.controller ||
+                event.data?.kind !== 'SYNTHETIC-cache-observation') return;
+            void observe({
+              slot: event.data.slot, cache: event.data.cache,
+              queryFree: event.data.queryFree, noStoreHeader: event.data.noStoreHeader,
+            });
+          });
+        });
         await page.evaluate(async () => {
           await navigator.serviceWorker.register('/sw.js', { scope: '/' });
           await navigator.serviceWorker.ready;
@@ -444,10 +495,36 @@ test.describe('Security: chat attachment service worker isolation', () => {
           await cache.put(new Request(attachment, { headers: { Authorization: `Bearer ${tokenA}` } }), new Response(bytesA));
         }, { cacheName, attachment, tokenA, bytesA });
         const cachedBytes = (path: string) => page.evaluate(async path => (await caches.match(path))?.text() ?? null, path);
-        const read = (path: string, cache: RequestCache, session: string) => page.evaluate(async ({ path, cache, session }) => {
-          const response = await fetch(path, { cache, headers: { Authorization: `Bearer ${session}` } });
-          return { status: response.status, body: await response.text() };
-        }, { path, cache, session });
+        const read = async (path: string, cache: RequestCache, session: string) => {
+          const before = observations.length;
+          const { outcome, pageCache, pagePathMatches, pageQueryFree } = await page.evaluate(async ({ path, cache, session }) => {
+            const options = { cache, headers: { Authorization: `Bearer ${session}` } };
+            const probe = new Request(path, options);
+            const parsed = new URL(probe.url);
+            // The original fetch and response assertions remain unchanged.
+            const response = await fetch(path, options);
+            return {
+              outcome: { status: response.status, body: await response.text() },
+              pageCache: probe.cache,
+              pagePathMatches: parsed.origin === location.origin && parsed.pathname === path,
+              pageQueryFree: parsed.search === '',
+            };
+          }, { path, cache, session });
+          if (!observationUnavailable) {
+            // Bound diagnostic collection without changing the original
+            // response criterion or assigning delayed metadata to a later read.
+            try {
+              await expect.poll(() => observations.length, { timeout: 1_000 }).toBe(before + 1);
+            } catch {
+              observationUnavailable = true;
+            }
+          }
+          console.info('[SYNTHETIC-cache-observation]', JSON.stringify({
+            version, requestedCache: cache, pageCache, pagePathMatches, pageQueryFree,
+            worker: observationUnavailable ? 'unobserved' : observations[before],
+          }));
+          return outcome;
+        };
 
         // Same browser context and URL: replacement login must not get A's
         // prior cached bytes. First prove stale content really exists.
