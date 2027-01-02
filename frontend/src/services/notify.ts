@@ -1,5 +1,7 @@
-import { toast } from 'react-toastify';
+import { toast, type Id, type ToastContent } from 'react-toastify';
 import { getErrorMessage } from '../utils/type-guards';
+
+export type ToastId = Id;
 
 type ToastOptions = Record<string, unknown>;
 
@@ -16,19 +18,29 @@ const buildOptions = (options: ToastOptions = {}): ToastOptions => ({
 });
 
 export const notify = {
-  success(message: string, options: ToastOptions = {}): ReturnType<typeof toast.success> {
+  onRemoval(onRemoved: (id: ToastId) => void): () => void {
+    return toast.onChange(({ id, status }) => {
+      if (status === 'removed') onRemoved(id);
+    });
+  },
+
+  dismiss(id: ToastId): void {
+    toast.dismiss(id);
+  },
+
+  success(message: ToastContent, options: ToastOptions = {}): ReturnType<typeof toast.success> {
     return toast.success(message, buildOptions(options) as never);
   },
 
-  error(message: string, options: ToastOptions = {}): ReturnType<typeof toast.error> {
+  error(message: ToastContent, options: ToastOptions = {}): ReturnType<typeof toast.error> {
     return toast.error(message, buildOptions(options) as never);
   },
 
-  info(message: string, options: ToastOptions = {}): ReturnType<typeof toast.info> {
+  info(message: ToastContent, options: ToastOptions = {}): ReturnType<typeof toast.info> {
     return toast.info(message, buildOptions(options) as never);
   },
 
-  warning(message: string, options: ToastOptions = {}): ReturnType<typeof toast.warning> {
+  warning(message: ToastContent, options: ToastOptions = {}): ReturnType<typeof toast.warning> {
     return toast.warning(message, buildOptions(options) as never);
   },
 
