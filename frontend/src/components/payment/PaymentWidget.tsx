@@ -475,6 +475,7 @@ const PaymentWidget = ({
             const confirmResponse = await apiClient.post(
               `/cashier/payments/${response.data.payment_id}/confirm`
             );
+            if (mountedLifetimeRef.current !== lifetime) return;
 
             const confirmedPaymentData: PaymentData = {
               ...nextPaymentData,
