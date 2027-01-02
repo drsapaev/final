@@ -35,7 +35,7 @@ vi.mock('../../stores/auth', () => ({
 }));
 
 import { apiClient } from '../../api/client';
-import { useEMR } from '../useEMR';
+import { invalidateEMRCache, useEMR } from '../useEMR';
 
 const apiClientMock = vi.mocked(apiClient);
 
@@ -224,6 +224,183 @@ describe('EMRCTX-FE-001: visit switch hard-resets and drops late resolutions', (
             await new Promise<void>((r) => setTimeout(r, 0));
         });
         expect(utils.result.current.data.complaints).toBe('visit-41 text');
+    });
+});
+
+describe('M13: reopening a visit while its previous read is still pending', () => {
+    beforeEach(() => {
+        vi.resetAllMocks();
+        authState.profile = { id: 1 };
+    });
+
+    it.each([500, 403, 409])('attributes a joined pending GET refusal (%s) to the reopened editor', async status => {
+        const visitId = 860 + status;
+        let rejectRead!: (error: unknown) => void;
+        apiClientMock.get.mockImplementationOnce(() => new Promise((_, reject) => { rejectRead = reject; }));
+        const original = renderHook(() => useEMR(visitId, { specialty: 'therapy', patientId: 2 }));
+        await waitFor(() => expect(apiClientMock.get).toHaveBeenCalledTimes(1));
+        original.unmount();
+
+        // Opening the same visit again while its original read is in flight
+        // joins the cache promise, as the real keyed EMR editor does.
+        const reopened = renderHook(() => useEMR(visitId, { specialty: 'therapy', patientId: 2 }));
+        expect(apiClientMock.get).toHaveBeenCalledTimes(1);
+        expect(reopened.result.current.emr).toBeNull();
+        const pendingRead = reopened.result.current.loadEMR(true);
+        const failure = { message: 'Synthetic read failure', response: {
+            status, data: { detail: status === 409 ? { code: 'PATIENT_CONTEXT_CHANGED' } : 'synthetic refusal' },
+        } };
+        // Attach a rejection handler before releasing the deferred request.
+        const outcome = pendingRead.catch(error => error);
+        await act(async () => {
+            rejectRead(failure);
+            const result = await outcome;
+            if (status === 500) expect(result).toEqual(failure);
+            else expect(result).toMatchObject({ accessDenied: true, status });
+        });
+
+        expect(apiClientMock.get).toHaveBeenCalledTimes(1); // no implicit retry
+        expect(reopened.result.current.emr).toBeNull();
+        expect(reopened.result.current.data.complaints).toBeUndefined();
+        if (status === 500) {
+            // Neither an eternal skeleton nor a fictional empty draft.
+            expect(reopened.result.current.error).toBe('Synthetic read failure');
+            expect(reopened.result.current.accessDenied).toBe(false);
+        } else {
+            expect(reopened.result.current.accessDenied).toBe(true);
+            expect(await reopened.result.current.saveEMR()).toMatchObject({ accessDenied: true });
+            expect(reopened.result.current.patientContextChanged).toBe(status === 409);
+        }
+        expect(apiClientMock.post).not.toHaveBeenCalled();
+
+        // Only the doctor's explicit retry reads the authoritative record.
+        apiClientMock.get.mockResolvedValueOnce({ status: 200, data: serverEmr(visitId, {
+            data: { complaints: 'SYNTHETIC saved draft from this visit', specialty: 'therapy' },
+        }) });
+        await act(async () => { await reopened.result.current.reloadFromServer(); });
+        expect(apiClientMock.get).toHaveBeenCalledTimes(2);
+        expect(reopened.result.current).toMatchObject({
+            accessDenied: false, patientContextChanged: false, isDirty: false,
+            emr: { patient_id: 2, visit_id: visitId },
+            data: { complaints: 'SYNTHETIC saved draft from this visit' },
+        });
+        expect(reopened.result.current.error).toBeFalsy();
+        expect(apiClientMock.post).not.toHaveBeenCalled();
+    });
+
+    it.each([200, 404, 403])('quarantines newer cached data after an earlier GET denies access, rechecks (%s)', async status => {
+        const visitId = 2000 + status;
+        const editor = await renderLoadedHook(visitId, 2);
+        let rejectOld!: (error: unknown) => void;
+        apiClientMock.get.mockImplementationOnce(() => new Promise((_, reject) => { rejectOld = reject; }));
+        const old = editor.result.current.loadEMR(true);
+        // EchoForm invalidates this cache after saving; another refresh can
+        // therefore start before the older GET finishes.
+        invalidateEMRCache(visitId);
+        apiClientMock.get.mockResolvedValueOnce({ status: 200, data: serverEmr(visitId, {
+            row_version: 6, data: { complaints: 'SYNTHETIC newer saved draft', specialty: 'therapy' },
+        }) });
+        await act(async () => { await editor.result.current.loadEMR(true); });
+        expect(editor.result.current.rowVersion).toBe(6);
+        expect(editor.result.current.data.complaints).toBe('SYNTHETIC newer saved draft');
+
+        // Assert cache preservation separately from UI authorization.
+        // Instrument only the exact module-cache key during the old denial;
+        // never read or display the private cache through a new public API.
+        const cacheKey = `1:${visitId}:2:therapy`;
+        const cacheSet = vi.spyOn(Map.prototype, 'set');
+        const cacheDelete = vi.spyOn(Map.prototype, 'delete');
+        try {
+            await act(async () => {
+                rejectOld({ response: { status: 403, data: { detail: 'synthetic denial' } } });
+                expect(await old).toMatchObject({ accessDenied: true, status: 403 });
+            });
+            expect(cacheDelete).not.toHaveBeenCalledWith(cacheKey);
+            expect(cacheSet).toHaveBeenCalledWith(cacheKey, expect.objectContaining({
+                requiresRevalidation: true,
+                data: expect.objectContaining({ row_version: 6, visit_id: visitId, patient_id: 2 }),
+            }));
+        } finally {
+            cacheDelete.mockRestore();
+            cacheSet.mockRestore();
+        }
+        // Keeping a cache entry is NOT granting access; an ambiguously
+        // ordered denial must still lock the existing editor.
+        expect(editor.result.current.accessDenied).toBe(true);
+        expect(await editor.result.current.saveEMR()).toMatchObject({ accessDenied: true });
+        expect(apiClientMock.post).not.toHaveBeenCalled();
+        expect(apiClientMock.get).toHaveBeenCalledTimes(3);
+        editor.unmount();
+
+        // Even the explicit non-forced cache path cannot reveal the
+        // quarantined version. It must wait for fresh permission evidence.
+        const reopened = renderHook(() => useEMR(visitId, {
+            specialty: 'therapy', patientId: 2, autoLoad: false,
+        }));
+        let finish!: () => void;
+        apiClientMock.get.mockImplementationOnce(() => new Promise((resolve, reject) => {
+            finish = status === 403
+                ? () => reject({ response: { status, data: { detail: 'synthetic still denied' } } })
+                : () => resolve({ status, data: serverEmr(visitId, {
+                    row_version: 7, data: { complaints: 'SYNTHETIC reauthorized draft', specialty: 'therapy' },
+                }) });
+        }));
+        const read = reopened.result.current.loadEMR();
+        expect(apiClientMock.get).toHaveBeenCalledTimes(4);
+        expect(reopened.result.current.emr).toBeNull();
+        expect(reopened.result.current.data.complaints).toBeUndefined();
+        await act(async () => {
+            finish();
+            await read;
+        });
+        if (status === 200) {
+            expect(reopened.result.current.rowVersion).toBe(7);
+            expect(reopened.result.current.data.complaints).toBe('SYNTHETIC reauthorized draft');
+            expect(reopened.result.current.accessDenied).toBe(false);
+        } else {
+            expect(reopened.result.current.data.complaints).not.toBe('SYNTHETIC newer saved draft');
+            expect(reopened.result.current.accessDenied).toBe(status === 403);
+        }
+        expect(apiClientMock.post).not.toHaveBeenCalled();
+        reopened.unmount();
+
+        // A denied or 404 recheck must not restore the old saved snapshot
+        // in the cache via the pending-entry finally block.
+        if (status !== 200) {
+            apiClientMock.get.mockResolvedValueOnce({ status: 200, data: serverEmr(visitId, {
+                row_version: 8, data: { complaints: 'SYNTHETIC next authorized draft', specialty: 'therapy' },
+            }) });
+            const next = renderHook(() => useEMR(visitId, {
+                specialty: 'therapy', patientId: 2, autoLoad: false,
+            }));
+            await act(async () => { await next.result.current.loadEMR(); });
+            expect(apiClientMock.get).toHaveBeenCalledTimes(5);
+            expect(next.result.current.rowVersion).toBe(8);
+            expect(next.result.current.data.complaints).toBe('SYNTHETIC next authorized draft');
+            expect(apiClientMock.post).not.toHaveBeenCalled();
+        }
+    });
+
+    it('reopening joins a successful in-flight read and displays the correct stored draft', async () => {
+        const visitId = 1450;
+        let resolveRead!: (value: { status: number; data: ReturnType<typeof serverEmr> }) => void;
+        apiClientMock.get.mockImplementationOnce(() => new Promise(resolve => { resolveRead = resolve; }));
+        const original = renderHook(() => useEMR(visitId, { specialty: 'therapy', patientId: 2 }));
+        await waitFor(() => expect(apiClientMock.get).toHaveBeenCalledTimes(1));
+        original.unmount();
+        const reopened = renderHook(() => useEMR(visitId, { specialty: 'therapy', patientId: 2 }));
+        await act(async () => {
+            resolveRead({ status: 200, data: serverEmr(visitId, {
+                data: { complaints: 'SYNTHETIC canonical draft', specialty: 'therapy' },
+            }) });
+        });
+        await waitFor(() => expect(reopened.result.current.emr).toMatchObject({
+            visit_id: visitId, patient_id: 2,
+        }));
+        expect(reopened.result.current.data.complaints).toBe('SYNTHETIC canonical draft');
+        expect(reopened.result.current.isDirty).toBe(false);
+        expect(apiClientMock.get).toHaveBeenCalledTimes(1);
+        expect(apiClientMock.post).not.toHaveBeenCalled();
     });
 });
 

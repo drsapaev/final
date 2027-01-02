@@ -105,13 +105,10 @@ const toEMRApiError = (err: unknown): EMRApiError => {
     return { message: String(err) };
 };
 
-/** RETRO-3930-01 follow-up 2 (Codex review on round 22): a shared cache
- * promise may resolve with a NON-RECORD outcome marker — { stale: true } for
- * a request dropped by a visit switch, or { accessDenied, ... } for a denied
- * one. Those outcomes belong to the subscriber that started the request; a
- * subscriber that JOINS the cached promise must only ever dispatch a real
- * EMR record, never a marker (which would load an empty clinical document
- * and clear the current dirty flag and undo history). */
+/** RETRO-3930-01 follow-up 2: a shared cache promise may resolve with
+ * a NON-RECORD outcome marker when a newer cache entry supersedes the GET.
+ * Only a real EMR record may be dispatched as LOAD. Transport errors are
+ * interpreted by each subscriber, not by the subscriber that started the GET. */
 const isEmrRecord = (value: unknown): value is Record<string, unknown> =>
     Boolean(value && typeof value === 'object' && (value as Record<string, unknown>).data);
 
@@ -299,21 +296,80 @@ export function useEMR(
             dispatch(emrActions.load(result));
             return result;
         };
+        const consumeLoadPromise = async (promise: Promise<unknown>) => {
+            let result: unknown;
+            try {
+                result = await promise;
+            } catch (error) {
+                const apiError = toEMRApiError(error);
+                if (isAccessDenied(apiError)) {
+                    // RETRO-3930-01 (post-merge review of PR 3930): a 403 that
+                    // belongs to a PREVIOUS visit must not lock or error the
+                    // current visit's editor — guard the denial with the
+                    // request identity, like the success path.
+                    if (!stillCurrentVisit()) {
+                        logger.warn('[FIX:EMR403] stale load denial dropped: visit switched before the rejection arrived', {
+                            visitId,
+                            specialty,
+                            status: apiError?.response?.status,
+                        });
+                        return {
+                            accessDenied: true,
+                            status: apiError?.response?.status,
+                            message: getAccessDeniedMessage(apiError),
+                            stale: true,
+                        };
+                    }
+                    // The failing transport has already removed its own
+                    // pending entry. Preserve a newer completed snapshot, but
+                    // quarantine it: response order does not prove that the
+                    // current principal still has access. No caller may use
+                    // that cached record until a fresh authorized GET succeeds.
+                    const currentEntry = emrCache.get(cacheKey);
+                    if (apiError.response?.status === 403 && currentEntry?.data && !currentEntry.promise) {
+                        emrCache.set(cacheKey, { ...currentEntry, requiresRevalidation: true });
+                    } else {
+                        emrCache.delete(cacheKey);
+                    }
+                    return handleAccessDenied('loadEMR', apiError);
+                }
+
+                logger.error('Failed to load EMR:', error);
+                // Ignore recoverable failures after the editor has moved on
+                // to another visit, later edits, or a newer write.
+                if (!stillCurrentSnapshot()) {
+                    return { stale: true };
+                }
+                if (isMountedRef.current) {
+                    dispatch(emrActions.saveError(apiError.message || 'Failed to load EMR'));
+                }
+                throw error;
+            }
+            // Do not let another consumer of a previously successful
+            // promise clear a 403 that quarantined its cached snapshot.
+            if (canUseCache && emrCache.get(cacheKey)?.requiresRevalidation) return { stale: true };
+            return applySnapshot(result);
+        };
         // EMRCACHE-FE-001: without an authenticated principal the cache is
         // bypassed entirely (no reads, no writes) — anonymous state must
         // never serve or persist clinical records.
         const cachedEntry = canUseCache ? emrCache.get(cacheKey) : undefined;
-        if (!forceRefresh && !writeAccessDeniedRef.current && cachedEntry?.data) {
+        if (!forceRefresh && !writeAccessDeniedRef.current && cachedEntry?.data && !cachedEntry.requiresRevalidation) {
             if (stillCurrentVisit()) {
                 dispatch(emrActions.load(cachedEntry.data));
             }
             return cachedEntry.data;
         }
         if (cachedEntry?.promise) {
-            return applySnapshot(await cachedEntry.promise);
+            return consumeLoadPromise(cachedEntry.promise);
         }
 
-        const pendingEntry = { data: cachedEntry?.data || null, promise: null as Promise<unknown> | null };
+        const pendingEntry = {
+            // Do not restore a quarantined snapshot through the 404/finally
+            // path; revalidation must establish a fresh authoritative record.
+            data: cachedEntry?.requiresRevalidation ? null : cachedEntry?.data || null,
+            promise: null as Promise<unknown> | null,
+        };
         const loadPromise = (async () => {
             try {
                 const response = await apiClient.get(`/v2/emr/${visitId}`, {
@@ -324,7 +380,8 @@ export function useEMR(
                 const currentEntry = emrCache.get(cacheKey);
                 // Prefer a newer write that has already replaced this GET.
                 if (canUseCache && currentEntry && currentEntry !== pendingEntry) {
-                    return !currentEntry.promise && currentEntry.data ? currentEntry.data : { stale: true };
+                    return !currentEntry.promise && currentEntry.data && !currentEntry.requiresRevalidation
+                        ? currentEntry.data : { stale: true };
                 }
                 if (response.status === 404) {
                     logger.info('[FIX:EMR404] EMR not found, initializing empty draft', {
@@ -353,39 +410,10 @@ export function useEMR(
                 }
                 return normalizedEmr;
             } catch (error) {
-                const apiError = toEMRApiError(error);
                 if (emrCache.get(cacheKey) === pendingEntry) emrCache.delete(cacheKey);
-                if (isAccessDenied(apiError)) {
-                    // RETRO-3930-01 (post-merge review of PR 3930): a 403 that
-                    // belongs to a PREVIOUS visit must not lock or error the
-                    // current visit's editor — guard the denial with the
-                    // request identity, like the success path.
-                    if (!stillCurrentVisit()) {
-                        logger.warn('[FIX:EMR403] stale load denial dropped: visit switched before the rejection arrived', {
-                            visitId,
-                            specialty,
-                            status: apiError?.response?.status,
-                        });
-                        return {
-                            accessDenied: true,
-                            status: apiError?.response?.status,
-                            message: getAccessDeniedMessage(apiError),
-                            stale: true,
-                        };
-                    }
-                    emrCache.delete(cacheKey);
-                    return handleAccessDenied('loadEMR', apiError);
-                }
-
-                logger.error('Failed to load EMR:', error);
-                // Ignore recoverable failures after the editor has moved on
-                // to another visit, later edits, or a newer write.
-                if (!stillCurrentSnapshot()) {
-                    return { stale: true };
-                }
-                if (isMountedRef.current) {
-                    dispatch(emrActions.saveError(apiError.message || 'Failed to load EMR'));
-                }
+                // Keep the shared transport outcome independent of the
+                // starter's lifecycle. A reopened editor may still be waiting
+                // on this exact GET after the starter has unmounted.
                 throw error;
             }
         })();
@@ -396,7 +424,7 @@ export function useEMR(
         }
 
         try {
-            return applySnapshot(await loadPromise);
+            return await consumeLoadPromise(loadPromise);
         } finally {
             const currentEntry = emrCache.get(cacheKey);
             if (currentEntry?.promise === loadPromise) {
