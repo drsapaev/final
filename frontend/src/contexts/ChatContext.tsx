@@ -438,6 +438,11 @@ export const ChatProvider = ({ children }: ChatProviderProps) => {
         wsRef.current.close();
       }
 
+      // A replacement socket starts disconnected; retained chat content is not connection state.
+      setIsConnected(false);
+      setTypingUsers({});
+      setOnlineUsers({});
+
       const wsBase = getWsBaseUrl();
 
       const wsUrl = `${wsBase}/ws/chat`;
@@ -531,18 +536,15 @@ export const ChatProvider = ({ children }: ChatProviderProps) => {
       };
 
       ws.onclose = (e: CloseEvent) => {
-        // An auth rejection from a retired socket is not a rejection of
-        // the currently connected account or its local chat state.
-        if (e.code === 4001 && (!isMounted || wsRef.current !== ws)) return;
-        if (wsRef.current === ws) {
-          wsRef.current = null;
-        }
+        // A retired socket no longer owns the current chat state or retry
+        // timer, regardless of its close code. Clear only our own reference
+        // during teardown, before checking whether the effect/login is live.
+        if (wsRef.current !== ws) return;
+        wsRef.current = null;
+        if (!isMounted || getAuthSessionGeneration() !== generation) return;
         setIsConnected(false);
         setTypingUsers({});
         setOnlineUsers({});
-        if (!isMounted) {
-          return;
-        }
         // F-001: 4001 = auth rejected (invalid/expired token) — don't reconnect with same token.
         let retryRenewedCredentials = false;
         if (e.code === 4001) {
