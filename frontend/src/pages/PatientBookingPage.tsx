@@ -500,6 +500,8 @@ export default function PatientBookingPage() {
   const [recoveryLoading, setRecoveryLoading] = useState(false);
   const resumeConsumed = useRef(false);
   const optionsRequestGeneration = useRef(0);
+  const explicitOptionsRead = useRef<{ owner: number; generation: number } | null>(null);
+  const [optionsReloadGeneration, setOptionsReloadGeneration] = useState(0);
   const committedOptionsLocale = useRef<PublicBookingLocale | null>(null);
   const lastCommittedPolicy = useRef<Pick<PublicBookingOptions, 'settings_version' | 'mode'> | null>(null);
   useLayoutEffect(() => {
@@ -579,6 +581,7 @@ export default function PatientBookingPage() {
   useEffect(() => {
     if (!resumeLoaded) return undefined;
     let active = true;
+    explicitOptionsRead.current = null;
     const requestGeneration = ++optionsRequestGeneration.current;
     const isCurrentOptionsRead = () => active && requestGeneration === optionsRequestGeneration.current
       && committedOptionsLocale.current === locale;
@@ -615,7 +618,7 @@ export default function PatientBookingPage() {
       if (isCurrentOptionsRead()) setOptionsLoading(false);
     });
     return () => { active = false; };
-  }, [copy.optionsError, copy.policyChanged, copy.slotExpired, copy.unavailable, locale, requireChangedPolicyReview, resume, resumeLoaded]);
+  }, [copy.optionsError, copy.policyChanged, copy.slotExpired, copy.unavailable, locale, optionsReloadGeneration, requireChangedPolicyReview, resume, resumeLoaded]);
 
   const eligibleDoctors = useMemo(() => {
     if (!options || !serviceSlug) return [];
@@ -682,6 +685,13 @@ export default function PatientBookingPage() {
     // Only a previously authenticated patient's own draft is retired.
     if (previous === null || (patient && previous === patientSessionGeneration)) return;
     if (resubmitRequestId) setRetiredResubmitRequestId(resubmitRequestId);
+    if (explicitOptionsRead.current?.owner === previous) {
+      // An authenticated retry/409 reload may never settle. Start the ordinary
+      // public read for the replacement session rather than inheriting its lock.
+      explicitOptionsRead.current = null;
+      optionsRequestGeneration.current += 1;
+      setOptionsReloadGeneration(current => current + 1);
+    }
     setResume(null);
     availabilityRequestGeneration.current += 1;
     recoveryRequestGeneration.current += 1;
@@ -928,7 +938,9 @@ export default function PatientBookingPage() {
           setNoticeKey('policyChanged');
           setErrorKey(null);
           const requestGeneration = ++optionsRequestGeneration.current;
-          const isCurrentPolicyRefresh = () => requestGeneration === optionsRequestGeneration.current
+          explicitOptionsRead.current = { owner: sessionGeneration, generation: requestGeneration };
+          const isCurrentPolicyRefresh = () => sessionIsCurrent()
+            && requestGeneration === optionsRequestGeneration.current
             && refreshLocale === committedOptionsLocale.current;
           setOptionsLoading(true);
           try {
@@ -937,22 +949,48 @@ export default function PatientBookingPage() {
           } catch {
             if (isCurrentPolicyRefresh()) setErrorKey('optionsError');
           } finally {
+            if (explicitOptionsRead.current?.generation === requestGeneration) explicitOptionsRead.current = null;
             if (isCurrentPolicyRefresh()) setOptionsLoading(false);
           }
         }
         if (code === 'booking_time_unavailable') {
+          if (!serviceSlug || !doctorSlug || !date || !options || !availability
+            || availability.date !== date || availability.settings_version !== options.settings_version
+            || !availability.timezone) return;
+          const expectedTimezone = availability.timezone;
+          const policyGeneration = optionsRequestGeneration.current;
+          const isCurrentErrorSelection = () => sessionIsCurrent()
+            && committedOptionsLocale.current === locale
+            && optionsRequestGeneration.current === policyGeneration
+            && availabilitySelectionRef.current.serviceSlug === serviceSlug
+            && availabilitySelectionRef.current.doctorSlug === doctorSlug
+            && availabilitySelectionRef.current.date === date
+            && availabilitySelectionRef.current.settingsVersion === options.settings_version;
+          if (!isCurrentErrorSelection()) return;
           setTime('');
+          const requestGeneration = ++availabilityRequestGeneration.current;
+          const isCurrentErrorRead = () => isCurrentErrorSelection()
+            && availabilityRequestGeneration.current === requestGeneration;
           try {
             const latest = await getPublicBookingAvailability({ serviceSlug, doctorSlug, date });
-            if (latest.settings_version === options?.settings_version) setAvailability(latest);
+            if (!isCurrentErrorRead()) return;
+            if (!isDateWithinHorizon(date, today, maxDate)
+              || latest.date !== date || latest.timezone !== expectedTimezone) {
+              setAvailability(null);
+              setErrorKey('slotsError');
+              return;
+            }
+            if (latest.settings_version === options.settings_version) setAvailability(latest);
             else {
               setNeedsPolicyReview(true);
               setPolicyAcknowledgedVersion(null);
               setAvailability(null);
             }
           } catch {
-            setAvailability(null);
-            setErrorKey('slotsError');
+            if (isCurrentErrorRead()) {
+              setAvailability(null);
+              setErrorKey('slotsError');
+            }
           }
         }
       }
@@ -1137,8 +1175,12 @@ export default function PatientBookingPage() {
 
   const retryOptions = async () => {
     const requestGeneration = ++optionsRequestGeneration.current;
+    // Anonymous retries remain public and can finish across the first login.
+    const owner = patient ? patientSessionGeneration : null;
+    explicitOptionsRead.current = owner === null ? null : { owner, generation: requestGeneration };
     const isCurrentOptionsRead = () => requestGeneration === optionsRequestGeneration.current
-      && committedOptionsLocale.current === locale;
+      && committedOptionsLocale.current === locale
+      && (owner === null || (isPatientSession() && getAuthSessionGeneration() === owner));
     setErrorKey(null);
     setOptionsLoading(true);
     try {
@@ -1167,6 +1209,7 @@ export default function PatientBookingPage() {
     } catch {
       if (isCurrentOptionsRead()) setErrorKey('optionsError');
     } finally {
+      if (explicitOptionsRead.current?.generation === requestGeneration) explicitOptionsRead.current = null;
       if (isCurrentOptionsRead()) setOptionsLoading(false);
     }
   };

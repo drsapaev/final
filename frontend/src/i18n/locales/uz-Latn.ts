@@ -194,7 +194,7 @@ const uzLatn = {
     save_error: "Yozuv saqlanmadi. Ma’lumotni tekshirib, qayta urining.",
     patient_history: "Bemor tarixi",
     history_details: "Qabullar tafsilotlari",
-    no_history: "Imzolangan yozuvlar hali yo‘q",
+    no_history: "Hozircha sizga ko‘rinadigan imzolangan yozuvlar yo‘q",
     previous_plan: "Oldingi qabul rejasi",
     more_history: "Yana tashriflarni ko‘rsatish",
     version: "{version}-versiya",

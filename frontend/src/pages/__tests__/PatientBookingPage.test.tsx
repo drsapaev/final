@@ -1445,6 +1445,179 @@ describe('PatientBookingPage', () => {
     expect(mockedSubmitRecovery).not.toHaveBeenCalled();
   });
 
+  it.each(['resolved', 'rejected'] as const)('reloads current patient catalog while the old 409 refresh is pending and ignores it when %s', async (outcome) => {
+    const oldCatalog = { ...OPTIONS, settings_version: 2,
+      services: [{ slug: 'cardiology', name: 'SYNTHETIC stale A service' }] };
+    const newCatalog = { ...OPTIONS, settings_version: 3,
+      services: [{ slug: 'cardiology', name: 'SYNTHETIC current B service' }] };
+    let finish!: (result: Awaited<ReturnType<typeof getPublicBookingOptions>>) => void;
+    let fail!: (error: Error) => void;
+    const pending = new Promise<Awaited<ReturnType<typeof getPublicBookingOptions>>>((resolve, reject) => { finish = resolve; fail = reject; });
+    renderPage();
+    await chooseSlot();
+    const reads = mockedOptions.mock.calls.length;
+    mockedOptions.mockResolvedValueOnce(OPTIONS as never).mockReturnValueOnce(pending);
+    mockedCreateRequest.mockRejectedValueOnce({ isAxiosError: true,
+      response: { status: 409, data: { detail: { code: 'booking_settings_version_conflict' } } } });
+    fireEvent.click(screen.getByRole('button', { name: 'Отправить заявку' }));
+    await waitFor(() => expect(mockedOptions).toHaveBeenCalledTimes(reads + 2));
+    mockedOptions.mockResolvedValue(newCatalog);
+    mockedAuthSessionGeneration.mockReturnValue(2);
+    mockedAuthState.mockReturnValue({ token: 'synthetic-other-patient', profile: { role: 'Patient' } } as never);
+    await act(async () => { window.dispatchEvent(new Event('authStateChanged')); });
+    await waitFor(() => expect(mockedOptions).toHaveBeenCalledTimes(reads + 3));
+    expect(await screen.findByLabelText('Услуга')).toHaveTextContent('SYNTHETIC current B service');
+    expect(screen.getByLabelText('Услуга')).toBeEnabled();
+    await act(async () => {
+      if (outcome === 'resolved') finish(oldCatalog);
+      else fail(new Error('synthetic old refresh failed'));
+    });
+    expect(screen.getByLabelText('Услуга')).toHaveTextContent('SYNTHETIC current B service');
+    expect(screen.getByLabelText('Услуга')).not.toHaveTextContent('SYNTHETIC stale A service');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.getByLabelText('Услуга')).toBeEnabled();
+    expect(mockedCreateRecovery).toHaveBeenCalledTimes(1);
+    expect(mockedSubmitRecovery).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['resolved', 'rejected'] as const)('does not replace B slots with an old 409 availability refresh that %s', async (outcome) => {
+    const dateA = todayInTashkent();
+    const dateB = nextCalendarDay(dateA);
+    let finish!: (result: Awaited<ReturnType<typeof getPublicBookingAvailability>>) => void;
+    let fail!: (error: Error) => void;
+    const pending = new Promise<Awaited<ReturnType<typeof getPublicBookingAvailability>>>((resolve, reject) => { finish = resolve; fail = reject; });
+    renderPage();
+    await chooseSlot();
+    const reads = mockedAvailability.mock.calls.length;
+    mockedAvailability.mockResolvedValueOnce({ date: dateA, timezone: 'Asia/Tashkent', settings_version: 1, slots: ['09:00:00'] })
+      .mockReturnValueOnce(pending);
+    mockedCreateRequest.mockRejectedValueOnce({ isAxiosError: true,
+      response: { status: 409, data: { detail: { code: 'booking_time_unavailable' } } } });
+    fireEvent.click(screen.getByRole('button', { name: 'Отправить заявку' }));
+    await waitFor(() => expect(mockedAvailability).toHaveBeenCalledTimes(reads + 2));
+    mockedAuthSessionGeneration.mockReturnValue(2);
+    mockedAuthState.mockReturnValue({ token: 'synthetic-other-patient', profile: { role: 'Patient' } } as never);
+    mockedAvailability.mockImplementation(async ({ date }) => ({ date, timezone: 'Asia/Tashkent', settings_version: 1, slots: ['11:00:00'] }) as never);
+    await act(async () => { window.dispatchEvent(new Event('authStateChanged')); });
+    fireEvent.change(await screen.findByLabelText('Услуга'), { target: { value: 'cardiology' } });
+    fireEvent.change(screen.getByLabelText('Врач'), { target: { value: 'doctor-one' } });
+    fireEvent.change(screen.getByLabelText('Дата'), { target: { value: dateB } });
+    fireEvent.click(await screen.findByLabelText('11:00'));
+    expect(screen.getByLabelText('11:00')).toBeChecked();
+    await act(async () => {
+      if (outcome === 'resolved') finish({ date: dateA, timezone: 'Asia/Tashkent', settings_version: 1, slots: ['12:00:00'] });
+      else fail(new Error('synthetic old refresh failed'));
+    });
+    expect(screen.getByLabelText('Дата')).toHaveValue(dateB);
+    expect(screen.getByLabelText('11:00')).toBeChecked();
+    expect(screen.queryByLabelText('12:00')).not.toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Отправить заявку' })).toBeEnabled();
+    expect(mockedSubmitRecovery).toHaveBeenCalledTimes(1);
+  });
+
+  it('retries public options for B instead of waiting for an old authenticated manual retry', async () => {
+    const oldOptions = deferred<Awaited<ReturnType<typeof getPublicBookingOptions>>>();
+    mockedOptions.mockRejectedValueOnce(new Error('synthetic initial read failed'));
+    renderPage();
+    const retry = await screen.findByRole('button', { name: 'Повторить загрузку' });
+    const reads = mockedOptions.mock.calls.length;
+    mockedOptions.mockReturnValueOnce(oldOptions.promise);
+    fireEvent.click(retry);
+    await waitFor(() => expect(mockedOptions).toHaveBeenCalledTimes(reads + 1));
+    mockedOptions.mockResolvedValue({ ...OPTIONS,
+      services: [{ slug: 'cardiology', name: 'SYNTHETIC current B service' }] });
+    mockedAuthSessionGeneration.mockReturnValue(2);
+    mockedAuthState.mockReturnValue({ token: 'synthetic-other-patient', profile: { role: 'Patient' } } as never);
+    await act(async () => { window.dispatchEvent(new Event('authStateChanged')); });
+    await waitFor(() => expect(mockedOptions).toHaveBeenCalledTimes(reads + 2));
+    expect(await screen.findByLabelText('Услуга')).toHaveTextContent('SYNTHETIC current B service');
+    await act(async () => { oldOptions.resolve({ ...OPTIONS,
+      services: [{ slug: 'cardiology', name: 'SYNTHETIC stale A service' }] }); });
+    expect(screen.getByLabelText('Услуга')).toHaveTextContent('SYNTHETIC current B service');
+    expect(screen.getByLabelText('Услуга')).not.toHaveTextContent('SYNTHETIC stale A service');
+    expect(mockedSubmitRecovery).not.toHaveBeenCalled();
+  });
+
+  it.each(['resolved', 'rejected'] as const)('keeps the new locale settings when a same-patient 409 slot refresh is %s', async (outcome) => {
+    const date = todayInTashkent();
+    let finish!: (result: Awaited<ReturnType<typeof getPublicBookingAvailability>>) => void;
+    let fail!: (error: Error) => void;
+    const pending = new Promise<Awaited<ReturnType<typeof getPublicBookingAvailability>>>((resolve, reject) => { finish = resolve; fail = reject; });
+    renderPage('/ru/booking');
+    await chooseSlot();
+    const reads = mockedAvailability.mock.calls.length;
+    mockedAvailability.mockResolvedValueOnce({ date, timezone: 'Asia/Tashkent', settings_version: 1, slots: ['09:00:00'] })
+      .mockReturnValueOnce(pending);
+    mockedCreateRequest.mockRejectedValueOnce({ isAxiosError: true,
+      response: { status: 409, data: { detail: { code: 'booking_time_unavailable' } } } });
+    fireEvent.click(screen.getByRole('button', { name: 'Отправить заявку' }));
+    await waitFor(() => expect(mockedAvailability).toHaveBeenCalledTimes(reads + 2));
+    mockedOptions.mockResolvedValue({ ...OPTIONS, settings_version: 2 });
+    mockedAvailability.mockImplementation(async ({ date: requestedDate }) => ({
+      date: requestedDate, timezone: 'Asia/Tashkent', settings_version: 2, slots: ['11:00:00'],
+    }) as never);
+    fireEvent.click(screen.getByRole('link', { name: 'O‘zbekcha' }));
+    expect(await screen.findByLabelText('11:00')).toBeInTheDocument();
+    expect(screen.getByLabelText('Sana')).toHaveValue(date);
+    await act(async () => {
+      if (outcome === 'resolved') finish({ date, timezone: 'Asia/Tashkent', settings_version: 1, slots: ['12:00:00'] });
+      else fail(new Error('synthetic stale slot read'));
+    });
+    const currentSlot = screen.getByLabelText('11:00');
+    expect(currentSlot).toBeEnabled();
+    expect(screen.queryByLabelText('12:00')).not.toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    const ack = screen.getByRole('checkbox', { name: 'Yangilangan shartlarni tekshirdim va davom etmoqchiman.' });
+    expect(ack).not.toBeChecked();
+    fireEvent.click(currentSlot);
+    expect(screen.getByRole('button', { name: 'So‘rov yuborish' })).toBeDisabled();
+    fireEvent.click(ack);
+    expect(screen.getByRole('button', { name: 'So‘rov yuborish' })).toBeEnabled();
+    expect(mockedSubmitRecovery).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['date', 'timezone'] as const)('refuses a current 409 availability response with the wrong %s even under the same settings', async (mismatch) => {
+    const date = todayInTashkent();
+    renderPage();
+    await chooseSlot();
+    const reads = mockedAvailability.mock.calls.length;
+    mockedAvailability.mockResolvedValueOnce({ date, timezone: 'Asia/Tashkent', settings_version: 1, slots: ['09:00:00'] })
+      .mockResolvedValueOnce({
+        date: mismatch === 'date' ? nextCalendarDay(date) : date,
+        timezone: mismatch === 'timezone' ? 'UTC' : 'Asia/Tashkent',
+        settings_version: 1, slots: ['12:00:00'],
+      } as never);
+    mockedCreateRequest.mockRejectedValueOnce({ isAxiosError: true,
+      response: { status: 409, data: { detail: { code: 'booking_time_unavailable' } } } });
+    fireEvent.click(screen.getByRole('button', { name: 'Отправить заявку' }));
+    await waitFor(() => expect(mockedAvailability).toHaveBeenCalledTimes(reads + 2));
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('Не удалось проверить расписание. Повторите попытку.'));
+    expect(screen.queryByLabelText('12:00')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Отправить заявку' })).toBeDisabled();
+    expect(mockedSubmitRecovery).toHaveBeenCalledTimes(1);
+  });
+
+  it('preserves a pending anonymous manual catalog retry across the first patient login', async () => {
+    mockedAuthState.mockReturnValue({ token: null, profile: null } as never);
+    mockedOptions.mockRejectedValueOnce(new Error('synthetic initial public read failed'));
+    const oldOptions = deferred<Awaited<ReturnType<typeof getPublicBookingOptions>>>();
+    renderPage();
+    const retry = await screen.findByRole('button', { name: 'Повторить загрузку' });
+    const reads = mockedOptions.mock.calls.length;
+    mockedOptions.mockReturnValueOnce(oldOptions.promise);
+    fireEvent.click(retry);
+    await waitFor(() => expect(mockedOptions).toHaveBeenCalledTimes(reads + 1));
+    mockedAuthSessionGeneration.mockReturnValue(2);
+    mockedAuthState.mockReturnValue({ token: 'synthetic-first-patient', profile: { role: 'Patient' } } as never);
+    await act(async () => { window.dispatchEvent(new Event('authStateChanged')); });
+    expect(mockedOptions).toHaveBeenCalledTimes(reads + 1);
+    await act(async () => { oldOptions.resolve(OPTIONS as never); });
+    expect(await screen.findByLabelText('Услуга')).toBeEnabled();
+    expect(mockedSubmitRecovery).not.toHaveBeenCalled();
+    expect(mockedCreateRecovery).not.toHaveBeenCalled();
+  });
+
   describe('server recovery deadline', () => {
     beforeEach(() => { vi.useFakeTimers(); });
     afterEach(() => { vi.useRealTimers(); });
