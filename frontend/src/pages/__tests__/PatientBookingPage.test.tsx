@@ -981,6 +981,171 @@ describe('PatientBookingPage', () => {
     expect(mockedResolveRecovery).toHaveBeenCalledWith(record.id, 1);
   });
 
+  it.each([
+    { locale: 'ru', operation: 'create_request', originalAvailable: true },
+    { locale: 'uz-Latn', operation: 'confirmed_appointment', originalAvailable: true },
+    { locale: 'ru', operation: 'create_request', originalAvailable: false },
+  ] as const)('summarizes only the successful restored $operation in $locale (original pair available: $originalAvailable)', async ({ locale, operation, originalAvailable }) => {
+    const ru = locale === 'ru';
+    const date = todayInTashkent();
+    const pendingDate = nextCalendarDay(date);
+    // B is an independent post-login selection, not the server-owned attempt A.
+    savePublicBookingSelection({
+      locale, serviceSlug: 'cardiology', doctorSlug: 'doctor-one', date: pendingDate,
+      time: '09:00', settingsVersion: 1, createdAt: Date.now(),
+    });
+    const originalBody = JSON.stringify({
+      service_slug: 'echo', doctor_slug: 'doctor-two', appointment_date: date,
+      appointment_time: '10:00:00', expected_settings_version: 1,
+    });
+    const record = {
+      id: 'synthetic-recovery-a', operation, request_id: null,
+      idempotency_key: 'original-exact-key', request_body: originalBody,
+      expires_at: new Date(Date.now() + 900_000).toISOString(),
+    } as const;
+    const catalog = (russian: boolean) => ({
+      ...OPTIONS,
+      services: [{ slug: 'cardiology', name: 'SYNTHETIC unrelated B service' },
+        ...(originalAvailable ? [{ slug: 'echo', name: russian ? 'SYNTHETIC A service RU' : 'SYNTHETIC A service UZ' }] : [])],
+      doctors: [{ slug: 'doctor-one', name: 'SYNTHETIC unrelated B doctor' },
+        ...(originalAvailable ? [{ slug: 'doctor-two', name: russian ? 'SYNTHETIC A doctor RU' : 'SYNTHETIC A doctor UZ' }] : [])],
+      compatible_pairs: [{ service_slug: 'cardiology', doctor_slug: 'doctor-one' },
+        ...(originalAvailable ? [{ service_slug: 'echo', doctor_slug: 'doctor-two' }] : [])],
+    });
+    mockedOptions.mockResolvedValue(catalog(ru));
+    mockedGetRecovery.mockResolvedValueOnce(record);
+    mockedSubmitRecovery.mockResolvedValueOnce();
+    renderPage(ru ? '/ru/booking' : '/booking');
+    const retry = await screen.findByRole('button', { name: ru ? 'Повторить ту же отправку' : 'Ayni yuborishni takrorlash' });
+    expect(await screen.findByLabelText(ru ? 'Дата' : 'Sana')).toHaveValue(pendingDate);
+    expect(mockedSubmitRecovery).not.toHaveBeenCalled();
+    fireEvent.click(retry);
+    const heading = operation === 'confirmed_appointment'
+      ? (ru ? 'Запись подтверждена.' : 'Qabul tasdiqlandi.')
+      : (ru ? /Заявка отправлена регистратору/ : /So‘rov registratorga yuborildi/);
+    await screen.findByRole('heading', { name: heading });
+    const summary = (russian: boolean) => 'SYNTHETIC A service ' + (russian ? 'RU' : 'UZ')
+      + ' · SYNTHETIC A doctor ' + (russian ? 'RU' : 'UZ') + ' · ' + date + ' 10:00';
+    expect(screen.queryByText(/SYNTHETIC unrelated B service ·/)).not.toBeInTheDocument();
+    if (originalAvailable) expect(await screen.findByText(summary(ru), { exact: true })).toBeInTheDocument();
+    else expect(screen.queryByText(/SYNTHETIC A service/)).not.toBeInTheDocument();
+
+    mockedOptions.mockResolvedValue(catalog(!ru));
+    fireEvent.click(screen.getByRole('link', { name: ru ? 'O‘zbekcha' : 'Русский' }));
+    await screen.findByRole('heading', { name: operation === 'confirmed_appointment'
+      ? (ru ? 'Qabul tasdiqlandi.' : 'Запись подтверждена.')
+      : (ru ? /So‘rov registratorga yuborildi/ : /Заявка отправлена регистратору/) });
+    if (originalAvailable) expect(await screen.findByText(summary(!ru), { exact: true })).toBeInTheDocument();
+    expect(screen.queryByText(/SYNTHETIC unrelated B service ·/)).not.toBeInTheDocument();
+    expect(mockedSubmitRecovery).toHaveBeenCalledExactlyOnceWith(record, 1);
+    expect(mockedResolveRecovery).toHaveBeenCalledExactlyOnceWith(record.id, 1);
+    expect(mockedCreateRecovery).not.toHaveBeenCalled();
+  });
+
+  it('does not borrow an unrelated pair to summarize a restored time change', async () => {
+    const originalId = '3d7bdb53-c26e-46ed-81ec-9e7bdebd12ab';
+    const date = todayInTashkent();
+    savePublicBookingSelection({
+      locale: 'ru', serviceSlug: 'cardiology', doctorSlug: 'doctor-one', date,
+      time: '09:00', settingsVersion: 1, createdAt: Date.now(),
+    });
+    const record = {
+      id: 'synthetic-recovery-a', operation: 'resubmit_request', request_id: originalId,
+      idempotency_key: 'original-exact-key',
+      request_body: JSON.stringify({ expected_version: 4, appointment_date: date, appointment_time: '10:00', expected_settings_version: 1 }),
+      expires_at: new Date(Date.now() + 900_000).toISOString(),
+    } as const;
+    mockedGetRecovery.mockResolvedValueOnce(record);
+    mockedListRequests.mockResolvedValueOnce([{ id: originalId, status: 'needs_new_time', version: 4 }] as never);
+    mockedSubmitRecovery.mockResolvedValueOnce();
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: 'Повторить ту же отправку' }));
+    await screen.findByRole('heading', { name: /Новое время отправлено регистратору/ });
+    expect(screen.queryByText(/Кардиология · Врач Один/)).not.toBeInTheDocument();
+    expect(mockedSubmitRecovery).toHaveBeenCalledExactlyOnceWith(record, 1);
+    expect(mockedResolveRecovery).toHaveBeenCalledExactlyOnceWith(record.id, 1);
+    expect(mockedCreateRecovery).not.toHaveBeenCalled();
+  });
+
+  it('still summarizes a fresh successful booking from its own exact payload', async () => {
+    renderPage();
+    await chooseSlot();
+    fireEvent.click(screen.getByRole('button', { name: 'Отправить заявку' }));
+    await screen.findByRole('heading', { name: /Заявка отправлена регистратору/ });
+    expect(screen.getByText('Кардиология · Врач Один · ' + todayInTashkent() + ' 09:00', { exact: true })).toBeInTheDocument();
+    expect(mockedSubmitRecovery).toHaveBeenCalledTimes(1);
+    expect(mockedCreateRecovery).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { outcome: 'resolved', switchOwner: true },
+    { outcome: 'rejected', switchOwner: true },
+    { outcome: 'resolved', switchOwner: false },
+    { outcome: 'rejected', switchOwner: false },
+  ] as const)('guards definitive completion while cleanup is $outcome (session switched: $switchOwner)', async ({ outcome, switchOwner }) => {
+    const date = todayInTashkent();
+    const recordA = {
+      id: 'synthetic-recovery-a', operation: 'create_request', request_id: null,
+      idempotency_key: 'key-a',
+      request_body: JSON.stringify({ service_slug: 'cardiology', doctor_slug: 'doctor-one',
+        appointment_date: date, appointment_time: '10:00', expected_settings_version: 1 }),
+      expires_at: new Date(Date.now() + 900_000).toISOString(),
+    } as const;
+    const recordB = { ...recordA, id: 'synthetic-recovery-b', idempotency_key: 'key-b' };
+    let finishCleanup!: () => void;
+    let failCleanup!: (error: Error) => void;
+    const cleanup = new Promise<void>((resolve, reject) => { finishCleanup = resolve; failCleanup = reject; });
+    mockedGetRecovery.mockResolvedValueOnce(recordA);
+    mockedSubmitRecovery.mockResolvedValueOnce();
+    mockedResolveRecovery.mockReturnValueOnce(cleanup);
+    renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: 'Повторить ту же отправку' }));
+    await waitFor(() => expect(mockedResolveRecovery).toHaveBeenCalledExactlyOnceWith(recordA.id, 1));
+    if (switchOwner) {
+      mockedAuthSessionGeneration.mockReturnValue(2);
+      mockedAuthState.mockReturnValue({ token: 'synthetic-other-patient', profile: { role: 'Patient' } } as never);
+      mockedGetRecovery.mockResolvedValue(recordB);
+      fireEvent.click(screen.getByRole('link', { name: 'O‘zbekcha' }));
+      await waitFor(() => expect(mockedGetRecovery).toHaveBeenCalledWith(2));
+    }
+    await act(async () => {
+      if (outcome === 'resolved') finishCleanup();
+      else failCleanup(new Error('synthetic cleanup unavailable'));
+    });
+    if (switchOwner) {
+      expect(screen.queryByRole('heading', { name: /So‘rov registratorga yuborildi/ })).not.toBeInTheDocument();
+      expect(screen.queryByText(/Кардиология · Врач Один/)).not.toBeInTheDocument();
+      expect(await screen.findByRole('button', { name: 'Ayni yuborishni takrorlash' })).toBeEnabled();
+      expect(mockedSubmitRecovery).toHaveBeenCalledExactlyOnceWith(recordA, 1);
+      expect(mockedCreateRecovery).not.toHaveBeenCalled();
+      // Current patient B can explicitly retry their own record, never A.
+      fireEvent.click(screen.getByRole('button', { name: 'Ayni yuborishni takrorlash' }));
+      await waitFor(() => expect(mockedSubmitRecovery).toHaveBeenLastCalledWith(recordB, 2));
+    } else {
+      await screen.findByRole('heading', { name: /Заявка отправлена регистратору/ });
+      expect(screen.getByText('Кардиология · Врач Один · ' + date + ' 10:00', { exact: true })).toBeInTheDocument();
+      expect(mockedSubmitRecovery).toHaveBeenCalledExactlyOnceWith(recordA, 1);
+      expect(mockedCreateRecovery).not.toHaveBeenCalled();
+    }
+  });
+
+  it('hides a previously definitive completion after a patient session changes on the retained page', async () => {
+    renderPage();
+    await chooseSlot();
+    fireEvent.click(screen.getByRole('button', { name: 'Отправить заявку' }));
+    await screen.findByRole('heading', { name: /Заявка отправлена регистратору/ });
+    expect(screen.getByText(/Кардиология · Врач Один/)).toBeInTheDocument();
+    mockedAuthSessionGeneration.mockReturnValue(2);
+    mockedAuthState.mockReturnValue({ token: 'synthetic-other-patient', profile: { role: 'Patient' } } as never);
+    fireEvent.click(screen.getByRole('link', { name: 'O‘zbekcha' }));
+    await waitFor(() => expect(mockedGetRecovery).toHaveBeenCalledWith(2));
+    expect(screen.queryByRole('heading', { name: /So‘rov registratorga yuborildi/ })).not.toBeInTheDocument();
+    expect(screen.queryByText(/Кардиология · Врач Один/)).not.toBeInTheDocument();
+    expect(await screen.findByLabelText('Xizmat')).toBeEnabled();
+    expect(mockedSubmitRecovery).toHaveBeenCalledTimes(1);
+    expect(mockedCreateRecovery).toHaveBeenCalledTimes(1);
+  });
+
   describe('server recovery deadline', () => {
     beforeEach(() => { vi.useFakeTimers(); });
     afterEach(() => { vi.useRealTimers(); });

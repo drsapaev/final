@@ -275,6 +275,9 @@ type PatientBookingAttempt =
   | {
     kind: 'resubmit';
     requestId: string;
+    // Only the original live form supplies this pair. A restored payload
+    // for a time change has no service or doctor identity of its own.
+    displayPair?: { serviceSlug: string; doctorSlug: string };
     body: PublicBookingRequestResubmitBody;
     key: string;
     rawBody?: string;
@@ -282,6 +285,26 @@ type PatientBookingAttempt =
   };
 
 type PatientBookingDelivery = PatientBookingAttempt & { sessionGeneration: number };
+type CompletionDetails = {
+  serviceSlug: string;
+  doctorSlug: string;
+  date: string;
+  time: string;
+};
+
+function getCompletionDetails(attempt: PatientBookingAttempt): CompletionDetails | null {
+  const pair = attempt.kind === 'resubmit' ? attempt.displayPair : {
+    serviceSlug: attempt.body.service_slug,
+    doctorSlug: attempt.body.doctor_slug,
+  };
+  const date = attempt.body.appointment_date;
+  const rawTime = attempt.body.appointment_time;
+  const time = typeof rawTime === 'string' ? displayTime(rawTime) : null;
+  if (!pair || typeof pair.serviceSlug !== 'string' || !pair.serviceSlug
+    || typeof pair.doctorSlug !== 'string' || !pair.doctorSlug
+    || typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date) || !time) return null;
+  return { ...pair, date, time };
+}
 type PatientBookingRecovery =
   | { attempt: PatientBookingDelivery; record: PublicBookingAttemptRecovery; rateLimited: boolean }
   | 'expired'
@@ -432,8 +455,13 @@ export default function PatientBookingPage() {
   const [errorKey, setErrorKey] = useState<BookingErrorKey | null>(null);
   const error = errorKey ? copy[errorKey] : '';
   const [noticeKey, setNoticeKey] = useState<'expired' | 'policyChanged' | null>(null);
-  const [completed, setCompleted] = useState(false);
+  const [completionOwner, setCompletionOwner] = useState<number | null>(null);
+  // App's auth subscription re-renders the retained page. Do not expose
+  // a previous principal's outcome even before effect cleanup runs.
+  const completed = completionOwner !== null && isPatientSession()
+    && getAuthSessionGeneration() === completionOwner;
   const [completedAsAppointment, setCompletedAsAppointment] = useState(false);
+  const [completionDetails, setCompletionDetails] = useState<CompletionDetails | null>(null);
   // Store the definitive outcome, not the language active when it arrived.
   const [completionMessageKey, setCompletionMessageKey] = useState<
     'appointmentCreated' | 'requestResubmitted' | 'requestSent' | null
@@ -622,6 +650,13 @@ export default function PatientBookingPage() {
   const patient = isPatientSession();
   const patientSessionGeneration = getAuthSessionGeneration();
   const otherRoleSignedIn = Boolean(getState().token) && !patient;
+  useEffect(() => {
+    if (completionOwner === null || (patient && patientSessionGeneration === completionOwner)) return;
+    setCompletionOwner(null);
+    setCompletedAsAppointment(false);
+    setCompletionDetails(null);
+    setCompletionMessageKey(null);
+  }, [completionOwner, patient, patientSessionGeneration]);
   const loadCurrentRecovery = useCallback(async (): Promise<PublicBookingAttemptRecovery | null | 'failed'> => {
     const requestGeneration = ++recoveryRequestGeneration.current;
     const sessionGeneration = getAuthSessionGeneration();
@@ -783,8 +818,13 @@ export default function PatientBookingPage() {
         // The booking result is already definitive; idempotent recovery remains
         // available until its server-side TTL removes the row.
       }
+      // Cleanup can settle after a different patient is already active.
+      // Keep their current recovery and do not publish the old outcome.
+      if (!sessionIsCurrent()) return;
       setRecovery(null);
-      setCompleted(true);
+      setCompletionOwner(sessionGeneration);
+      // Never summarize the unrelated selection restored on this page.
+      setCompletionDetails(getCompletionDetails(attempt));
       const isConfirmedAppointment = attempt.kind === 'confirmed';
       setCompletedAsAppointment(isConfirmedAppointment);
       setCompletionMessageKey(isConfirmedAppointment
@@ -987,6 +1027,7 @@ export default function PatientBookingPage() {
         ? {
           kind: 'resubmit',
           requestId: resubmitContext.requestId,
+          displayPair: { serviceSlug, doctorSlug },
           body: {
             expected_version: resubmitContext.expectedVersion,
             appointment_date: date,
@@ -1102,8 +1143,8 @@ export default function PatientBookingPage() {
     }
   };
 
-  const selectedService = options?.services.find((service) => service.slug === serviceSlug);
-  const selectedDoctor = options?.doctors.find((doctor) => doctor.slug === doctorSlug);
+  const completedService = options?.services.find((service) => service.slug === completionDetails?.serviceSlug);
+  const completedDoctor = options?.doctors.find((doctor) => doctor.slug === completionDetails?.doctorSlug);
   const showBookingAvailabilityStatus = !recovery && !completed;
   const showBookingForm = !optionsLoading && bookingConfigurationUsable && options && !completed
     && (!hasResubmitNavigationState || Boolean(resubmitContext && pairIsAllowed));
@@ -1323,7 +1364,9 @@ export default function PatientBookingPage() {
                 <p className="public-site__muted">{copy.responseTime}</p>
               </>
             )}
-            {selectedService && selectedDoctor ? <p>{selectedService.name} · {selectedDoctor.name} · {date} {time}</p> : null}
+            {completionDetails && completedService && completedDoctor
+              ? <p>{completedService.name} · {completedDoctor.name} · {completionDetails.date} {completionDetails.time}</p>
+              : null}
           </section>
         ) : null}
         <footer className="public-site__footer">
