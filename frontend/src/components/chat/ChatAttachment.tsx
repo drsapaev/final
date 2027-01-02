@@ -37,28 +37,6 @@ export function resolveChatAttachment(raw: unknown, messageId: unknown): Attachm
   }
 }
 
-// History from ChatContext currently has no row-level login provenance.
-// Retire the whole observed cohort on session replacement/termination, even
-// for attachment rows that are not currently mounted by the virtualizer.
-export function useChatAttachmentCohort() {
-  const [sessionGeneration] = useState(getAuthSessionGeneration);
-  const [retired, setRetired] = useState(false);
-  useLayoutEffect(() => {
-    const retire = () => setRetired(true);
-    const checkOwner = () => {
-      if (getAuthSessionGeneration() !== sessionGeneration) retire();
-    };
-    window.addEventListener('authStateChanged', checkOwner);
-    window.addEventListener('authSessionEnded', retire);
-    checkOwner();
-    return () => {
-      window.removeEventListener('authStateChanged', checkOwner);
-      window.removeEventListener('authSessionEnded', retire);
-    };
-  }, [sessionGeneration]);
-  return { sessionGeneration, active: !retired && getAuthSessionGeneration() === sessionGeneration };
-}
-
 // The previous controlling SW already respects Request.cache. Force the
 // standard Axios fetch adapter for these requests only, so older workers
 // cannot serve a cached attachment while the new worker is activating.

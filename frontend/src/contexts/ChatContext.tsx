@@ -46,6 +46,7 @@ interface WsIncomingMessage {
 interface ChatContextValue {
   conversations: ChatConversation[];
   messages: ChatMessage[];
+  attachmentSessionGeneration: number | null;
   activeConversation: number | null;
   unreadCount: number;
   isConnected: boolean;
@@ -72,6 +73,27 @@ interface ChatContextValue {
   uploadFile: (recipientId: number, file: File) => Promise<ChatMessage>;
 }
 
+// Local-only provenance. A symbol survives immutable row copies (read status,
+// reactions and the grouped UI), but is never serialized into API payloads.
+const ATTACHMENT_OWNER = Symbol('chat attachment owner generation');
+type AttachmentOwnedMessage = ChatMessage & { [ATTACHMENT_OWNER]?: number };
+type AttachmentOwner = { generation: number; userId: number };
+
+export function getChatMessageAttachmentGeneration(message: unknown): number | null {
+  if (!message || typeof message !== 'object') return null;
+  return (message as AttachmentOwnedMessage)[ATTACHMENT_OWNER] ?? null;
+}
+
+function withAttachmentOwner(message: ChatMessage, owner: AttachmentOwner | null): ChatMessage {
+  const row: AttachmentOwnedMessage = { ...message };
+  delete row[ATTACHMENT_OWNER];
+  if (owner && (String(message.sender_id) === String(owner.userId) ||
+      String(message.recipient_id) === String(owner.userId))) {
+    row[ATTACHMENT_OWNER] = owner.generation;
+  }
+  return row;
+}
+
 interface ChatProviderProps {
   children: ReactNode;
 }
@@ -93,6 +115,40 @@ export const ChatProvider = ({ children }: ChatProviderProps) => {
 
   const [conversations, setConversations] = useState<ChatConversation[]>([]);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [attachmentSessionGeneration, setAttachmentSessionGeneration] = useState<number | null>(() =>
+    user?.id && token && tokenManager.getAccessToken() === token ? getAuthSessionGeneration() : null);
+  const attachmentOwnerRef = useRef<AttachmentOwner | null>(
+    attachmentSessionGeneration !== null && user?.id ? { generation: attachmentSessionGeneration, userId: user.id } : null);
+  const retiredAttachmentGenerationRef = useRef<number | null>(null);
+  const retireAttachmentOwner = useCallback(() => {
+    retiredAttachmentGenerationRef.current = getAuthSessionGeneration();
+    attachmentOwnerRef.current = null;
+    setAttachmentSessionGeneration(null);
+  }, []);
+  const syncAttachmentOwner = useCallback((state: AuthState) => {
+    const generation = getAuthSessionGeneration();
+    const previous = attachmentOwnerRef.current;
+    if (!state.profile?.id || !state.token || !tokenManager.getAccessToken()) {
+      retireAttachmentOwner();
+      return;
+    }
+    if (previous?.generation === generation) {
+      if (previous.userId !== state.profile.id) retireAttachmentOwner();
+      return;
+    }
+    if (retiredAttachmentGenerationRef.current === generation ||
+        tokenManager.getAccessToken() !== state.token) return;
+    attachmentOwnerRef.current = { generation, userId: state.profile.id };
+    setAttachmentSessionGeneration(generation);
+  }, [retireAttachmentOwner]);
+  const captureAttachmentOwner = useCallback(() => {
+    const owner = attachmentOwnerRef.current;
+    return owner && owner.generation === getAuthSessionGeneration() && tokenManager.getAccessToken() ? owner : null;
+  }, []);
+  const currentAttachmentOwner = useCallback((owner: AttachmentOwner | null) =>
+    owner && captureAttachmentOwner() === owner ? owner : null, [captureAttachmentOwner]);
+
+
   const [activeConversation, setActiveConversation] = useState<number | null>(null);
   const [unreadCount, setUnreadCount] = useState<number>(0);
   const [isConnected, setIsConnected] = useState<boolean>(false);
@@ -115,7 +171,7 @@ export const ChatProvider = ({ children }: ChatProviderProps) => {
 
   // Храним актуальные функции в ref
   // Это предотвращает разрыв соединения WebSocket при обновлении функций/стейта
-  const handleNewMessageRef = useRef<((message: ChatMessage) => void) | null>(null);
+  const handleNewMessageRef = useRef<((message: ChatMessage, owner: AttachmentOwner | null) => void) | null>(null);
   const loadConversationsRef = useRef<((options?: { syncUnread?: boolean }) => Promise<void>) | null>(null);
   const chatSnapshotSyncUserRef = useRef<number | null>(null);
 
@@ -140,9 +196,17 @@ export const ChatProvider = ({ children }: ChatProviderProps) => {
   useEffect(() => {
     const unsubscribe = auth.subscribe((state) => {
       setAuthState(state as AuthState);
+      syncAttachmentOwner(state as AuthState);
     });
-    return unsubscribe;
-  }, []);
+    const sync = () => syncAttachmentOwner(auth.getState() as AuthState);
+    window.addEventListener('authStateChanged', sync);
+    window.addEventListener('authSessionEnded', retireAttachmentOwner);
+    return () => {
+      unsubscribe();
+      window.removeEventListener('authStateChanged', sync);
+      window.removeEventListener('authSessionEnded', retireAttachmentOwner);
+    };
+  }, [syncAttachmentOwner, retireAttachmentOwner]);
 
   const markConversationLocallyRead = useCallback((userId: number): void => {
     if (!userId) return;
@@ -234,7 +298,7 @@ export const ChatProvider = ({ children }: ChatProviderProps) => {
   }, [isBoardRoute, isPublicRoute, location.pathname]);
 
   // Обработка сообщения
-  const handleNewMessage = useCallback((message: ChatMessage): void => {
+  const handleNewMessage = useCallback((message: ChatMessage, owner: AttachmentOwner | null): void => {
     if (isBoardRoute || isPublicRoute) {
       return;
     }
@@ -259,7 +323,7 @@ export const ChatProvider = ({ children }: ChatProviderProps) => {
     if (currentActive && (isIncoming || isOutgoingSync)) {
       setMessages((prev) => {
         if (prev.some((m) => m.id === message.id)) return prev;
-        return [message, ...prev];
+        return [withAttachmentOwner(message, currentAttachmentOwner(owner)), ...prev];
       });
     }
 
@@ -324,7 +388,7 @@ export const ChatProvider = ({ children }: ChatProviderProps) => {
         message.sender_name || `User ${message.sender_id}`
       );
     }
-  }, [isBoardRoute, isPublicRoute, user, loadConversations, isChatOpen, markMessageAsRead, mutedConversations]);
+  }, [currentAttachmentOwner, isBoardRoute, isPublicRoute, user, loadConversations, isChatOpen, markMessageAsRead, mutedConversations]);
 
   // Обновляем ref при изменении handleNewMessage
   useEffect(() => {
@@ -448,6 +512,7 @@ export const ChatProvider = ({ children }: ChatProviderProps) => {
       const wsUrl = `${wsBase}/ws/chat`;
 
       const generation = getAuthSessionGeneration();
+      const socketAttachmentOwner = captureAttachmentOwner();
       const ws = new WebSocket(wsUrl);
       activeSocket = ws;
 
@@ -474,6 +539,12 @@ export const ChatProvider = ({ children }: ChatProviderProps) => {
       };
 
       ws.onmessage = (event: MessageEvent) => {
+        // All dispatches must belong to this live socket and login, including
+        // read/reaction/delete events with IDs also present in a new session.
+        // Ordinary credential renewal preserves the login generation.
+        if (!isMounted || wsRef.current !== ws || getAuthSessionGeneration() !== generation ||
+            retiredAttachmentGenerationRef.current === generation ||
+            (socketAttachmentOwner && !currentAttachmentOwner(socketAttachmentOwner))) return;
         try {
           const parsed = parseWsEvent(event.data as string);
           if (!parsed) return;
@@ -494,7 +565,7 @@ export const ChatProvider = ({ children }: ChatProviderProps) => {
           if (data.type === MESSAGE_EVENT_TYPES.NEW_MESSAGE) {
             // Используем ref для вызова актуальной версии функции
             if (data.message && handleNewMessageRef.current) {
-              handleNewMessageRef.current(data.message);
+              handleNewMessageRef.current(data.message, socketAttachmentOwner);
             }
           } else if (data.type === MESSAGE_EVENT_TYPES.TYPING) {
             setTypingUsers((prev) => ({ ...prev, [String(data.sender_id)]: data.is_typing }));
@@ -615,17 +686,22 @@ export const ChatProvider = ({ children }: ChatProviderProps) => {
         }
       }
     };
-  }, [isBoardRoute, isPublicRoute, token, refreshUnreadCount, requestOnlineStatus, syncChatSnapshot]);
+  }, [isBoardRoute, isPublicRoute, token, refreshUnreadCount, requestOnlineStatus, syncChatSnapshot, captureAttachmentOwner, currentAttachmentOwner]);
 
   // Загрузка сообщений (при открытии чата)
   const [hasMore, setHasMore] = useState<boolean>(false);
 
   const loadMessages = useCallback(async (userId: number): Promise<void> => {
     if (!user) return;
+    const requestGeneration = getAuthSessionGeneration();
+    const owner = captureAttachmentOwner();
+    const stillCurrent = () => getAuthSessionGeneration() === requestGeneration && (!owner || currentAttachmentOwner(owner) === owner);
     setIsLoading(true);
     try {
       const data = (await messagesApi.getConversation(userId)) as ChatConversationResponse;
-      setMessages(data.messages || []);
+      if (!stillCurrent()) return;
+      const accepted = currentAttachmentOwner(owner);
+      setMessages((data.messages || []).map(message => withAttachmentOwner(message, accepted)));
       setHasMore(Boolean(data.has_more));
 
       // Важно: обновляем и ref и state
@@ -640,38 +716,45 @@ export const ChatProvider = ({ children }: ChatProviderProps) => {
     } catch (e) {
       logger.error('Failed to load messages:', e);
     } finally {
-      setIsLoading(false);
+      if (stillCurrent()) setIsLoading(false);
     }
-  }, [user, markConversationLocallyRead]);
+  }, [user, markConversationLocallyRead, captureAttachmentOwner, currentAttachmentOwner]);
 
   const loadMoreMessages = useCallback(async (): Promise<void> => {
     const userId = activeConversationRef.current;
     if (!userId || !hasMore || isLoading) return;
 
+    const requestGeneration = getAuthSessionGeneration();
+    const owner = captureAttachmentOwner();
     // setIsLoading(true); // Не блокируем весь UI, можно отдельный стейт loadingMore
     try {
       const currentLength = messages.length;
       const data = (await messagesApi.getConversation(userId, currentLength)) as ChatConversationResponse;
 
-      setMessages((prev) => [...prev, ...(data.messages || [])]);
+      if (getAuthSessionGeneration() !== requestGeneration || (owner && !currentAttachmentOwner(owner))) return;
+      const accepted = currentAttachmentOwner(owner);
+      setMessages((prev) => [...prev, ...(data.messages || []).map(message => withAttachmentOwner(message, accepted))]);
       setHasMore(Boolean(data.has_more));
     } catch (e) {
       logger.error('Failed to load more messages:', e);
     }
-  }, [messages.length, hasMore, isLoading]);
+  }, [messages.length, hasMore, isLoading, captureAttachmentOwner, currentAttachmentOwner]);
 
   const sendMessage = useCallback(async (recipientId: number, content: string): Promise<ChatMessage> => {
+    const owner = captureAttachmentOwner();
+    const requestGeneration = getAuthSessionGeneration();
     const message = (await messagesApi.sendMessage(recipientId, content)) as ChatMessage;
+    if (getAuthSessionGeneration() !== requestGeneration || (owner && !currentAttachmentOwner(owner))) return message;
     if (activeConversationRef.current === recipientId) {
       // Проверка на дубликаты - сообщение может прийти через WebSocket раньше
       setMessages((prev) => {
         if (prev.some((m) => m.id === message.id)) return prev;
-        return [message, ...prev];
+        return [withAttachmentOwner(message, currentAttachmentOwner(owner)), ...prev];
       });
     }
     void loadConversations();
     return message;
-  }, [loadConversations]);
+  }, [loadConversations, captureAttachmentOwner, currentAttachmentOwner]);
 
   // Закрыть активную беседу
   const closeConversation = useCallback((): void => {
@@ -761,6 +844,7 @@ export const ChatProvider = ({ children }: ChatProviderProps) => {
   const value: ChatContextValue = useMemo(() => ({
     conversations,
     messages,
+    attachmentSessionGeneration,
     activeConversation,
     unreadCount,
     isConnected,
@@ -787,7 +871,7 @@ export const ChatProvider = ({ children }: ChatProviderProps) => {
     deleteMessage,
     uploadFile
   }), [
-    conversations, messages, activeConversation, unreadCount,
+    conversations, messages, attachmentSessionGeneration, activeConversation, unreadCount,
     isConnected, isLoading, typingUsers, isChatOpen,
     mutedConversations, onlineUsers, hasMore,
     // Action identities (all useCallback-stable; listed so useMemo refreshes

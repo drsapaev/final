@@ -1,9 +1,9 @@
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useEffect } from 'react';
 import { MemoryRouter } from 'react-router-dom';
-import { ChatProvider, useChat } from '../ChatContext';
+import { ChatProvider, getChatMessageAttachmentGeneration, useChat } from '../ChatContext';
 import { MESSAGE_EVENT_TYPES } from '../../constants/messagingContract';
 
 const {
@@ -250,6 +250,37 @@ function renderChat(openChat = true) {
   );
 }
 
+function AttachmentHarness() {
+  const { messages, attachmentSessionGeneration, loadMessages, loadMoreMessages } = useChat();
+  return <>
+    <output data-testid="attachment-session">{String(attachmentSessionGeneration)}</output>
+    <output data-testid="attachment-rows">{JSON.stringify(messages.map(row => ({
+      id: row.id, generation: getChatMessageAttachmentGeneration(row),
+    })))}</output>
+    <output data-testid="attachment-message-state">{JSON.stringify(messages.map(row => ({
+      id: row.id, is_read: row.is_read, reactions: row.reactions ?? [],
+    })))}</output>
+    <button onClick={() => void loadMessages(2)}>Synthetic load history</button>
+    <button onClick={() => void loadMoreMessages()}>Synthetic next history page</button>
+  </>;
+}
+
+function renderAttachmentChat() {
+  return render(<MemoryRouter initialEntries={['/admin']}><ChatProvider><AttachmentHarness /></ChatProvider></MemoryRouter>);
+}
+
+const syntheticAttachment = (id: number) => ({
+  id, sender_id: 2, recipient_id: 1, content: '/api/v1/messages/download/' + id + '/20270102_090000_synthetic.png',
+  message_type: 'image', is_read: false, created_at: '2027-01-02T09:00:00Z',
+});
+
+function deferredHistory() {
+  type History = { messages: ReturnType<typeof syntheticAttachment>[]; has_more: boolean };
+  let resolve!: (value: History) => void;
+  const promise = new Promise<History>((done) => { resolve = done; });
+  return { promise, resolve };
+}
+
 describe('ChatContext', () => {
   beforeEach(() => {
     MockWebSocket.instances = [];
@@ -277,6 +308,161 @@ describe('ChatContext', () => {
 
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  it('does not relabel retained rows after authSessionEnded and recovers only after fresh history for the replacement login', async () => {
+    messagesApiMockTyped.getConversation.mockResolvedValueOnce({ messages: [syntheticAttachment(42)], has_more: true });
+    const view = renderAttachmentChat();
+    fireEvent.click(screen.getByRole('button', { name: 'Synthetic load history' }));
+    await waitFor(() => expect(screen.getByTestId('attachment-rows')).toHaveTextContent('[{"id":42,"generation":1}]'));
+    expect(screen.getByTestId('attachment-session')).toHaveTextContent('1');
+
+    const delayed = deferredHistory();
+    messagesApiMockTyped.getConversation.mockReturnValueOnce(delayed.promise);
+    fireEvent.click(screen.getByRole('button', { name: 'Synthetic load history' }));
+    act(() => window.dispatchEvent(new Event('authSessionEnded')));
+    expect(screen.getByTestId('attachment-session')).toHaveTextContent('null');
+    expect(screen.getByTestId('attachment-rows')).toHaveTextContent('[{"id":42,"generation":1}]');
+    // Same-generation notification does not revive the ended session.
+    act(() => window.dispatchEvent(new Event('authStateChanged')));
+    expect(screen.getByTestId('attachment-session')).toHaveTextContent('null');
+
+    const publish = authMock.subscribe.mock.calls[0]?.[0];
+    expect(publish).toBeTypeOf('function');
+    act(() => {
+      generationMock.mockReturnValue(2);
+      tokenManagerMock.getAccessToken.mockReturnValue('synthetic-login-b');
+      publish?.({ profile: { id: 1, username: 'alice', full_name: 'Alice Demo' }, token: 'synthetic-login-b' });
+    });
+    expect(screen.getByTestId('attachment-session')).toHaveTextContent('2');
+    expect(screen.getByTestId('attachment-rows')).toHaveTextContent('[{"id":42,"generation":1}]');
+    messagesApiMockTyped.getConversation.mockResolvedValueOnce({ messages: [syntheticAttachment(42)], has_more: true });
+    fireEvent.click(screen.getByRole('button', { name: 'Synthetic load history' }));
+    await waitFor(() => expect(screen.getByTestId('attachment-rows')).toHaveTextContent('[{"id":42,"generation":2}]'));
+    await act(async () => { delayed.resolve({ messages: [syntheticAttachment(99)], has_more: false }); });
+    expect(screen.getByTestId('attachment-rows')).toHaveTextContent('[{"id":42,"generation":2}]');
+    view.unmount();
+  });
+
+  it('does not attach a late old socket event to the new login; current socket uses captured owner and read copies preserve it', async () => {
+    messagesApiMockTyped.getConversation.mockResolvedValueOnce({ messages: [syntheticAttachment(42)], has_more: false });
+    const view = renderAttachmentChat();
+    await waitFor(() => expect(MockWebSocket.instances).toHaveLength(1));
+    const old = MockWebSocket.instances[0];
+    const lateMessage = old.onmessage;
+    await act(async () => old.triggerOpen());
+    fireEvent.click(screen.getByRole('button', { name: 'Synthetic load history' }));
+    await waitFor(() => expect(screen.getByTestId('attachment-rows')).toHaveTextContent('[{"id":42,"generation":1}]'));
+    const publish = authMock.subscribe.mock.calls[0]?.[0];
+    act(() => {
+      generationMock.mockReturnValue(2);
+      tokenManagerMock.getAccessToken.mockReturnValue('synthetic-login-b');
+      publish?.({ profile: { id: 1, username: 'alice', full_name: 'Alice Demo' }, token: 'synthetic-login-b' });
+    });
+    await waitFor(() => expect(MockWebSocket.instances).toHaveLength(2));
+    const current = MockWebSocket.instances[1];
+    await act(async () => current.triggerOpen());
+    await act(async () => lateMessage?.({ data: JSON.stringify({
+      type: MESSAGE_EVENT_TYPES.NEW_MESSAGE, message: syntheticAttachment(99),
+    }) }));
+    expect(screen.getByTestId('attachment-rows')).toHaveTextContent('[{"id":42,"generation":1}]');
+    await act(async () => current.triggerMessage({
+      type: MESSAGE_EVENT_TYPES.NEW_MESSAGE, message: syntheticAttachment(43),
+    }));
+    expect(screen.getByTestId('attachment-rows')).toHaveTextContent('[{"id":43,"generation":2},{"id":42,"generation":1}]');
+    await act(async () => current.triggerMessage({ type: MESSAGE_EVENT_TYPES.MESSAGE_READ, message_id: 43 }));
+    expect(screen.getByTestId('attachment-rows')).toHaveTextContent('[{"id":43,"generation":2},{"id":42,"generation":1}]');
+    view.unmount();
+  });
+
+  it('rejects stale socket read, reaction, delete and heartbeat callbacks while accepting current events after token renewal', async () => {
+    const rows = [syntheticAttachment(42), syntheticAttachment(43)];
+    const unread = JSON.stringify(rows.map(row => ({ id: row.id, is_read: false, reactions: [] })));
+    const state = () => screen.getByTestId('attachment-message-state').textContent;
+    messagesApiMockTyped.getConversation.mockResolvedValueOnce({ messages: rows, has_more: false });
+    const view = renderAttachmentChat();
+    try {
+      await waitFor(() => expect(MockWebSocket.instances).toHaveLength(1));
+      const old = MockWebSocket.instances[0];
+      const archived = old.onmessage;
+      expect(archived).toBeTypeOf('function');
+      await act(async () => old.triggerOpen());
+      fireEvent.click(screen.getByRole('button', { name: 'Synthetic load history' }));
+      await waitFor(() => expect(state()).toBe(unread));
+      const read = { type: MESSAGE_EVENT_TYPES.MESSAGE_READ, message_id: 42 };
+      const readMany = { type: MESSAGE_EVENT_TYPES.MESSAGES_READ, message_ids: [43] };
+      const reaction = { type: MESSAGE_EVENT_TYPES.REACTION_UPDATE, message_id: 42, reactions: [{ user_id: 2, reaction: '👍' }] };
+      const deleted = { type: MESSAGE_EVENT_TYPES.MESSAGE_DELETED, message_id: 42 };
+      const ping = { type: MESSAGE_EVENT_TYPES.PING };
+      const dispatchStale = async () => {
+        const sent = old.sent.length;
+        for (const event of [read, readMany, reaction, deleted, ping]) {
+          await act(async () => archived?.({ data: JSON.stringify(event) }));
+          expect(state()).toBe(unread);
+        }
+        expect(old.sent).toHaveLength(sent);
+      };
+      // Retirement must take effect even before the old socket is replaced.
+      act(() => window.dispatchEvent(new Event('authSessionEnded')));
+      await dispatchStale();
+      const publish = authMock.subscribe.mock.calls[0]?.[0];
+      act(() => {
+        generationMock.mockReturnValue(2);
+        tokenManagerMock.getAccessToken.mockReturnValue('synthetic-login-b');
+        publish?.({ profile: { id: 1, username: 'alice', full_name: 'Alice Demo' }, token: 'synthetic-login-b' });
+      });
+      await waitFor(() => expect(MockWebSocket.instances).toHaveLength(2));
+      const current = MockWebSocket.instances[1];
+      await act(async () => current.triggerOpen());
+      messagesApiMockTyped.getConversation.mockResolvedValueOnce({ messages: rows, has_more: false });
+      fireEvent.click(screen.getByRole('button', { name: 'Synthetic load history' }));
+      await waitFor(() => expect(screen.getByTestId('attachment-rows')).toHaveTextContent('[{"id":42,"generation":2},{"id":43,"generation":2}]'));
+      await dispatchStale();
+      // Real in-login refresh keeps the generation; no token equality check
+      // against the old handshake should block the current socket's events.
+      tokenManagerMock.getAccessToken.mockReturnValue('synthetic-renewed-b');
+      await act(async () => current.triggerMessage(read));
+      expect(JSON.parse(state() ?? '[]')).toEqual([
+        { id: 42, is_read: true, reactions: [] }, { id: 43, is_read: false, reactions: [] },
+      ]);
+      await act(async () => current.triggerMessage(readMany));
+      expect(JSON.parse(state() ?? '[]').map((row: { is_read: boolean }) => row.is_read)).toEqual([true, true]);
+      await act(async () => current.triggerMessage(reaction));
+      expect(JSON.parse(state() ?? '[]')[0].reactions).toEqual(reaction.reactions);
+      expect(screen.getByTestId('attachment-rows')).toHaveTextContent('[{"id":42,"generation":2},{"id":43,"generation":2}]');
+      await act(async () => current.triggerMessage(ping));
+      expect(current.sent.map(payload => JSON.parse(payload))).toContainEqual(expect.objectContaining({ type: MESSAGE_EVENT_TYPES.PONG }));
+      await act(async () => current.triggerMessage(deleted));
+      expect(JSON.parse(state() ?? '[]')).toEqual([{ id: 43, is_read: true, reactions: [] }]);
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it('keeps pagination provenance separate and discards a delayed page from the previous login', async () => {
+    messagesApiMockTyped.getConversation.mockResolvedValueOnce({ messages: [syntheticAttachment(42)], has_more: true });
+    const view = renderAttachmentChat();
+    fireEvent.click(screen.getByRole('button', { name: 'Synthetic load history' }));
+    await waitFor(() => expect(screen.getByTestId('attachment-rows')).toHaveTextContent('[{"id":42,"generation":1}]'));
+    const delayed = deferredHistory();
+    messagesApiMockTyped.getConversation.mockReturnValueOnce(delayed.promise);
+    fireEvent.click(screen.getByRole('button', { name: 'Synthetic next history page' }));
+    expect(messagesApiMockTyped.getConversation).toHaveBeenLastCalledWith(2, 1);
+    const publish = authMock.subscribe.mock.calls[0]?.[0];
+    act(() => {
+      generationMock.mockReturnValue(2);
+      tokenManagerMock.getAccessToken.mockReturnValue('synthetic-login-b');
+      publish?.({ profile: { id: 1, username: 'alice', full_name: 'Alice Demo' }, token: 'synthetic-login-b' });
+    });
+    messagesApiMockTyped.getConversation.mockResolvedValueOnce({ messages: [syntheticAttachment(43)], has_more: true });
+    fireEvent.click(screen.getByRole('button', { name: 'Synthetic load history' }));
+    await waitFor(() => expect(screen.getByTestId('attachment-rows')).toHaveTextContent('[{"id":43,"generation":2}]'));
+    messagesApiMockTyped.getConversation.mockResolvedValueOnce({ messages: [syntheticAttachment(44)], has_more: false });
+    fireEvent.click(screen.getByRole('button', { name: 'Synthetic next history page' }));
+    await waitFor(() => expect(screen.getByTestId('attachment-rows')).toHaveTextContent('[{"id":43,"generation":2},{"id":44,"generation":2}]'));
+    await act(async () => { delayed.resolve({ messages: [syntheticAttachment(99)], has_more: false }); });
+    expect(screen.getByTestId('attachment-rows')).toHaveTextContent('[{"id":43,"generation":2},{"id":44,"generation":2}]');
+    view.unmount();
   });
 
   it('ignores a retired socket close without changing the current connection or its renewed retry', async () => {

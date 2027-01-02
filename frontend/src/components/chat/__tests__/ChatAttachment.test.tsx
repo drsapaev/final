@@ -1,4 +1,4 @@
-import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import nodePath from 'node:path';
@@ -12,7 +12,7 @@ vi.mock('../../../i18n/useTranslation', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
 }));
 
-import ChatAttachment, { chatAttachmentRequestConfig, resolveChatAttachment, useChatAttachmentCohort } from '../ChatAttachment';
+import ChatAttachment, { chatAttachmentRequestConfig, resolveChatAttachment } from '../ChatAttachment';
 
 const filename = '20270102_080000_7_synthetic_отчёт.pdf';
 const url = '/api/v1/messages/download/42/' + filename + '?name=отчёт.pdf';
@@ -56,22 +56,6 @@ afterEach(() => {
 });
 
 describe('authenticated chat attachment', () => {
-  it.each(['authStateChanged', 'authSessionEnded'])('retires the parent cohort across %s; a new instance can adopt the current session', (event) => {
-    const prior = renderHook(() => useChatAttachmentCohort());
-    expect(prior.result.current).toEqual({ sessionGeneration: 1, active: true });
-    act(() => {
-      if (event === 'authStateChanged') mocks.generation = 2;
-      window.dispatchEvent(new Event(event));
-    });
-    expect(prior.result.current).toEqual({ sessionGeneration: 1, active: false });
-    mocks.generation = 2;
-    prior.rerender();
-    expect(prior.result.current).toEqual({ sessionGeneration: 1, active: false });
-    prior.unmount();
-    const current = renderHook(() => useChatAttachmentCohort());
-    expect(current.result.current).toEqual({ sessionGeneration: 2, active: true });
-  });
-
   it('accepts canonical relative and legacy route, localized filename, without forwarding query', () => {
     expect(resolveChatAttachment(url, 42)).toEqual({ path, name: 'отчёт.pdf' });
     expect(resolveChatAttachment('/api/v1/messages/download/' + filename + '?name=' + encodeURIComponent('ҳисобот.pdf'), 42))
@@ -194,6 +178,27 @@ describe('authenticated chat attachment', () => {
     await act(async () => { pending.resolve({ data: new Blob(['old']) }); });
     expect(createUrl).not.toHaveBeenCalled();
     expect(click).not.toHaveBeenCalled();
+  });
+
+  it('recovers in retained parent only when a new message generation is proven and remounts the observer', async () => {
+    mocks.get.mockResolvedValueOnce({ data: new Blob(['old'], { type: 'image/png' }) })
+      .mockResolvedValueOnce({ data: new Blob(['new'], { type: 'image/png' }) });
+    const row = (generation: number, participant: boolean) =>
+      <ChatAttachment key={`42:${generation}`} messageId={42} content={imageUrl} image
+        sessionGeneration={generation} participant={participant} />;
+    const { rerender } = render(row(1, true));
+    expect(await screen.findByRole('img', { name: 'image.png' })).toBeInTheDocument();
+    act(() => {
+      mocks.generation = 2;
+      window.dispatchEvent(new Event('authStateChanged'));
+    });
+    rerender(row(1, false));
+    expect(screen.queryByRole('img')).toBeNull();
+    expect(mocks.get).toHaveBeenCalledTimes(1);
+    rerender(row(2, true));
+    expect(await screen.findByRole('img', { name: 'image.png' })).toBeInTheDocument();
+    expect(mocks.get).toHaveBeenCalledTimes(2);
+    expect(mocks.get.mock.calls[1][1]).toMatchObject({ expectedAuthSessionGeneration: 2 });
   });
 
   it('a freshly mounted observer with a current explicit generation can read its own attachment', async () => {

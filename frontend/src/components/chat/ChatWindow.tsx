@@ -19,7 +19,8 @@ import MessageContextMenu from './MessageContextMenu';
 import ReactMarkdown from 'react-markdown';
 import LinkPreview from './LinkPreview';
 import FileUploader from './FileUploader';
-import ChatAttachment, { useChatAttachmentCohort } from './ChatAttachment';
+import ChatAttachment from './ChatAttachment';
+import { getChatMessageAttachmentGeneration } from '../../contexts/ChatContext';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { useToast } from '../../components/common/Toast';
 import logger from '../../utils/logger';
@@ -101,15 +102,13 @@ const ChatWindow = ({ isOpen, onClose }: { isOpen: boolean; onClose: () => void 
   const confirm = confirmRaw;
   const [authState, setAuthState] = useState(auth.getState());
   const user = authState.profile;
-  // ChatContext currently exposes history without per-row session provenance.
-  // Never promote a retained history row to a replacement login generation.
-  const attachmentCohort = useChatAttachmentCohort();
   const { addToast } = useToast() as { addToast: (toast: unknown) => void };
   const { t: rawT } = useTranslation();
   const t = rawT;  // PR-72
   const {
     conversations,
     messages,
+    attachmentSessionGeneration,
     activeConversation,
 
     isConnected,
@@ -1121,12 +1120,17 @@ const ChatWindow = ({ isOpen, onClose }: { isOpen: boolean; onClose: () => void 
                                                                         <div className="message-content">
                                                                             {(item.message_type === 'image' || item.message_type === 'file' ||
                               (item.file_id && item.file_url && item.message_type !== 'voice')) ?
-                              <ChatAttachment
-                                messageId={item.id}
-                                content={safeMessageURL(item.content)}
-                                image={item.message_type === 'image'}
-                                sessionGeneration={attachmentCohort.sessionGeneration}
-                                participant={attachmentCohort.active && user?.id != null && (user.id === item.sender_id || user.id === item.recipient_id)} /> :
+                              (() => {
+                                const generation = getChatMessageAttachmentGeneration(item);
+                                return <ChatAttachment
+                                  key={`${item.id}:${generation ?? 'unowned'}`}
+                                  messageId={item.id}
+                                  content={safeMessageURL(item.content)}
+                                  image={item.message_type === 'image'}
+                                  sessionGeneration={generation ?? -1}
+                                  participant={generation !== null && generation === attachmentSessionGeneration &&
+                                    user?.id != null && (user.id === item.sender_id || user.id === item.recipient_id)} />;
+                              })() :
 
                               <ReactMarkdown
                                 urlTransform={(url) => {
