@@ -25,7 +25,10 @@
  *    15. Path traversal in file upload → blocked
  */
 
-import { test, expect } from '@playwright/test';
+import { test, expect, type BrowserContext } from '@playwright/test';
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { installAuthenticatedQaHarness } from '../support/authenticatedQa';
 
 // === RBAC tests ===
@@ -354,4 +357,149 @@ test.describe('Security: Input validation', () => {
     await page.waitForLoadState('networkidle');
     await expect(page.locator('body')).toBeVisible();
   });
+});
+
+
+// Real browser Cache Storage / controller regression. No clinic app, API,
+// account, attachment or browser storage is used: this serves two immutable
+// worker sources and fake bytes on a disposable loopback origin.
+test.describe('Security: chat attachment service worker isolation', () => {
+  for (const version of ['legacy', 'current'] as const) {
+    test(`attachment cache cannot replay session A to B with the ${version} worker`, async ({ browser }) => {
+      const legacy = version === 'legacy';
+      const source = readFileSync(new URL(
+        legacy ? './chat-attachment-legacy-sw.js.txt' : '../../sw.template.js',
+        import.meta.url,
+      ));
+      // Archived worker is the exact source present before #4746 (not a
+      // weakened copy of the future template). Never deployed by this test.
+      if (legacy) {
+        const blob = createHash('sha1')
+          .update(`blob ${source.length}\0`).update(source).digest('hex');
+        expect(blob).toBe('43cb7b679694396dd3f4bc74b8d795b4c23468d9');
+      }
+      const build = `SYNTHETIC-chat-${version}`;
+      const cacheName = `clinic-static-${build}`;
+      const workerSource = source.toString('utf8').replaceAll('__SW_BUILD_VERSION__', build);
+      const attachment = '/api/v1/messages/download/42/20270102_090000_SYNTHETIC.png';
+      const otherAttachment = '/api/v1/messages/download/43/20270102_090000_SYNTHETIC.png';
+      const tokenA = 'SYNTHETIC-session-A';
+      const tokenB = 'SYNTHETIC-session-B';
+      const bytesA = 'SYNTHETIC-cached-A';
+      const bytesB = 'SYNTHETIC-network-B';
+      const denied = 'SYNTHETIC-forbidden';
+      const requests: Array<{ path: string; session: 'B' | 'denied' }> = [];
+      let unavailable = false;
+      const server = createServer((incoming, outgoing) => {
+        const path = incoming.url;
+        outgoing.setHeader('Cache-Control', 'private, no-store');
+        outgoing.setHeader('Content-Security-Policy', "default-src 'none'; script-src 'self'; connect-src 'self'; worker-src 'self'");
+        if (incoming.method !== 'GET') {
+          outgoing.writeHead(405).end();
+        } else if (path === '/synthetic-chat-sw') {
+          outgoing.writeHead(200, { 'Content-Type': 'text/html' }).end('<!doctype html><title>SYNTHETIC worker fixture</title>');
+        } else if (path === '/sw.js') {
+          outgoing.writeHead(200, { 'Content-Type': 'application/javascript' }).end(workerSource);
+        } else if (path === attachment || path === otherAttachment) {
+          const session = incoming.headers.authorization === `Bearer ${tokenB}` ? 'B' : 'denied';
+          requests.push({ path, session });
+          if (unavailable) {
+            // Actual upstream transport failure, not an HTTP error response.
+            incoming.socket.destroy();
+          } else if (session === 'B') {
+            outgoing.writeHead(200, { 'Content-Type': 'application/octet-stream' }).end(bytesB);
+          } else {
+            outgoing.writeHead(403).end(denied);
+          }
+        } else {
+          // No forwarding, proxying, real app, or external requests, including
+          // unused precache/background-sync routes of the archived worker.
+          outgoing.writeHead(404).end();
+        }
+      });
+      await new Promise<void>((resolve, reject) => {
+        server.once('error', reject);
+        server.listen(0, '127.0.0.1', resolve);
+      });
+      let context: BrowserContext | undefined;
+      try {
+        const address = server.address();
+        if (!address || typeof address === 'string') throw new Error('Synthetic loopback server did not bind');
+        const origin = `http://127.0.0.1:${address.port}`;
+        context = await browser.newContext({ serviceWorkers: 'allow' });
+        await context.route('**/*', async route => {
+          if (new URL(route.request().url()).origin === origin) await route.continue();
+          else await route.abort();
+        });
+        const page = await context.newPage();
+        await page.goto(origin + '/synthetic-chat-sw');
+        await page.evaluate(async () => {
+          await navigator.serviceWorker.register('/sw.js', { scope: '/' });
+          await navigator.serviceWorker.ready;
+        });
+        await expect.poll(() => page.evaluate(() => navigator.serviceWorker.controller?.scriptURL))
+          .toBe(origin + '/sw.js');
+        const seedPreviousSession = () => page.evaluate(async ({ cacheName, attachment, tokenA, bytesA }) => {
+          const cache = await caches.open(cacheName);
+          await cache.put(new Request(attachment, { headers: { Authorization: `Bearer ${tokenA}` } }), new Response(bytesA));
+        }, { cacheName, attachment, tokenA, bytesA });
+        const cachedBytes = (path: string) => page.evaluate(async path => (await caches.match(path))?.text() ?? null, path);
+        const read = (path: string, cache: RequestCache, session: string) => page.evaluate(async ({ path, cache, session }) => {
+          const response = await fetch(path, { cache, headers: { Authorization: `Bearer ${session}` } });
+          return { status: response.status, body: await response.text() };
+        }, { path, cache, session });
+
+        // Same browser context and URL: replacement login must not get A's
+        // prior cached bytes. First prove stale content really exists.
+        await seedPreviousSession();
+        expect(await cachedBytes(attachment)).toBe(bytesA);
+        const first = await read(attachment, 'default', tokenB);
+        if (legacy) {
+          // Positive vulnerability control: exact old worker + legacy request
+          // alone returns A; the per-request no-store fix is necessary.
+          expect(first).toEqual({ status: 200, body: bytesA });
+          expect(requests).toEqual([]);
+        } else {
+          expect(first).toEqual({ status: 200, body: bytesB });
+          expect(requests).toEqual([{ path: attachment, session: 'B' }]);
+        }
+
+        // Same per-request cache mode used by ChatAttachment's fetch adapter.
+        // The real browser worker must ignore A and reach the current session.
+        await seedPreviousSession();
+        expect(await cachedBytes(attachment)).toBe(bytesA);
+        const beforeFresh = requests.length;
+        expect(await read(attachment, 'no-store', tokenB)).toEqual({ status: 200, body: bytesB });
+        expect(requests.slice(beforeFresh)).toEqual([{ path: attachment, session: 'B' }]);
+        expect(await cachedBytes(otherAttachment)).toBeNull();
+        expect(await read(otherAttachment, legacy ? 'no-store' : 'default', tokenB)).toEqual({ status: 200, body: bytesB });
+        expect(await cachedBytes(otherAttachment)).toBeNull();
+
+        // An authorization failure is not a reason to replay the prior user's
+        // bytes. Check it separately from the upstream transport failure.
+        await seedPreviousSession();
+        const beforeDenied = requests.length;
+        expect(await read(attachment, legacy ? 'no-store' : 'default', 'SYNTHETIC-denied'))
+          .toEqual({ status: 403, body: denied });
+        expect(requests.slice(beforeDenied)).toEqual([{ path: attachment, session: 'denied' }]);
+
+        await seedPreviousSession();
+        expect(await cachedBytes(attachment)).toBe(bytesA);
+        unavailable = true;
+        const beforeFailure = requests.length;
+        const result = await read(attachment, legacy ? 'no-store' : 'default', tokenB);
+        expect(result.status).toBe(503);
+        expect(result.body).not.toContain(bytesA);
+        expect(result.body).not.toContain(bytesB);
+        expect(requests.length).toBeGreaterThan(beforeFailure);
+      } finally {
+        try {
+          await context?.close();
+        } finally {
+          server.closeAllConnections();
+          await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+        }
+      }
+    });
+  }
 });
