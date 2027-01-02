@@ -25,9 +25,10 @@ const conflict = new AxiosError('SYNTHETIC stale batch', 'ERR_BAD_REQUEST', unde
 });
 
 const submit = () => screen.getByRole('button', { name: 'admin2.sbe_update_count' });
+const priceInput = () => screen.getAllByRole('textbox').find(input => input.getAttribute('inputmode') === 'decimal')!;
 const choosePrice = (value: string) => {
   fireEvent.click(screen.getByRole('button', { name: 'admin2.sbe_field_price' }));
-  fireEvent.change(screen.getByRole('spinbutton'), { target: { value } });
+  fireEvent.change(priceInput(), { target: { value } });
 };
 
 beforeEach(() => vi.resetAllMocks());
@@ -47,14 +48,14 @@ describe('ServiceBatchEdit price revision contract (synthetic, no real transport
     }));
     expect(submit()).toBeDisabled();
     expect(screen.getByRole('alert')).toHaveTextContent('admin2.sc_price_revision_title');
-    expect(screen.getByRole('spinbutton')).toHaveValue(25000);
+    expect(priceInput()).toHaveValue('25000');
     expect(api.get).not.toHaveBeenCalled();
     vi.mocked(api.get).mockImplementation(async (url: string) => ({
       data: fresh.find(row => url.endsWith('/' + row.id))
     }) as never);
     await act(async () => fireEvent.click(screen.getByRole('button', { name: 'admin2.sc_price_revision_refresh_btn' })));
     expect(api.post).toHaveBeenCalledTimes(1);
-    expect(screen.getByRole('spinbutton')).toHaveValue(25000);
+    expect(priceInput()).toHaveValue('25000');
     expect(submit()).toBeEnabled();
     expect(screen.getByText('admin2.sc_price_revision_batch_review')).toBeInTheDocument();
     vi.mocked(api.get).mockImplementation(async (url: string) => {
@@ -104,10 +105,18 @@ describe('ServiceBatchEdit price revision contract (synthetic, no real transport
     expect(screen.getByRole('alert')).toHaveTextContent('admin2.sc_save_outcome_unknown_title');
     expect(screen.queryByText('admin2.sbe_success_title')).not.toBeInTheDocument();
     expect(submit()).toBeDisabled();
-    expect(screen.getByRole('spinbutton')).toHaveValue(0);
+    expect(priceInput()).toHaveValue('0');
   });
 
   it.each([
+    { invalid: '1e-324', corrected: '0' },
+    { invalid: '9999999999.9900001', corrected: '9999999999.99' },
+    { invalid: '10000000000', corrected: '-2.50' },
+    { invalid: '1,000', corrected: '0,29' },
+    { invalid: '1.000', corrected: '1.00' },
+    { invalid: '1,000.00', corrected: '1000.00' },
+    { invalid: '1 000,00', corrected: '1000,00' },
+    { invalid: '12.3.4', corrected: '12.34' },
     { invalid: '12.345', corrected: '12.34' },
     { invalid: '0.001', corrected: '0' },
     { invalid: '1.005', corrected: '0.29' },
@@ -116,15 +125,16 @@ describe('ServiceBatchEdit price revision contract (synthetic, no real transport
     render(<ServiceBatchEdit selectedServices={rows} categories={[]} onComplete={vi.fn()} onCancel={vi.fn()} />);
     choosePrice(invalid);
     fireEvent.click(screen.getByRole('button', { name: 'admin2.sbe_field_duration' }));
-    const [price, duration] = screen.getAllByRole('spinbutton');
+    const price = priceInput();
+    const duration = screen.getByRole('spinbutton');
     fireEvent.change(duration, { target: { value: '30' } });
     await act(async () => fireEvent.click(submit()));
     expect(api.post).not.toHaveBeenCalled();
     expect(api.get).not.toHaveBeenCalled();
     expect(submit()).toBeDisabled();
-    expect(price).toHaveValue(Number(invalid));
+    expect(price).toHaveValue(invalid);
     expect(price).toHaveAttribute('aria-invalid', 'true');
-    expect(screen.getByRole('alert')).toHaveTextContent('admin2.sc_validation_error');
+    expect(screen.getByRole('alert')).toHaveTextContent('admin2.sc_price_exact_format_error');
     expect(duration).toHaveValue(30);
 
     fireEvent.change(price, { target: { value: corrected } });
@@ -134,12 +144,12 @@ describe('ServiceBatchEdit price revision contract (synthetic, no real transport
     vi.mocked(api.post).mockResolvedValue({ data: result } as never);
     vi.mocked(api.get).mockImplementation(async (url: string) => {
       const row = rows.find(item => url.endsWith('/' + item.id))!;
-      return { data: { ...row, price: Number(corrected), duration_minutes: 30, price_revision: row.price_revision + 1 } } as never;
+      return { data: { ...row, price: Number(corrected.replace(',', '.')), duration_minutes: 30, price_revision: row.price_revision + 1 } } as never;
     });
     await act(async () => fireEvent.click(submit()));
     expect(api.post).toHaveBeenCalledTimes(1);
     expect(api.post).toHaveBeenCalledWith('/services/admin/batch-update', expect.objectContaining({
-      service_ids: [5, 6], updates: { price: Number(corrected), duration_minutes: 30 },
+      service_ids: [5, 6], updates: { price: Number(corrected.replace(',', '.')), duration_minutes: 30 },
       expected_price_revisions: { '5': 1, '6': 2 }
     }));
     expect(screen.getByText('admin2.sbe_success_title')).toBeInTheDocument();
@@ -158,13 +168,69 @@ describe('ServiceBatchEdit price revision contract (synthetic, no real transport
     const props = { selectedServices: rows, categories: [], onComplete: vi.fn(), onCancel: vi.fn() };
     const view = render(<ServiceBatchEdit {...props} />);
     choosePrice('0');
-    fireEvent.change(screen.getByRole('spinbutton'), { target: { value: '' } });
+    fireEvent.change(priceInput(), { target: { value: '' } });
     await act(async () => fireEvent.click(submit()));
     expect(api.post).not.toHaveBeenCalled();
-    fireEvent.change(screen.getByRole('spinbutton'), { target: { value: '25000' } });
+    fireEvent.change(priceInput(), { target: { value: '25000' } });
     view.rerender(<ServiceBatchEdit {...props} selectedServices={[rows[0], { ...rows[1], id: 7 }]} />);
     expect(submit()).toBeDisabled();
     expect(screen.getByRole('alert')).toHaveTextContent('admin2.sc_price_revision_selection_changed');
     expect(api.post).not.toHaveBeenCalled();
   });
+});
+
+it('blocks blind replay of an unchanged-price duration batch after HTTP 500 and an intervening metadata writer', async () => {
+  let persisted = rows.map(row => ({ ...row, price: 100, duration_minutes: 15 }));
+  const baseline = persisted.map(row => ({ ...row }));
+  const serverError = new AxiosError('SYNTHETIC response failure after commit', 'ERR_BAD_RESPONSE', undefined, {}, {
+    status: 500, statusText: 'Internal Server Error', headers: {},
+    config: {} as import('axios').InternalAxiosRequestConfig, data: {}
+  });
+  const requestBody = {
+    service_ids: [5, 6], updates: { price: 100, duration_minutes: 30 },
+    comment: 'SYNTHETIC user draft',
+    expected_price_revisions: { '5': 1, '6': 2 }
+  };
+  vi.mocked(api.post).mockImplementation(async (_url, payload) => {
+    expect(payload).toEqual(expect.objectContaining(requestBody));
+    // Synthetic server behavior: unchanged money preserves money revisions.
+    persisted = persisted.map(row => ({ ...row, duration_minutes: 30 }));
+    if (vi.mocked(api.post).mock.calls.length === 1) throw serverError;
+    return { data: result } as never;
+  });
+  vi.mocked(api.get).mockImplementation(async (url: string) => ({
+    data: persisted.find(row => url.endsWith('/' + row.id))
+  }) as never);
+  const onUnknownPriceOutcome = vi.fn();
+  render(<ServiceBatchEdit selectedServices={baseline} categories={[]} onComplete={vi.fn()} onCancel={vi.fn()} onUnknownPriceOutcome={onUnknownPriceOutcome} />);
+  choosePrice('100');
+  fireEvent.click(screen.getByRole('button', { name: 'admin2.sbe_field_duration' }));
+  const price = priceInput();
+  const duration = screen.getByRole('spinbutton');
+  fireEvent.change(duration, { target: { value: '30' } });
+  const comment = screen.getByPlaceholderText('admin2.sbe_comment_placeholder');
+  fireEvent.change(comment, { target: { value: 'SYNTHETIC user draft' } });
+  await act(async () => fireEvent.click(submit()));
+  expect(api.post).toHaveBeenCalledTimes(1);
+  expect(api.post).toHaveBeenCalledWith('/services/admin/batch-update', expect.objectContaining(requestBody));
+  expect(persisted.map(row => row.duration_minutes)).toEqual([30, 30]);
+  expect(persisted.map(row => row.price_revision)).toEqual([1, 2]);
+  // Independent synthetic metadata write after A's committed-but-500 request.
+  persisted = persisted.map(row => ({ ...row, duration_minutes: 45 }));
+  expect(price).toHaveValue('100');
+  expect(duration).toHaveValue(30);
+  expect(api.get).not.toHaveBeenCalled();
+  const retry = submit();
+  await act(async () => fireEvent.click(retry));
+  expect(api.post).toHaveBeenCalledTimes(1);
+  expect(persisted.map(row => row.duration_minutes)).toEqual([45, 45]);
+  expect(retry).toBeDisabled();
+  expect(screen.getByRole('alert')).toHaveTextContent('admin2.sc_save_outcome_unknown_title');
+  expect(screen.getByRole('alert')).toHaveTextContent('admin2.sc_price_revision_batch_unknown');
+  expect(screen.queryByRole('button', { name: 'admin2.sc_price_revision_refresh_btn' })).not.toBeInTheDocument();
+  expect(onUnknownPriceOutcome).toHaveBeenCalledExactlyOnceWith(['5', '6']);
+  expect(api.get).not.toHaveBeenCalled();
+  expect(comment).toHaveValue('SYNTHETIC user draft');
+  expect(price).toHaveValue('100');
+  expect(duration).toHaveValue(30);
 });

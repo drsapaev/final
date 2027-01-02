@@ -2,8 +2,10 @@ import type { CSSProperties } from 'react';
 
 import { useTranslation } from '../../i18n/useTranslation';
 import { useId, useRef, useState } from 'react';
-import { hasPriceChangeKeys, isPriceRevisionConflict, isUnknownTransportOutcome, priceRevisionMap, servicePriceId, verifiesPriceMutation } from '../../utils/servicePriceRevision';
+import { useBeforeUnload } from '../../hooks/useNavigationGuard';
+import { hasPriceChangeKeys, isPriceRevisionConflict, isUnknownTransportOutcome, parseExactPrice, priceRevisionMap, servicePriceId, verifiesPriceMutation } from '../../utils/servicePriceRevision';
 import { api } from '../../api/client';
+import { isAxiosError } from 'axios';
 import logger from '../../utils/logger';
 import {
   CheckSquare,
@@ -62,14 +64,19 @@ interface ServiceBatchField {
 interface ServiceBatchEditProps {
   selectedServices: ServiceItem[];
   categories: ServiceCategoryDto[];
+  selectionRefreshing?: boolean;
+  selectionRefreshFailed?: boolean;
+  onRetrySelection?: () => void;
   onComplete: () => void;
   onCancel: () => void;
   blockedPriceIds?: string[];
+  blockedMixedBatchIds?: string[];
   conflictPriceIds?: string[];
   onUnknownPriceOutcome?: (ids: string[]) => void;
+  onUnknownMixedBatchOutcome?: (ids: string[]) => void;
 }
 
-const ServiceBatchEdit = ({ selectedServices, categories, onComplete, onCancel, blockedPriceIds = [], conflictPriceIds = [], onUnknownPriceOutcome }: ServiceBatchEditProps) => {
+const ServiceBatchEdit = ({ selectedServices, categories, selectionRefreshing = false, selectionRefreshFailed = false, onRetrySelection, onComplete, onCancel, blockedPriceIds = [], blockedMixedBatchIds = [], conflictPriceIds = [], onUnknownPriceOutcome, onUnknownMixedBatchOutcome }: ServiceBatchEditProps) => {
   const { t: rawT } = useTranslation(); const t = rawT;
   const [updates, setUpdates] = useState<Record<string, unknown>>({});
   const [comment, setComment] = useState('');
@@ -86,31 +93,45 @@ const ServiceBatchEdit = ({ selectedServices, categories, onComplete, onCancel, 
   const requestRef = useRef(false);
   const monetary = hasPriceChangeKeys(updates);
   const pricePrecisionErrorId = useId();
-  const draftPrice = updates.price;
-  // Never round a financial draft silently. Compare the number with its
-  // two-decimal representation rather than multiplying by 100 (0.29 is
-  // susceptible to binary floating-point artifacts).
-  const invalidPricePrecision = Object.hasOwn(updates, 'price') &&
-    (typeof draftPrice !== 'number' || !Number.isFinite(draftPrice) || Number(draftPrice.toFixed(2)) !== draftPrice);
-  const selectionIds = baseline.map(service => String(service.id));
+  const draftPrice = parseExactPrice(updates.price);
+  const invalidPricePrecision = Object.hasOwn(updates, 'price') && draftPrice === null;
+  // Target identity remains fixed even after an explicit monetary refresh.
+  const [selectionIds] = useState(() => selectedServices.map(service => String(service.id)));
+  const [selectionInvalidated, setSelectionInvalidated] = useState(false);
   const currentIds = selectedServices.map(service => String(service.id));
   const currentIdsRef = useRef(currentIds);
   currentIdsRef.current = currentIds;
-  const selectionChanged = selectionIds.length !== currentIds.length ||
-    selectionIds.some(id => !currentIds.includes(id));
+  const selectionDiffers = selectionIds.length === 0 || selectionIds.length !== currentIds.length ||
+    new Set(currentIds).size !== currentIds.length || selectionIds.some(id => !currentIds.includes(id));
+  if (selectionDiffers && !selectionInvalidated) setSelectionInvalidated(true);
+  const selectionChanged = selectionDiffers || selectionInvalidated;
+  const selectionReadBlocked = selectionChanged || selectionRefreshing || selectionRefreshFailed;
+  const selectionReadBlockedRef = useRef(selectionReadBlocked);
+  selectionReadBlockedRef.current = selectionReadBlocked;
   const blockedPrice = monetary && selectionIds.some(id => blockedPriceIds.includes(id));
+  const blockedMixedBatch = selectionIds.some(id => blockedMixedBatchIds.includes(id));
   const expectedRevisions = priceRevisionMap(baseline);
   const needsPriceRefresh = priceConflict || (monetary && (!expectedRevisions ||
     (!priceReviewed && selectionIds.some(id => conflictPriceIds.includes(id)))));
-  const submitBlocked = loading || refreshing || priceOutcomeUnknown || selectionChanged || blockedPrice || needsPriceRefresh || invalidPricePrecision;
+  const submitBlocked = loading || refreshing || priceOutcomeUnknown || selectionReadBlocked || blockedPrice || blockedMixedBatch || needsPriceRefresh || invalidPricePrecision;
+  // Selecting a field alone is clean; typed values/comment or unresolved
+  // requests are not. A verified result retires the editable draft.
+  useBeforeUnload(loading || refreshing || priceOutcomeUnknown ||
+    (!result && (Object.keys(updates).length > 0 || comment !== '')));
 
   const markBatchUnknown = () => {
     setPriceOutcomeUnknown(true);
     onUnknownPriceOutcome?.(selectionIds);
+    // A mixed write may have changed metadata without advancing any price
+    // revision. Keep its target fence in the owning catalog after this modal
+    // closes. Pure monetary outcomes retain the existing price-only fence.
+    if (monetary && Object.keys(updates).some(key => key !== 'price' && key !== 'currency')) {
+      onUnknownMixedBatchOutcome?.(selectionIds);
+    }
   };
 
   const refreshPriceSnapshots = async () => {
-    if (requestRef.current || blockedPrice || priceOutcomeUnknown || selectionChanged) return;
+    if (requestRef.current || blockedPrice || blockedMixedBatch || priceOutcomeUnknown || selectionReadBlocked) return;
     requestRef.current = true;
     setRefreshing(true);
     setRefreshFailed(false);
@@ -122,7 +143,10 @@ const ServiceBatchEdit = ({ selectedServices, categories, onComplete, onCancel, 
         if (servicePriceId(data?.id) !== id) throw Error('Unexpected service identity');
         return data;
       }));
-      if (selectionIds.length !== currentIdsRef.current.length || selectionIds.some(id => !currentIdsRef.current.includes(id))) return;
+      if (selectionReadBlockedRef.current || selectionIds.length !== currentIdsRef.current.length || selectionIds.some(id => !currentIdsRef.current.includes(id))) {
+        setRefreshFailed(true);
+        return;
+      }
       if (!priceRevisionMap(rows)) throw Error('Missing price revision');
       setBaseline(rows.map(service => ({ ...service })));
       setPriceConflict(false);
@@ -182,12 +206,15 @@ const ServiceBatchEdit = ({ selectedServices, categories, onComplete, onCancel, 
       return;
     }
 
+    const submittedUpdates = Object.hasOwn(updates, 'price')
+      ? { ...updates, price: draftPrice }
+      : updates;
     requestRef.current = true;
     try {
       setLoading(true);
       const response = await api.post('/services/admin/batch-update', {
         service_ids: baseline.map(service => service.id),
-        updates,
+        updates: submittedUpdates,
         comment: comment || undefined,
         ...(monetary ? { expected_price_revisions: expectedRevisions } : {})
       });
@@ -207,7 +234,7 @@ const ServiceBatchEdit = ({ selectedServices, categories, onComplete, onCancel, 
         try {
           const verifications = await Promise.all(baseline.filter(service => succeeded.includes(servicePriceId(service.id))).map(async service => {
             const fresh = await api.get('/services/' + servicePriceId(service.id)) as { data: ServiceItem };
-            return verifiesPriceMutation(service, updates, fresh.data);
+            return verifiesPriceMutation(service, submittedUpdates, fresh.data);
           }));
           if (!verifications.every(Boolean)) {
             markBatchUnknown();
@@ -230,7 +257,12 @@ const ServiceBatchEdit = ({ selectedServices, categories, onComplete, onCancel, 
       if (monetary && isPriceRevisionConflict(error)) {
         setPriceConflict(true);
         setPriceReviewed(false);
-      } else if (monetary && isUnknownTransportOutcome(error)) {
+      } else if (monetary && (isUnknownTransportOutcome(error) ||
+        (isAxiosError(error) && error.response?.status === 500))) {
+        // An HTTP 500 can occur after a committed batch. Unchanged money
+        // may leave the price revisions intact while metadata was written.
+        // Neither a matching price token nor a later GET proves it is safe
+        // to replay the same batch. Keep the ordinary unknown-outcome fence.
         markBatchUnknown();
       } else {
         notify.error(t('admin2.batch_update_error'));
@@ -303,17 +335,39 @@ const ServiceBatchEdit = ({ selectedServices, categories, onComplete, onCancel, 
       <div className="admin-p-24-maxh-500-ovy-auto">
         {priceOutcomeUnknown && <Alert type="warning" title={t('admin2.sc_save_outcome_unknown_title')} description={t('admin2.sc_price_revision_batch_unknown')} />}
         {!priceOutcomeUnknown && selectionChanged && <Alert type="warning" description={t('admin2.sc_price_revision_selection_changed')} />}
-        {!priceOutcomeUnknown && !selectionChanged && blockedPrice && <Alert type="warning" description={t('admin2.sc_price_revision_blocked_batch')} />}
-        {!priceOutcomeUnknown && !selectionChanged && !blockedPrice && needsPriceRefresh && (
+        {!priceOutcomeUnknown && !selectionChanged && selectionRefreshFailed && (
+          <Alert type="warning" description={t('admin2.sbe_target_refresh_failed')}
+            action={onRetrySelection && (
+              <Button type="button" variant="outline" onClick={onRetrySelection}
+                disabled={selectionRefreshing || loading || refreshing} aria-busy={selectionRefreshing}>
+                {t('admin2.sbe_target_refresh_retry')}
+              </Button>
+            )} />
+        )}
+        {!priceOutcomeUnknown && !selectionChanged && blockedMixedBatch && <Alert type="warning" description={t('admin2.sc_mixed_batch_outcome_blocked')} />}
+        {!priceOutcomeUnknown && !selectionChanged && !blockedMixedBatch && blockedPrice && <Alert type="warning" description={t('admin2.sc_price_revision_blocked_batch')} />}
+        {!priceOutcomeUnknown && !selectionChanged && !blockedMixedBatch && !blockedPrice && needsPriceRefresh && (
           <Alert type="warning" title={t('admin2.sc_price_revision_title')}
             description={refreshFailed ? t('admin2.sc_price_revision_refresh_failed') : t('admin2.sc_price_revision_refresh_hint')}
-            action={<Button type="button" disabled={refreshing || loading} aria-busy={refreshing} onClick={refreshPriceSnapshots}>{t('admin2.sc_price_revision_refresh_btn')}</Button>} />
+            action={<Button type="button" disabled={refreshing || loading || selectionReadBlocked} aria-busy={refreshing} onClick={refreshPriceSnapshots}>{t('admin2.sc_price_revision_refresh_btn')}</Button>} />
         )}
-        {!priceOutcomeUnknown && priceReviewed && !needsPriceRefresh && monetary && (
-          <Alert type="info" description={t('admin2.sc_price_revision_batch_review')}>
-            <ul>{baseline.map(service => <li key={String(service.id)}>{String(service.name ?? service.id)}: {String(service.price ?? '—')} {String(service.currency ?? '')}</li>)}</ul>
-          </Alert>
+        {!priceOutcomeUnknown && !blockedMixedBatch && priceReviewed && !needsPriceRefresh && monetary && (
+          <Alert type="info" description={t('admin2.sc_price_revision_batch_review')} />
         )}
+        <div className="admin-mb-20">
+          <h4 className="admin-fs-14-fw-600-primary-mb-16">{t('admin2.sbe_target_preview')}</h4>
+          {/* The review and the next write share the exact captured baseline, not live catalog props. */}
+          <ul aria-label={t('admin2.sbe_target_preview')} className="admin-flex-col-12">
+            {baseline.map(service => (
+              <li key={String(service.id)}>
+                <span>{typeof service.name === 'string' && service.name.trim() ? service.name : String(service.id)}</span>
+                {' · '}
+                {priceReviewed && monetary && <><span>{String(service.price ?? '—')}</span>{' '}</>}
+                <span>{typeof service.currency === 'string' && service.currency.trim() ? service.currency : t('admin2.sbe_target_currency_unknown')}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
         <div className="admin-mb-20">
           <label className="admin-d-block-fs-14-fw-600-primary-mb-12">
             {t('admin2.sbe_select_fields')}
@@ -357,20 +411,18 @@ const ServiceBatchEdit = ({ selectedServices, categories, onComplete, onCancel, 
                         {String(field.label)}
                       </label>
                       <Input
-                        type="number"
-                        step={fieldKey === 'price' ? '0.01' : undefined}
+                        type={fieldKey === 'price' ? 'text' : 'number'}
+                        inputMode={fieldKey === 'price' ? 'decimal' : undefined}
                         error={fieldKey === 'price' && invalidPricePrecision}
                         aria-describedby={fieldKey === 'price' && invalidPricePrecision ? pricePrecisionErrorId : undefined}
                         disabled={loading || refreshing}
                         value={typeof updates[String(fieldKey)] === 'number' || typeof updates[String(fieldKey)] === 'string' ? updates[String(fieldKey)] as string | number : ''}
-                        onChange={(e) => handleFieldChange(fieldKey, fieldKey === 'price' && e.target.value === '' ? '' : parseFloat(e.target.value) || 0)}
+                        onChange={(e) => handleFieldChange(fieldKey, fieldKey === 'price' ? e.target.value : parseFloat(e.target.value) || 0)}
                         placeholder={t('admin2.sbe_input_placeholder', { label: field.label.toLowerCase() })}
                       />
                       {fieldKey === 'price' && invalidPricePrecision && (
                         <div id={pricePrecisionErrorId}>
-                          <Alert type="error" description={t('admin2.sc_validation_error', {
-                            errors: `${t('admin2.sbe_field_price')} (0.01)`
-                          })} />
+                          <Alert type="error" description={t('admin2.sc_price_exact_format_error')} />
                         </div>
                       )}
                     </div>

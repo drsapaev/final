@@ -1,11 +1,15 @@
 import '@testing-library/jest-dom';
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AxiosError } from 'axios';
+import type { ReactNode } from 'react';
+import { MemoryRouter } from 'react-router-dom';
 
 import { ThemeProvider } from '@/contexts/ThemeContext';
 import ServiceCatalog from '../ServiceCatalog';
+import ServiceBatchEdit from '../ServiceBatchEdit';
+import { LabDirtyGuardProvider, useLabDirtyGuard } from '../../laboratory/LabDirtyGuardContext';
 import { api } from '@/api/client';
 
 // RQ-06.a — SYNTHETIC/DEV-DEMO fixtures only: service/category/doctor values are
@@ -578,7 +582,7 @@ describe('ServiceCatalog save payload fields (RQ-06.a)', () => {
       expect(api.put).toHaveBeenNthCalledWith(2, '/services/5', expect.objectContaining({ price: 25000, expected_price_revision: 2 }));
     });
 
-    it('does not transfer a service draft to another row through keyboard navigation during price refresh', async () => {
+    const startKeyboardPriceRefresh = async () => {
       const user = userEvent.setup();
       const original = { ...syntheticService, price: 100, price_revision: 1 };
       const otherService = { ...syntheticService, id: 6, name: 'SYNTHETIC other service',
@@ -612,11 +616,6 @@ describe('ServiceCatalog save payload fields (RQ-06.a)', () => {
         }
         throw new Error('Synthetic keyboard traversal exceeded guard before cycling');
       };
-      const activate = async (target: Element, shift = false) => {
-        expect(await seek(target, shift)).toBe(true);
-        expect(target).toHaveFocus();
-        await user.keyboard('{Enter}');
-      };
       const aForm = openEditor();
       const priceA = inputIn(aForm, 'Цена', 'spinbutton');
       fireEvent.change(priceA, { target: { value: '7' } });
@@ -629,20 +628,92 @@ describe('ServiceCatalog save payload fields (RQ-06.a)', () => {
       expect(aForm.getByRole('alert')).toHaveTextContent('Версия цены не подтверждена');
       await user.click(aForm.getByRole('button', { name: 'Обновить данные о цене' }));
       expect(resolveA).toBeTypeOf('function');
+      return { user, seek, original, otherService, freshA, resolveA, aForm, priceA, editB };
+    };
 
-      // Reverse Tab from the editor: the last table row is immediately before
-      // the overlay. Either background focus is prevented, or switching must
-      // initialize a completely new service draft.
-      const backgroundReachable = await seek(editB, true);
-      if (!backgroundReachable) {
-        await activate(aForm.getByText('Отменить').closest('button') as HTMLButtonElement);
-        expect(aForm.queryByText('Редактирование услуги')).not.toBeInTheDocument();
-        await activate(editB);
-      } else {
-        expect(editB).toHaveFocus();
-        await user.keyboard('{Enter}');
+    it('excludes the background Edit through real reverse Tab while the A price draft and refresh remain pending', async () => {
+      const { user, seek, original, otherService, freshA, resolveA, aForm, priceA, editB } = await startKeyboardPriceRefresh();
+
+      // The native disabled Edit must be skipped during real reverse Tab.
+      // Seek its immediate enabled neighbour, rather than traversing the entire
+      // page in search of an unreachable disabled control. If focus is trapped
+      // in the editor, seek still proves a complete focus cycle.
+      expect(editB).toBeDisabled();
+      const rowB = within(serviceRow(otherService.name));
+      const deleteB = rowB.getByRole('button', { name: 'Delete service ' + otherService.name });
+      const historyB = rowB.getByRole('button', { name: 'View change history for ' + otherService.name });
+      if (await seek(deleteB, true)) {
+        expect(deleteB).toHaveFocus();
+        await user.tab({ shift: true });
+        expect(historyB).toHaveFocus();
       }
+      expect(editB).not.toHaveFocus();
+      expect(priceA).toBeInTheDocument();
+      expect(priceA).toHaveValue(7);
+      expect(inputIn(aForm, 'Название услуги *', 'textbox')).toHaveValue(original.name);
+      expect(api.put).toHaveBeenCalledTimes(1);
+      // Finish the actual pending mock read in this same mounted editor; its
+      // untouched draft must still belong to A. No hidden write or retry.
+      await act(async () => resolveA({ data: freshA }));
+      expect(inputIn(aForm, 'Название услуги *', 'textbox')).toHaveValue(original.name);
+      expect(inputIn(aForm, 'Цена', 'spinbutton')).toHaveValue(7);
+      expect(api.put).toHaveBeenCalledTimes(1);
+    });
+
+    it('opens B through real reverse Tab and Enter after cancelling the unsaved A editor', async () => {
+      const user = userEvent.setup();
+      const original = { ...syntheticService, price: 100, price_revision: 1 };
+      const otherService = { ...syntheticService, id: 6, name: 'SYNTHETIC other service',
+        code: 'K02', service_code: 'K02', price: 300, currency: 'USD', price_revision: 7 };
+      vi.mocked(api.get).mockResolvedValueOnce({ data: [original, otherService] });
+      await renderCatalog();
+      const aForm = openEditor();
+      const priceA = inputIn(aForm, 'Цена', 'spinbutton');
+      fireEvent.change(priceA, { target: { value: '7' } });
+      const editB = within(serviceRow(otherService.name)).getByRole('button', { name: 'Edit service ' + otherService.name });
+      expect(editB).toBeDisabled();
+      expect(priceA).toHaveValue(7);
+      const cancel = aForm.getByRole('button', { name: 'Отменить' });
+      await user.click(cancel);
+      expect(priceA).not.toBeInTheDocument();
+      expect(editB).toBeEnabled();
+      expect(editB).toBeVisible();
+      // Cancel removed the editor. Traverse actual focus in reverse from the
+      // resulting position, with no programmatic focus or background click.
+      const visited = new Set<Element>();
+      do {
+        const active = document.activeElement;
+        expect(active && visited.has(active)).toBe(false);
+        if (active) visited.add(active);
+        await user.tab({ shift: true });
+      } while (document.activeElement !== editB && visited.size < 20);
+      expect(editB).toHaveFocus();
+      await user.keyboard('{Enter}');
       const bForm = serviceForm('Редактирование услуги');
+      expect(inputIn(bForm, 'Название услуги *', 'textbox')).toHaveValue(otherService.name);
+      expect(inputIn(bForm, 'Цена', 'spinbutton')).toHaveValue(300);
+      expect(api.put).not.toHaveBeenCalled();
+      expect(api.post).not.toHaveBeenCalled();
+    });
+
+    it('cannot transfer a late A price refresh into B opened by explicit user action after cancel', async () => {
+      const { user, original, otherService, freshA, resolveA, aForm, priceA, editB } = await startKeyboardPriceRefresh();
+      expect(editB).toBeDisabled();
+      expect(priceA).toHaveValue(7);
+      expect(api.put).toHaveBeenCalledTimes(1);
+      // Keyboard exclusion is proved by the preceding independent test.
+      // Here the actual pending A read spans explicit Cancel and the newly
+      // enabled B's normal user click. Do not repeat a full focus traversal.
+      const cancel = aForm.getByRole('button', { name: 'Отменить' });
+      expect(cancel).toBeEnabled();
+      await user.click(cancel);
+      expect(aForm.queryByText('Редактирование услуги')).not.toBeInTheDocument();
+      expect(editB).toBeEnabled();
+      expect(editB).toHaveAccessibleName('Edit service ' + otherService.name);
+      await user.click(editB);
+      const bForm = serviceForm('Редактирование услуги');
+      expect(inputIn(bForm, 'Название услуги *', 'textbox')).toHaveValue(otherService.name);
+      expect(inputIn(bForm, 'Цена', 'spinbutton')).toHaveValue(300);
       await act(async () => resolveA({ data: freshA }));
       expect(within(serviceRow(original.name)).getByText('100 UZS')).toBeInTheDocument();
       expect(api.put).toHaveBeenCalledTimes(1);
@@ -745,7 +816,215 @@ describe('ServiceCatalog save payload fields (RQ-06.a)', () => {
       }
     );
 
-    it('ignores a delayed price GET from a cancelled editor while another service refreshes', async () => {
+    it('keeps the active price refresh when Add is attempted during an existing editor', async () => {
+      const user = userEvent.setup();
+      const original = { ...syntheticService, price: 100 };
+      const fresh = { ...original, price: 200, currency: 'USD', price_revision: 2 };
+      vi.mocked(api.get).mockResolvedValueOnce({ data: [original] });
+      vi.mocked(api.put).mockRejectedValueOnce(priceConflict(2));
+      await renderCatalog();
+      let resolvePrice!: (value: { data: typeof fresh }) => void;
+      vi.mocked(api.get).mockImplementation(async (url: string) => {
+        if (url === '/services/5') return new Promise(resolve => { resolvePrice = resolve; }) as never;
+        return { data: [] } as never;
+      });
+      const add = screen.getByRole('button', { name: 'Добавить услугу' });
+      const form = openEditor();
+      const price = inputIn(form, 'Цена', 'spinbutton');
+      fireEvent.change(price, { target: { value: '25000' } });
+      const confirm = confirmationButton(form);
+      await act(async () => fireEvent.click(confirm));
+      const refresh = form.getByRole('button', { name: 'Обновить данные о цене' });
+      await user.click(refresh);
+      expect(resolvePrice).toBeTypeOf('function');
+      expect(refresh).toBeDisabled();
+
+      // Demonstrate the actual keyboard path on unguarded code (no direct
+      // focus/click through the overlay). A disabled native button is skipped.
+      if (!(add as HTMLButtonElement).disabled) {
+        const seen = new Set<Element>();
+        for (let i = 0; document.activeElement !== add && i < 120; i++) {
+          const active = document.activeElement;
+          if (active && seen.has(active)) break;
+          if (active) seen.add(active);
+          await user.tab({ shift: true });
+        }
+        expect(add).toHaveFocus();
+        await user.keyboard('{Enter}');
+      }
+
+      const remainedBusy = refresh.getAttribute('aria-busy') === 'true' &&
+        (refresh as HTMLButtonElement).disabled;
+      await act(async () => resolvePrice({ data: fresh }));
+      expect(price).toHaveValue(25000);
+      expect(api.put).toHaveBeenCalledTimes(1);
+      expect(api.post).not.toHaveBeenCalled();
+      expect(remainedBusy).toBe(true);
+      expect(within(serviceRow()).getByText('200 USD')).toBeInTheDocument();
+      expect(form.getByText(/Актуальная цена: 200 USD/)).toBeInTheDocument();
+      expect(add).toBeDisabled();
+
+      cancelEditor(form);
+      expect(add).toBeEnabled();
+      await user.click(add);
+      expect(serviceForm('Добавление услуги').getByText('Добавление услуги')).toBeInTheDocument();
+    });
+
+    it('keeps the active price refresh when the same row Edit is attempted during an existing editor', async () => {
+      const user = userEvent.setup();
+      const original = { ...syntheticService, price: 100 };
+      const fresh = { ...original, price: 200, currency: 'USD', price_revision: 2 };
+      vi.mocked(api.get).mockResolvedValueOnce({ data: [original] });
+      vi.mocked(api.put).mockRejectedValueOnce(priceConflict(2));
+      await renderCatalog();
+      let resolvePrice!: (value: { data: typeof fresh }) => void;
+      vi.mocked(api.get).mockImplementation(async (url: string) => {
+        if (url === '/services/5') return new Promise(resolve => { resolvePrice = resolve; }) as never;
+        return { data: [] } as never;
+      });
+      const editA = within(serviceRow()).getByLabelText('Edit service ' + original.name, { selector: 'button' });
+      const form = openEditor();
+      const price = inputIn(form, 'Цена', 'spinbutton');
+      fireEvent.change(price, { target: { value: '25000' } });
+      const confirm = confirmationButton(form);
+      await act(async () => fireEvent.click(confirm));
+      const refresh = form.getByRole('button', { name: 'Обновить данные о цене' });
+      await user.click(refresh);
+      expect(resolvePrice).toBeTypeOf('function');
+      expect(refresh).toBeDisabled();
+
+      // Demonstrate the actual keyboard path on unguarded code (no direct
+      // focus/click through the overlay). A disabled native button is skipped.
+      if (!(editA as HTMLButtonElement).disabled) {
+        const seen = new Set<Element>();
+        for (let i = 0; document.activeElement !== editA && i < 120; i++) {
+          const active = document.activeElement;
+          if (active && seen.has(active)) break;
+          if (active) seen.add(active);
+          await user.tab({ shift: true });
+        }
+        expect(editA).toHaveFocus();
+        await user.keyboard('{Enter}');
+      }
+
+      const remainedBusy = refresh.getAttribute('aria-busy') === 'true' &&
+        (refresh as HTMLButtonElement).disabled;
+      await act(async () => resolvePrice({ data: fresh }));
+      expect(price).toHaveValue(25000);
+      expect(api.put).toHaveBeenCalledTimes(1);
+      expect(api.post).not.toHaveBeenCalled();
+      expect(remainedBusy).toBe(true);
+      expect(within(serviceRow()).getByText('200 USD')).toBeInTheDocument();
+      expect(form.getByText(/Актуальная цена: 200 USD/)).toBeInTheDocument();
+      expect(editA).toBeDisabled();
+
+      cancelEditor(form);
+      expect(editA).toBeEnabled();
+      await user.click(editA);
+      expect(serviceForm('Редактирование услуги').getByText('Редактирование услуги')).toBeInTheDocument();
+    });
+
+    it.each([
+      { label: 'omitted without revision', raw: undefined, revision: undefined, sent: 'omitted', validity: true },
+      { label: 'zero without revision', raw: '0', revision: undefined, sent: 'blocked', validity: true },
+      { label: 'clear without revision', raw: '', revision: undefined, sent: 'blocked', validity: true },
+      { label: 'zero with revision', raw: '0', revision: 1, sent: 0, validity: true },
+      { label: 'clear with revision', raw: '', revision: 1, sent: null, validity: true },
+      { label: 'valid cents', raw: '12.30', revision: 1, sent: 12.3, validity: true },
+      { label: 'maximum exact value', raw: '9999999999.99', revision: 1, sent: 9999999999.99, validity: true },
+      { label: 'underflow', raw: '1e-324', revision: 1, sent: 'blocked', validity: true },
+      { label: 'high precision loss', raw: '9999999999.9900001', revision: 1, sent: 'blocked', validity: true },
+      { label: 'ordinary subcent', raw: '12.345', revision: 1, sent: 'blocked', validity: false },
+      { label: 'native negative', raw: '-1', revision: 1, sent: 'blocked', validity: false },
+    ])('keeps exact single-price input and revision contract ($label)', async ({ raw, revision, sent, validity }) => {
+      const user = userEvent.setup();
+      const original = { ...syntheticService, price: 12000, duration_minutes: 15, price_revision: revision };
+      vi.mocked(api.get).mockResolvedValueOnce({ data: [original] });
+      vi.mocked(api.put).mockImplementation(async (_url, payload) => ({
+        data: { ...original, ...(payload as Record<string, unknown>), price_revision: revision == null ? 1 : revision + 1 }
+      }) as never);
+      await renderCatalog();
+      const form = openEditor();
+      const price = inputIn(form, 'Цена', 'spinbutton') as HTMLInputElement;
+      const duration = inputIn(form, 'Длительность (мин)', 'spinbutton');
+      fireEvent.change(duration, { target: { value: '30' } });
+      if (raw !== undefined) fireEvent.change(price, { target: { value: raw } });
+      expect(price.validity.valid).toBe(validity);
+      const save = form.getByText('Сохранить').closest('button') as HTMLButtonElement;
+      if (save.disabled) expect(sent).toBe('blocked');
+      else await user.click(save);
+      if (sent === 'blocked') {
+        expect(api.put).not.toHaveBeenCalled();
+        expect(form.queryByRole('dialog')).not.toBeInTheDocument();
+        if (revision === 1) {
+          expect(save).toBeDisabled();
+          expect(price).toHaveAttribute('aria-invalid', 'true');
+        }
+        return;
+      }
+      const dialog = form.getByRole('dialog');
+      const confirm = within(dialog).getByLabelText(/Подтвердить \d+ изменений/, { selector: 'button' });
+      await user.click(confirm);
+      expect(api.put).toHaveBeenCalledTimes(1);
+      const payload = vi.mocked(api.put).mock.calls[0][1] as Record<string, unknown>;
+      expect(payload.duration_minutes).toBe(30);
+      if (sent === 'omitted') {
+        expect(payload).not.toHaveProperty('price');
+        expect(payload).not.toHaveProperty('expected_price_revision');
+      } else {
+        expect(payload.price).toBe(sent);
+        expect(payload.expected_price_revision).toBe(1);
+      }
+
+      // The mocked API observes the object before JSON transport. Assert the
+      // same contract after serialization, without losing the raw checks above.
+      const wire = JSON.parse(JSON.stringify(payload)) as Record<string, unknown>;
+      expect(wire.duration_minutes).toBe(30);
+      if (sent === 'omitted') {
+        expect(wire).not.toHaveProperty('price');
+        expect(wire).not.toHaveProperty('expected_price_revision');
+      } else {
+        expect(wire).toHaveProperty('price', sent);
+        expect(wire).toHaveProperty('expected_price_revision', 1);
+      }
+    });
+
+    it('does not treat native badInput with an empty value as intentional clearing', async () => {
+      const user = userEvent.setup();
+      const original = { ...syntheticService, price: 12000, duration_minutes: 15, price_revision: 1 };
+      vi.mocked(api.get).mockResolvedValueOnce({ data: [original] });
+      vi.mocked(api.put).mockResolvedValueOnce({ data: { ...original, price: null, price_revision: 2 } } as never);
+      await renderCatalog();
+      const form = openEditor();
+      const price = inputIn(form, 'Цена', 'spinbutton') as HTMLInputElement;
+      // jsdom does not generate native badInput for an incomplete numeric
+      // lexeme. Model the actual browser validity state at the input boundary.
+      const validity = price.validity;
+      let badInput = true;
+      Object.defineProperty(price, 'validity', { configurable: true, get: () => badInput ? { badInput: true, valid: false } : validity });
+      fireEvent.input(price, { target: { value: '' } });
+      const save = form.getByText('Сохранить').closest('button') as HTMLButtonElement;
+      expect(save).toBeDisabled();
+      expect(price).toHaveAttribute('aria-invalid', 'true');
+      expect(api.put).not.toHaveBeenCalled();
+
+      // Native value may remain empty when the user deletes the invalid
+      // lexeme. A real input event, not only a changed value, clears badInput.
+      badInput = false;
+      fireEvent.input(price, { target: { value: '' } });
+      expect(save).toBeEnabled();
+      expect(price).toHaveAttribute('aria-invalid', 'false');
+      await user.click(save);
+      const dialog = form.getByRole('dialog');
+      await user.click(within(dialog).getByLabelText(/Подтвердить \d+ изменений/, { selector: 'button' }));
+      expect(api.put).toHaveBeenCalledWith('/services/5', expect.objectContaining({ price: null, expected_price_revision: 1 }));
+    });
+
+    // Both tests independently exercise the exact same overlapping A/B
+    // conflict lifecycle. Keep the A-after-B-success invariant in the second
+    // case; merely reopening A without a competing B acknowledgment cannot
+    // catch a B refresh that accidentally clears A's conflict.
+    const startConcurrentPriceRefresh = async () => {
       const original = { ...syntheticService, price: 100 };
       const otherService = { ...syntheticService, id: 6, name: 'SYNTHETIC other service',
         code: 'K02', service_code: 'K02', price: 300 };
@@ -774,7 +1053,7 @@ describe('ServiceCatalog save payload fields (RQ-06.a)', () => {
       fireEvent.change(inputIn(aForm, 'Цена', 'spinbutton'), { target: { value: '25000' } });
       const aConfirm = confirmationButton(aForm);
       await act(async () => fireEvent.click(aConfirm));
-      fireEvent.click(aForm.getByRole('button', { name: 'Обновить данные о цене' }));
+      fireEvent.click(within(aForm.getByRole('alert')).getByRole('button', { name: 'Обновить данные о цене' }));
       expect(resolveA).toBeTypeOf('function');
       cancelEditor(aForm);
       const bForm = openEditor(otherService.name);
@@ -785,12 +1064,19 @@ describe('ServiceCatalog save payload fields (RQ-06.a)', () => {
       expect(api.put).toHaveBeenNthCalledWith(2, '/services/6', expect.objectContaining({
         price: 35000, expected_price_revision: 1
       }));
-      fireEvent.click(bForm.getByRole('button', { name: 'Обновить данные о цене' }));
+      const refresh = within(bForm.getByRole('alert')).getByRole('button', { name: 'Обновить данные о цене' });
+      fireEvent.click(refresh);
       expect(resolveB).toBeTypeOf('function');
+      return { bForm, refresh, freshA, freshB, resolveA, resolveB };
+    };
+
+    it('ignores a delayed price GET from a cancelled editor while another service refreshes', async () => {
+      const { bForm, refresh, freshA, freshB, resolveA, resolveB } = await startConcurrentPriceRefresh();
       const save = bForm.getByText('Сохранить').closest('button') as HTMLButtonElement;
-      const refresh = bForm.getByRole('button', { name: 'Обновить данные о цене' });
+      expect(refresh).toBeInTheDocument();
       expect(refresh).toBeDisabled();
       await act(async () => resolveA({ data: freshA }));
+      expect(refresh).toBeInTheDocument();
       expect(refresh).toBeDisabled();
       expect(refresh).toHaveAttribute('aria-busy', 'true');
       expect(save).toBeDisabled();
@@ -803,6 +1089,16 @@ describe('ServiceCatalog save payload fields (RQ-06.a)', () => {
       expect(bForm.getByText(/Актуальная цена: 400 USD/)).toBeInTheDocument();
       expect(inputIn(bForm, 'Цена', 'spinbutton')).toHaveValue(35000);
       expect(api.put).toHaveBeenCalledTimes(2);
+    });
+
+    it('keeps A blocked after its delayed price GET and B completes the concurrent refresh', async () => {
+      const { bForm, freshA, freshB, resolveA, resolveB } = await startConcurrentPriceRefresh();
+      // Resolve in the original order while B owns the new editor. Verify
+      // B really completed before inspecting A, not an unfinished fixture.
+      await act(async () => resolveA({ data: freshA }));
+      await act(async () => resolveB({ data: freshB }));
+      expect(bForm.getByText(/Актуальная цена: 400 USD/)).toBeInTheDocument();
+      expect(bForm.getByText('Сохранить').closest('button')).toBeEnabled();
       // Cancelling B and reopening A requires a fresh explicit GET; late A did not clear its conflict.
       cancelEditor(bForm);
       const reopenedA = openEditor();
@@ -903,6 +1199,64 @@ describe('ServiceCatalog save payload fields (RQ-06.a)', () => {
       await act(async () => fireEvent.click(confirm));
       expect(api.put).toHaveBeenCalledWith('/services/5', expect.objectContaining({ currency: 'USD', expected_price_revision: 1 }));
       expect(vi.mocked(api.put).mock.calls[0][1]).not.toHaveProperty('price');
+    });
+
+    it('saves an explicit UZS choice from a known null currency without changing the price', async () => {
+      const original = { ...syntheticService, currency: null };
+      vi.mocked(api.get).mockResolvedValueOnce({ data: [original] });
+      vi.mocked(api.put).mockImplementationOnce(async (_url, data) => {
+        const { expected_price_revision, ...fields } = data as Record<string, unknown>;
+        return { data: { ...original, ...fields,
+          price_revision: typeof expected_price_revision === 'number' ? expected_price_revision + 1 : original.price_revision } } as never;
+      });
+      await renderCatalog();
+      expect(within(serviceRow()).getByText(`${original.price.toLocaleString()} —`)).toBeInTheDocument();
+      expect(within(serviceRow()).queryByText(`${original.price.toLocaleString()} UZS`)).not.toBeInTheDocument();
+      const form = openEditor();
+      const price = inputIn(form, 'Цена', 'spinbutton');
+      expect(price).toHaveValue(original.price);
+      const priceField = price.closest('.admin-form-row-gap-8');
+      expect(priceField).not.toBeNull();
+      const currency = within(priceField as HTMLElement).getByRole('button');
+      expect(currency).toBeEnabled();
+      expect(currency).not.toHaveTextContent('UZS');
+      const beforeUnload = () => {
+        const event = new Event('beforeunload', { cancelable: true });
+        window.dispatchEvent(event);
+        return event.defaultPrevented;
+      };
+      expect(beforeUnload()).toBe(false);
+      fireEvent.click(currency);
+      fireEvent.click(screen.getByRole('option', { name: 'UZS' }));
+      expect(beforeUnload()).toBe(true);
+      const confirm = confirmationButton(form);
+      expect(within(form.getByRole('dialog')).getByText('Валюта')).toBeInTheDocument();
+      await act(async () => fireEvent.click(confirm));
+      expect(api.put).toHaveBeenCalledTimes(1);
+      expect(api.put).toHaveBeenCalledWith('/services/5',
+        expect.objectContaining({ currency: 'UZS', expected_price_revision: original.price_revision }));
+      expect(vi.mocked(api.put).mock.calls[0][1]).not.toHaveProperty('price');
+      expect(beforeUnload()).toBe(false);
+    });
+
+    it('does not assign UZS silently when changing only the price of a null-currency service', async () => {
+      const original = { ...syntheticService, currency: null };
+      vi.mocked(api.get).mockResolvedValueOnce({ data: [original] });
+      vi.mocked(api.put).mockImplementationOnce(async (_url, data) => {
+        const { expected_price_revision, ...fields } = data as Record<string, unknown>;
+        return { data: { ...original, ...fields,
+          price_revision: typeof expected_price_revision === 'number' ? expected_price_revision + 1 : original.price_revision } } as never;
+      });
+      await renderCatalog();
+      const form = openEditor();
+      fireEvent.change(inputIn(form, 'Цена', 'spinbutton'), { target: { value: '65000' } });
+      const confirm = confirmationButton(form);
+      expect(within(form.getByRole('dialog')).queryByText('Валюта')).not.toBeInTheDocument();
+      await act(async () => fireEvent.click(confirm));
+      expect(api.put).toHaveBeenCalledTimes(1);
+      expect(api.put).toHaveBeenCalledWith('/services/5',
+        expect.objectContaining({ price: 65000, expected_price_revision: original.price_revision }));
+      expect(vi.mocked(api.put).mock.calls[0][1]).not.toHaveProperty('currency');
     });
 
     it('freezes basic inputs and closes a pre-opened select while saving, then restores them on rejection', async () => {
@@ -1161,5 +1515,419 @@ describe('ServiceCatalog save payload fields (RQ-06.a)', () => {
 
     const payload = (api.post as ReturnType<typeof vi.fn>).mock.calls[0][1] as Record<string, unknown>;
     expect(payload.price).not.toBeNaN();
+  });
+});
+
+
+// No real navigation or service: dispatch the cancelable browser event and,
+// only when it is not prevented, simulate a document reload by remounting.
+describe('price editor unsaved draft beforeunload protection', () => {
+  afterEach(() => {
+    vi.mocked(api.get).mockReset();
+    vi.mocked(api.put).mockReset();
+    vi.mocked(api.post).mockReset();
+  });
+
+  const GuardedAdmin = ({ children }: { children: ReactNode }) => (
+    <ThemeProvider>
+      <MemoryRouter initialEntries={['/admin']}>
+        <LabDirtyGuardProvider>{children}</LabDirtyGuardProvider>
+      </MemoryRouter>
+    </ThemeProvider>
+  );
+  const beforeUnload = () => {
+    const event = new Event('beforeunload', { cancelable: true });
+    const allowed = window.dispatchEvent(event);
+    expect(allowed).toBe(!event.defaultPrevented);
+    return event.defaultPrevented;
+  };
+
+  it('positive control: actual provider prevents unload for registered dirty and pending sources, not clean state', () => {
+    const { result } = renderHook(() => useLabDirtyGuard(), { wrapper: GuardedAdmin });
+    expect(result.current.isProvided).toBe(true);
+    expect(beforeUnload()).toBe(false);
+    let dirty = true;
+    act(() => {
+      result.current.registerDirtySource({ id: 'synthetic-positive-control', isDirty: () => dirty, save: vi.fn().mockResolvedValue(undefined) });
+    });
+    expect(beforeUnload()).toBe(true);
+    dirty = false;
+    expect(beforeUnload()).toBe(false);
+    act(() => result.current.setPendingOperationSources(['synthetic-pending-control']));
+    expect(beforeUnload()).toBe(true);
+    act(() => result.current.setPendingOperationSources([]));
+    expect(beforeUnload()).toBe(false);
+  });
+
+  const mountPriceEditor = async (editor: 'single' | 'batch') => {
+    if (editor === 'single') {
+      const view = render(<GuardedAdmin><ServiceCatalog /></GuardedAdmin>);
+      await screen.findByText(syntheticService.name);
+      fireEvent.click(catalogAction('Edit service Синтетическая консультация'));
+      const form = serviceForm('Редактирование услуги');
+      const field = form.getByText('Цена', { selector: 'label' }).closest('div');
+      expect(field).not.toBeNull();
+      return { view, price: within(field as HTMLElement).getByRole('spinbutton'), initial: 50000, changed: 65000 };
+    }
+    const view = render(<GuardedAdmin><ServiceBatchEdit selectedServices={[syntheticService]} categories={[]} onComplete={vi.fn()} onCancel={() => view.unmount()} /></GuardedAdmin>);
+    fireEvent.click(screen.getByRole('button', { name: 'Цена' }));
+    const field = screen.getByText('Цена', { selector: 'label' }).closest('div');
+    expect(field).not.toBeNull();
+    return { view, price: within(field as HTMLElement).getByRole('textbox'), initial: '', changed: '65000' };
+  };
+
+  it.each(['single', 'batch'] as const)('blocks beforeunload after unsaved text input in actual %s editor', async (editor) => {
+    const original = await mountPriceEditor(editor);
+    expect(original.price).toHaveValue(original.initial);
+    fireEvent.change(original.price, { target: { value: '65000' } });
+    expect(original.price).toHaveValue(original.changed);
+    expect(api.put).not.toHaveBeenCalled();
+    expect(api.post).not.toHaveBeenCalled();
+
+    const blocked = beforeUnload();
+    if (!blocked) {
+      // Characterize the consequence of the unguarded event without calling
+      // location.reload: the real editor's in-memory state is lost on remount.
+      original.view.unmount();
+      const reopened = await mountPriceEditor(editor);
+      expect(reopened.price).toHaveValue(reopened.initial);
+      expect(reopened.price).not.toHaveValue(original.changed);
+      expect(api.put).not.toHaveBeenCalled();
+      expect(api.post).not.toHaveBeenCalled();
+    }
+    // Desired product invariant, deliberately RED if the event escaped.
+    expect(blocked, `${editor}: unsaved price input must prevent document unload`).toBe(true);
+  });
+
+  const submitButton = (editor: 'single' | 'batch') => {
+    if (editor === 'batch') return screen.getByRole('button', { name: 'Обновить 1 услуг' });
+    const form = serviceForm('Редактирование услуги');
+    fireEvent.click(form.getByRole('button', { name: 'Сохранить' }));
+    return within(form.getByRole('dialog')).getByLabelText(/Подтвердить \d+ изменений/, { selector: 'button' });
+  };
+  const cancelEditor = (editor: 'single' | 'batch') => {
+    const view = editor === 'single' ? serviceForm('Редактирование услуги') : screen;
+    fireEvent.click(view.getByRole('button', { name: 'Отменить' }));
+  };
+  const rejection = () => new AxiosError('SYNTHETIC definite refusal', 'ERR_BAD_REQUEST', undefined, {}, {
+    status: 400, statusText: 'Bad Request', headers: {},
+    config: {} as import('axios').InternalAxiosRequestConfig,
+    data: { detail: 'SYNTHETIC definite refusal' },
+  });
+  const committedService = { ...syntheticService, price: 65000, price_revision: 2 };
+
+  it.each(['single', 'batch'] as const)('allows clean %s, protects zero, and releases the guard on reverting or explicit cancellation', async (editor) => {
+    const { price, initial } = await mountPriceEditor(editor);
+    expect(beforeUnload()).toBe(false);
+    fireEvent.change(price, { target: { value: '0' } });
+    expect(price).toHaveValue(editor === 'single' ? 0 : '0');
+    expect(beforeUnload()).toBe(true);
+    fireEvent.change(price, { target: { value: String(initial) } });
+    expect(price).toHaveValue(initial);
+    expect(beforeUnload()).toBe(false);
+    fireEvent.change(price, { target: { value: '65000' } });
+    expect(beforeUnload()).toBe(true);
+    cancelEditor(editor);
+    expect(price).not.toBeInTheDocument();
+    expect(beforeUnload()).toBe(false);
+    expect(api.put).not.toHaveBeenCalled();
+    expect(api.post).not.toHaveBeenCalled();
+  });
+
+  it.each(['single', 'batch'] as const)('retains typed %s draft after a definite refusal and releases on acknowledged save', async (editor) => {
+    const { price, changed } = await mountPriceEditor(editor);
+    fireEvent.change(price, { target: { value: '65000' } });
+    expect(beforeUnload()).toBe(true);
+    const write = editor === 'single' ? vi.mocked(api.put) : vi.mocked(api.post);
+    write.mockRejectedValueOnce(rejection());
+    const first = submitButton(editor);
+    await act(async () => fireEvent.click(first));
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(price).toBeInTheDocument();
+    expect(price).toHaveValue(changed);
+    expect(beforeUnload()).toBe(true);
+    if (editor === 'single') {
+      vi.mocked(api.put).mockResolvedValueOnce({ data: committedService } as never);
+    } else {
+      vi.mocked(api.post).mockResolvedValueOnce({ data: { updated_count: 1, failed_count: 0, updated_services: [5], failed_services: [] } } as never);
+      vi.mocked(api.get).mockResolvedValueOnce({ data: committedService } as never);
+    }
+    const second = submitButton(editor);
+    await act(async () => fireEvent.click(second));
+    expect(write).toHaveBeenCalledTimes(2);
+    expect(price).not.toBeInTheDocument();
+    expect(screen.getByText(editor === 'single' ? 'Услуга обновлена' : 'Успешно обновлено')).toBeInTheDocument();
+    expect(beforeUnload()).toBe(false);
+  });
+
+  it('retains an unsaved monetary draft when the keyboard reaches a background Edit for another service', async () => {
+    const otherService = { ...syntheticService, id: 6, name: 'SYNTHETIC unrelated service', code: 'K02', service_code: 'K02', price: 100, price_revision: 7 };
+    vi.mocked(api.get).mockResolvedValueOnce({ data: [syntheticService, otherService] } as never);
+    const user = userEvent.setup();
+    render(<GuardedAdmin><ServiceCatalog /></GuardedAdmin>);
+    await screen.findByText(syntheticService.name);
+    const editA = catalogAction('Edit service ' + syntheticService.name);
+    const editB = catalogAction('Edit service ' + otherService.name);
+    expect(editB).toBeEnabled(); // Positive control: B is reachable when no editor owns the form.
+    await user.click(editA);
+
+    const priceField = (form: ReturnType<typeof serviceForm>) => {
+      const field = form.getByText('Цена', { selector: 'label' }).closest('div');
+      expect(field).not.toBeNull();
+      return within(field as HTMLElement).getByRole('spinbutton');
+    };
+    const nameField = (form: ReturnType<typeof serviceForm>) => {
+      const field = form.getByText('Название услуги *').closest('div');
+      expect(field).not.toBeNull();
+      return within(field as HTMLElement).getByRole('textbox');
+    };
+    const formA = serviceForm('Редактирование услуги');
+    const priceA = priceField(formA);
+    expect(priceA).toHaveValue(50000);
+    expect(nameField(formA)).toHaveValue(syntheticService.name);
+    await user.click(priceA);
+    fireEvent.change(priceA, { target: { value: '65000' } });
+    expect(priceA).toHaveValue(65000);
+    expect(beforeUnload()).toBe(true);
+
+    // Only exercise real sequential keyboard focus. Accept a disabled background
+    // action or focus containment. Never force focus/click through a modal.
+    if (!(editB as HTMLButtonElement).disabled) {
+      const seen = new Set<Element>();
+      for (let i = 0; document.activeElement !== editB && i < 120; i++) {
+        const active = document.activeElement;
+        if (active && seen.has(active)) break;
+        if (active) seen.add(active);
+        await user.tab({ shift: true });
+        if (i === 119 && document.activeElement !== editB && !seen.has(document.activeElement as Element)) {
+          throw new Error('Synthetic keyboard traversal exceeded guard before cycling');
+        }
+      }
+      if (document.activeElement === editB) {
+        expect(editB).toHaveFocus();
+        await user.keyboard('{Enter}');
+      }
+    }
+
+    // Re-query the mounted editor, not stale detached references to A.
+    const retained = serviceForm('Редактирование услуги');
+    expect(nameField(retained)).toHaveValue(syntheticService.name);
+    expect(priceField(retained)).toHaveValue(65000);
+    expect(beforeUnload()).toBe(true);
+    expect(api.put).not.toHaveBeenCalled();
+    expect(api.post).not.toHaveBeenCalled();
+
+    // Explicit Cancel must still retire A and release the clean form guard.
+    const retainedPrice = priceField(retained);
+    cancelEditor('single');
+    expect(retainedPrice).not.toBeInTheDocument();
+    expect(beforeUnload()).toBe(false);
+    expect(editB).toBeEnabled();
+    await user.click(editB);
+    const formB = serviceForm('Редактирование услуги');
+    expect(nameField(formB)).toHaveValue(otherService.name);
+    expect(priceField(formB)).toHaveValue(100);
+    expect(beforeUnload()).toBe(false);
+    expect(api.put).not.toHaveBeenCalled();
+    expect(api.post).not.toHaveBeenCalled();
+  });
+
+  it('keeps unknown monetary batch outcome protected after closing batch and opening an unrelated clean service', async () => {
+    const otherService = { ...syntheticService, id: 6, name: 'SYNTHETIC unrelated service', code: 'K02', service_code: 'K02', price: 100 };
+    vi.mocked(api.get).mockResolvedValueOnce({ data: [syntheticService, otherService] } as never);
+    vi.mocked(api.post).mockRejectedValueOnce(new AxiosError('SYNTHETIC timeout', 'ECONNABORTED'));
+    render(<GuardedAdmin><ServiceCatalog /></GuardedAdmin>);
+    await screen.findByText(syntheticService.name);
+    expect(beforeUnload()).toBe(false);
+    const table = within(screen.getByRole('table'));
+    const selectedRow = table.getByText(syntheticService.name).closest('tr');
+    expect(selectedRow).toHaveRole('row');
+    const select = within(selectedRow as HTMLElement).getByRole('checkbox', { name: 'Select service ' + syntheticService.name });
+    expect(select).toHaveRole('checkbox');
+    expect(select).toBeVisible();
+    expect(select).toHaveAccessibleName('Select service ' + syntheticService.name);
+    expect(select).toHaveAttribute('aria-checked', 'false');
+    fireEvent.click(select);
+    expect(select).toHaveAttribute('aria-checked', 'true');
+    // Exact visible button text plus explicit role/name assertions preserves
+    // accessibility while avoiding repeated whole-page ARIA role scans.
+    const buttonWithText = (scope: ReturnType<typeof within>, name: string) => {
+      const button = scope.getByRole('button', { name, exact: true });
+      expect(button).toHaveRole('button');
+      expect(button).toBeVisible();
+      expect(button).toHaveAccessibleName(name);
+      expect(button).toBeEnabled();
+      return button;
+    };
+    fireEvent.click(buttonWithText(screen, 'Редактировать (1)'));
+    const modal = screen.getByText('Массовое редактирование').closest('.admin-modal-overlay');
+    expect(modal).not.toBeNull();
+    const batch = within(modal as HTMLElement);
+    fireEvent.click(buttonWithText(batch, 'Цена'));
+    const field = batch.getByText('Цена', { selector: 'label' }).closest('div');
+    expect(field).not.toBeNull();
+    const price = within(field as HTMLElement).getByRole('textbox');
+    fireEvent.change(price, { target: { value: '65000' } });
+    await act(async () => fireEvent.click(buttonWithText(batch, 'Обновить 1 услуг')));
+    expect(api.post).toHaveBeenCalledTimes(1);
+    expect(batch.getByText('Результат сохранения неизвестен')).toBeInTheDocument();
+    expect(beforeUnload()).toBe(true);
+    fireEvent.click(buttonWithText(batch, 'Отменить'));
+    expect(price).not.toBeInTheDocument();
+    expect(beforeUnload()).toBe(true);
+    const editB = table.getByLabelText('Edit service ' + otherService.name, { selector: 'button' });
+    expect(editB).toHaveRole('button');
+    expect(editB).toBeVisible();
+    expect(editB).toHaveAccessibleName('Edit service ' + otherService.name);
+    fireEvent.click(editB);
+    const form = serviceForm('Редактирование услуги');
+    const otherPriceField = form.getByText('Цена', { selector: 'label' }).closest('div');
+    expect(within(otherPriceField as HTMLElement).getByRole('spinbutton')).toHaveValue(100);
+    expect(form.queryByText('Результат сохранения неизвестен')).not.toBeInTheDocument();
+    expect(beforeUnload()).toBe(true);
+    expect(api.post).toHaveBeenCalledTimes(1);
+    expect(api.put).not.toHaveBeenCalled();
+  });
+
+  it.each(['overlap', 'disjoint', 'metadata-only', 'price-only-origin'] as const)(
+    'protects mixed catalog reopen scope after a monetary batch HTTP 500 (%s)',
+    async (scenario) => {
+      const other = { ...syntheticService, id: 6, name: 'SYNTHETIC unrelated service',
+        code: 'K02', service_code: 'K02', price: 100, price_revision: 7 };
+      vi.mocked(api.get).mockResolvedValueOnce({ data: [syntheticService, other] } as never);
+      vi.mocked(api.post).mockRejectedValueOnce(new AxiosError('SYNTHETIC ambiguous batch response', 'ERR_BAD_RESPONSE', undefined, {}, {
+        status: 500, statusText: 'Internal Server Error', headers: {},
+        config: {} as import('axios').InternalAxiosRequestConfig, data: {},
+      })).mockRejectedValueOnce(rejection()); // explicit mock refusal of any permitted new request
+      render(<GuardedAdmin><ServiceCatalog /></GuardedAdmin>);
+      await screen.findByText(syntheticService.name);
+      const select = (name: string, checked: boolean) => {
+        const table = within(screen.getByRole('table'));
+        const row = table.getByText(name).closest('tr');
+        expect(row).toHaveRole('row');
+        const checkbox = within(row as HTMLElement).getByRole('checkbox', { name: 'Select service ' + name });
+        expect(checkbox).toBeVisible();
+        if (checkbox.getAttribute('aria-checked') !== String(checked)) fireEvent.click(checkbox);
+        expect(checkbox).toHaveAttribute('aria-checked', String(checked));
+      };
+      const openBatch = (count: number) => {
+        fireEvent.click(screen.getByRole('button', { name: 'Редактировать (' + count + ')' }));
+        return serviceForm('Массовое редактирование');
+      };
+      const chooseBatchPrice = (batch: ReturnType<typeof serviceForm>) => {
+        fireEvent.click(batch.getByRole('button', { name: 'Цена' }));
+        const field = batch.getByText('Цена', { selector: 'label' }).closest('div');
+        expect(field).not.toBeNull();
+        return within(field as HTMLElement).getByRole('textbox');
+      };
+      select(syntheticService.name, true);
+      const first = openBatch(1);
+      const firstPrice = chooseBatchPrice(first);
+      fireEvent.change(firstPrice, { target: { value: '50000' } });
+      const mixed = scenario !== 'price-only-origin';
+      if (mixed) fireEvent.click(first.getByRole('button', { name: 'Длительность (мин)' }));
+      const firstDuration = mixed ? first.getByRole('spinbutton') : null;
+      if (firstDuration) fireEvent.change(firstDuration, { target: { value: '30' } });
+      const firstComment = first.getByPlaceholderText('Причина массового изменения...');
+      fireEvent.change(firstComment, { target: { value: 'SYNTHETIC original draft' } });
+      await act(async () => fireEvent.click(first.getByRole('button', { name: 'Обновить 1 услуг' })));
+      expect(api.post).toHaveBeenCalledTimes(1);
+      expect(api.post).toHaveBeenCalledWith('/services/admin/batch-update', expect.objectContaining({
+        service_ids: [5], updates: mixed ? { price: 50000, duration_minutes: 30 } : { price: 50000 },
+        comment: 'SYNTHETIC original draft', expected_price_revisions: { '5': 1 }
+      }));
+      expect(first.getByText('Результат сохранения неизвестен')).toBeInTheDocument();
+      expect(firstPrice).toHaveValue('50000');
+      if (firstDuration) expect(firstDuration).toHaveValue(30);
+      expect(firstComment).toHaveValue('SYNTHETIC original draft');
+      expect(beforeUnload()).toBe(true);
+      fireEvent.click(first.getByRole('button', { name: 'Отменить' }));
+      expect(firstPrice).not.toBeInTheDocument();
+      if (firstDuration) expect(firstDuration).not.toBeInTheDocument();
+      expect(firstComment).not.toBeInTheDocument();
+      expect(beforeUnload()).toBe(true); // catalog-level unknown ID remains protected
+      expect(api.post).toHaveBeenCalledTimes(1);
+
+      select(syntheticService.name, scenario !== 'disjoint');
+      select(other.name, scenario === 'overlap' || scenario === 'disjoint');
+      const count = scenario === 'overlap' ? 2 : 1;
+      const reopened = openBatch(count);
+      const newPrice = chooseBatchPrice(reopened);
+      // Explicitly closing the in-memory editor discarded its local draft;
+      // protect the unresolved ID, not claim that a draft survives remount.
+      expect(newPrice).toHaveValue('');
+      expect(reopened.getByPlaceholderText('Причина массового изменения...')).toHaveValue('');
+      expect(reopened.queryByRole('spinbutton')).not.toBeInTheDocument();
+      fireEvent.change(newPrice, { target: { value: '150' } });
+      const submit = reopened.getByRole('button', { name: 'Обновить ' + count + ' услуг' });
+      const mixedBlockedMessage = 'Сохранение заблокировано: по одной из выбранных услуг не подтверждён результат массового изменения цены и других полей. Уточните результат у ответственного администратора перед повторным изменением этих услуг.';
+      const priceBlockedMessage = 'Изменение цен заблокировано: у одной из выбранных услуг есть незавершённое или неопределённое сохранение.';
+      const blockedMessage = mixed ? mixedBlockedMessage : priceBlockedMessage;
+      if (scenario !== 'disjoint') {
+        expect(reopened.getByText(blockedMessage)).toBeInTheDocument();
+        expect(submit).toBeDisabled();
+        fireEvent.click(submit);
+        expect(api.post).toHaveBeenCalledTimes(1);
+      }
+      if (scenario === 'overlap') {
+        expect(beforeUnload()).toBe(true);
+        return;
+      }
+      if (scenario === 'disjoint') {
+        expect(reopened.queryByText(blockedMessage)).not.toBeInTheDocument();
+        expect(submit).toBeEnabled();
+        await act(async () => fireEvent.click(submit));
+        expect(api.post).toHaveBeenNthCalledWith(2, '/services/admin/batch-update', expect.objectContaining({
+          service_ids: [6], updates: { price: 150 }, expected_price_revisions: { '6': 7 }
+        }));
+      } else {
+        fireEvent.click(reopened.getByRole('button', { name: 'Цена' }));
+        fireEvent.click(reopened.getByRole('button', { name: 'Длительность (мин)' }));
+        const newDuration = reopened.getByRole('spinbutton');
+        fireEvent.change(newDuration, { target: { value: '45' } });
+        if (mixed) {
+          // The captured mixed outcome still fences the affected target even
+          // after deselecting the money field and explicitly reopening.
+          expect(reopened.getByText(mixedBlockedMessage)).toBeInTheDocument();
+          expect(reopened.queryByRole('button', { name: 'Обновить данные о цене' })).not.toBeInTheDocument();
+          expect(submit).toBeDisabled();
+          await act(async () => fireEvent.click(submit));
+          expect(api.post).toHaveBeenCalledTimes(1);
+          expect(newDuration).toHaveValue(45);
+          expect(beforeUnload()).toBe(true);
+          expect(api.put).not.toHaveBeenCalled();
+          return;
+        }
+        // Pure price-only unknown outcomes retain the existing metadata-only
+        // contract; this is not a blanket global write freeze.
+        expect(reopened.queryByText(mixedBlockedMessage)).not.toBeInTheDocument();
+        expect(reopened.queryByText(priceBlockedMessage)).not.toBeInTheDocument();
+        expect(submit).toBeEnabled();
+        await act(async () => fireEvent.click(submit));
+        expect(api.post).toHaveBeenNthCalledWith(2, '/services/admin/batch-update', expect.objectContaining({
+          service_ids: [5], updates: { duration_minutes: 45 }
+        }));
+        expect(vi.mocked(api.post).mock.calls[1][1]).not.toHaveProperty('expected_price_revisions');
+      }
+      expect(api.post).toHaveBeenCalledTimes(2);
+      expect(api.put).not.toHaveBeenCalled();
+      expect(beforeUnload()).toBe(true);
+    },
+  );
+
+  it('keeps the single write protected even after its editor is explicitly closed, until the pending response settles', async () => {
+    const { price } = await mountPriceEditor('single');
+    fireEvent.change(price, { target: { value: '65000' } });
+    let resolveSave!: (value: Awaited<ReturnType<typeof api.put>>) => void;
+    vi.mocked(api.put).mockReturnValueOnce(new Promise(resolve => { resolveSave = resolve; }));
+    fireEvent.click(submitButton('single'));
+    expect(api.put).toHaveBeenCalledTimes(1);
+    expect(beforeUnload()).toBe(true);
+    cancelEditor('single');
+    expect(price).not.toBeInTheDocument();
+    expect(beforeUnload()).toBe(true);
+    await act(async () => resolveSave({ data: committedService } as never));
+    expect(api.put).toHaveBeenCalledTimes(1);
+    expect(beforeUnload()).toBe(false);
   });
 });

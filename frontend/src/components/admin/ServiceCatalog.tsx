@@ -1,6 +1,7 @@
 import { useTranslation } from '../../i18n/useTranslation';
 import { useState, useEffect, useRef, useId } from 'react';
-import { hasPriceChangeKeys, isPriceRevision, isPriceRevisionConflict, isPriceSnapshot, isUnknownTransportOutcome, sameServicePrice, servicePriceId, verifiesPriceMutation } from '../../utils/servicePriceRevision';
+import { useBeforeUnload } from '../../hooks/useNavigationGuard';
+import { hasPriceChangeKeys, isPriceRevision, isPriceRevisionConflict, isPriceSnapshot, isUnknownTransportOutcome, parseExactPrice, sameServicePrice, servicePriceId, verifiesPriceMutation } from '../../utils/servicePriceRevision';
 import type { CSSProperties } from 'react';
 import { api } from '../../api/client';
 import logger from '../../utils/logger';
@@ -245,6 +246,8 @@ const ServiceCatalog = () => {
   const [confirmRaw, confirmDialog] = useConfirm();
   const confirm = confirmRaw;
   const [loading, setLoading] = useState(true);
+  const catalogLoadGenerationRef = useRef(0);
+  const [servicesRefreshFailed, setServicesRefreshFailed] = useState(false);
   const [services, setServices] = useState<ServiceItem[]>([]);
   const [websiteServices, setWebsiteServices] = useState<WebsiteServiceContent[]>([]);
   const [websiteServiceId, setWebsiteServiceId] = useState('');
@@ -284,6 +287,7 @@ const ServiceCatalog = () => {
   // this mounted catalog; even a fresh GET is not proof of terminal outcome.
   const unknownSaveIdsRef = useRef(new Set<string>());
   const [unknownSaveIds, setUnknownSaveIds] = useState(new Set<string>());
+  const [unknownMixedBatchIds, setUnknownMixedBatchIds] = useState(new Set<string>());
   const priceConflictIdsRef = useRef(new Set<string>());
   const [priceConflictIds, setPriceConflictIds] = useState(new Set<string>());
   const priceRefreshSessionRef = useRef<number | null>(null);
@@ -294,6 +298,9 @@ const ServiceCatalog = () => {
   const [showBatchEdit, setShowBatchEdit] = useState(false);
   const [selectedServiceIds, setSelectedServiceIds] = useState<Set<string | number>>(new Set());
   const [message, setMessage] = useState({ type: '', text: '' });
+
+  // A closed/reopened editor does not settle an in-flight or uncertain save.
+  useBeforeUnload(pendingSaves.size > 0 || unknownSaveIds.size > 0 || priceRefreshingSession !== null);
 
   // Иконки специальностей
   // UX Audit Admin #3.9: унифицированы ключи с SERVICE_GROUP_LABELS.
@@ -318,6 +325,7 @@ const ServiceCatalog = () => {
 
   useEffect(() => {
     loadData();
+    return () => { catalogLoadGenerationRef.current += 1; };
   }, []);
 
   const selectedWebsiteService = websiteServices.find(
@@ -377,6 +385,7 @@ const ServiceCatalog = () => {
   };
 
   const loadData = async () => {
+    const generation = ++catalogLoadGenerationRef.current;
     try {
       setLoading(true);
 
@@ -389,10 +398,14 @@ const ServiceCatalog = () => {
       api.get('/queues/profiles?active_only=false') // ⭐ SSOT: Load queue profiles
       ]);
 
-      if (servicesRes.status === 'fulfilled') {
+      // Only the latest catalog read may affect the rows or retry gate.
+      if (generation !== catalogLoadGenerationRef.current) return;
+      if (servicesRes.status === 'fulfilled' && Array.isArray(servicesRes.value.data)) {
         setServices(servicesRes.value.data);
+        setServicesRefreshFailed(false);
       } else {
-        logger.error('Ошибка загрузки услуг:', servicesRes.reason);
+        setServicesRefreshFailed(true);
+        logger.error('Ошибка загрузки услуг:', servicesRes.status === 'rejected' ? servicesRes.reason : 'Unexpected services response');
       }
 
       if (categoriesRes.status === 'fulfilled') {
@@ -422,10 +435,12 @@ const ServiceCatalog = () => {
       }
 
     } catch (error) {
+      if (generation !== catalogLoadGenerationRef.current) return;
+      setServicesRefreshFailed(true);
       logger.error('Ошибка загрузки данных:', error);
       setMessage({ type: 'error', text: t('admin2.sc_load_error') });
     } finally {
-      setLoading(false);
+      if (generation === catalogLoadGenerationRef.current) setLoading(false);
     }
   };
 
@@ -614,6 +629,13 @@ const ServiceCatalog = () => {
         setPriceRefreshingSession(null);
       }
     }
+  };
+
+  // A background Add must not replace the owner of an open editor or price refresh.
+  const openAddEditor = () => {
+    if (showAddForm || editingService !== null) return;
+    editorSessionRef.current += 1;
+    setShowAddForm(true);
   };
 
   const handleSaveService = async (serviceData: Record<string, unknown>) => {
@@ -812,12 +834,27 @@ const ServiceCatalog = () => {
     setSelectedServiceIds(newSelected);
   };
 
+  // Refresh can temporarily omit a selected service. Only current rows are
+  // actionable, while the underlying selection survives if the row returns.
+  const existingSelectedServices = services.filter(service => selectedServiceIds.has(service.id));
+  const hiddenSelectedCount = existingSelectedServices.length -
+    filteredServices.filter(service => selectedServiceIds.has(service.id)).length;
+
+  const allFilteredServicesSelected = filteredServices.length > 0 &&
+    filteredServices.every(service => selectedServiceIds.has(service.id));
+
   const toggleSelectAll = () => {
-    if (selectedServiceIds.size === filteredServices.length) {
-      setSelectedServiceIds(new Set());
-    } else {
-      setSelectedServiceIds(new Set(filteredServices.map(s => s.id)));
-    }
+    if (filteredServices.length === 0) return;
+    setSelectedServiceIds(current => {
+      const next = new Set(current);
+      const clearVisible = filteredServices.every(service => current.has(service.id));
+      // Selection persists across filters; this checkbox changes visible IDs only.
+      for (const service of filteredServices) {
+        if (clearVisible) next.delete(service.id);
+        else next.add(service.id);
+      }
+      return next;
+    });
   };
 
   const handleBatchEditComplete = () => {
@@ -855,21 +892,24 @@ const ServiceCatalog = () => {
         </div>
 
         <div className="admin-form-row-gap-12">
-          {selectedServiceIds.size > 0 && (
+          {existingSelectedServices.length > 0 && (
             <Button
               variant="outline"
               onClick={() => setShowBatchEdit(true)}
               className="admin-btn-filter-active-catalog"
             >
               <CheckSquare size={16} className="mr-2" />
-              {t('admin2.sc_edit_count_btn', { count: selectedServiceIds.size })}
+              {t('admin2.sc_edit_count_btn', { count: existingSelectedServices.length })}
+              {hiddenSelectedCount > 0 && (
+                <span>{' · '}{t('admin2.sc_hidden_selected_count', { count: hiddenSelectedCount })}</span>
+              )}
             </Button>
           )}
           <Button variant="outline" onClick={refreshCatalog} disabled={loading}>
             <RefreshCw size={16} className="mr-2" />
             {t('admin2.sc_refresh_btn')}
           </Button>
-          <Button onClick={() => { editorSessionRef.current += 1; setShowAddForm(true); }}>
+          <Button disabled={showAddForm || editingService !== null} onClick={openAddEditor}>
             <Plus size={16} className="mr-2" />
             {t('admin2.sc_add_btn')}
           </Button>
@@ -1196,7 +1236,7 @@ const ServiceCatalog = () => {
           {
             key: 'select',
             title: (
-              <Checkbox aria-label="Select all filtered services" checked={selectedServiceIds.size === filteredServices.length && filteredServices.length > 0}
+              <Checkbox aria-label="Select all filtered services" checked={allFilteredServicesSelected}
                 onChange={toggleSelectAll}
                 className="admin-checkbox-cursor-pointer"
               />
@@ -1258,7 +1298,7 @@ const ServiceCatalog = () => {
 
               price:
               <div className="admin-service-price">
-                  {service.price != null ? `${service.price.toLocaleString()} ${service.currency || 'UZS'}` : t('admin2.sc_cell_price_not_set')}
+                  {service.price != null ? `${service.price.toLocaleString()} ${service.currency || '—'}` : t('admin2.sc_cell_price_not_set')}
                 </div>,
 
               duration:
@@ -1293,7 +1333,13 @@ const ServiceCatalog = () => {
                   size="small"
                   variant="outline"
                   aria-label={`Edit service ${service.name}`}
-                  onClick={() => { editorSessionRef.current += 1; setEditingService(service); }}
+                  disabled={showAddForm || editingService !== null}
+                  onClick={() => {
+                    // A background row must not discard the active editor.
+                    if (showAddForm || editingService !== null) return;
+                    editorSessionRef.current += 1;
+                    setEditingService(service);
+                  }}
                   className="admin-icon-square-btn"
                   title={t('admin2.sc_action_edit_title')}>
                     <Edit aria-hidden="true" size={14} />
@@ -1320,7 +1366,7 @@ const ServiceCatalog = () => {
                 t('admin2.sc_empty_desc_filtered') :
                 t('admin2.sc_empty_desc_initial')}
                 action={
-                <Button onClick={() => { editorSessionRef.current += 1; setShowAddForm(true); }}>
+                <Button disabled={showAddForm || editingService !== null} onClick={openAddEditor}>
                       <Plus className="w-4 h-4 mr-2" />
                       {t('admin2.sc_add_btn')}
                     </Button>
@@ -1387,11 +1433,16 @@ const ServiceCatalog = () => {
         <div className="admin-modal-overlay">
           <div className="admin-modal-body-catalog-700">
             <ServiceBatchEdit
-              selectedServices={services.filter(s => selectedServiceIds.has(s.id))}
+              selectedServices={existingSelectedServices}
+              selectionRefreshing={loading}
+              selectionRefreshFailed={servicesRefreshFailed}
+              onRetrySelection={() => void loadData()}
               categories={categories}
               blockedPriceIds={[...unknownSaveIds, ...Array.from(pendingSaves.values()).filter((id): id is string => id !== null)]}
+              blockedMixedBatchIds={[...unknownMixedBatchIds]}
               conflictPriceIds={[...priceConflictIds]}
               onUnknownPriceOutcome={markUnknownPriceIds}
+              onUnknownMixedBatchOutcome={ids => setUnknownMixedBatchIds(previous => new Set([...previous, ...ids]))}
               onComplete={handleBatchEditComplete}
               onCancel={() => setShowBatchEdit(false)}
             />
@@ -1411,6 +1462,8 @@ const ServiceForm = ({ service, categories, doctors, queueProfiles = [], setMess
   const t = rawT;
   const unknownSaveWarningId = useId();
   const priceConflictWarningId = useId();
+  const priceInputErrorId = useId();
+  const [priceBadInput, setPriceBadInput] = useState(false);
   const [activeTab, setActiveTab] = useState('basic'); // 'basic', 'queue', 'options'
   const [showPreview, setShowPreview] = useState(false); // ✅ PREVIEW: Show changes preview
   const [formData, setFormData] = useState<Record<string, unknown>>({
@@ -1422,7 +1475,8 @@ const ServiceForm = ({ service, categories, doctors, queueProfiles = [], setMess
     // falls back to the placeholder.
     category_id: service?.category_id ? String(service.category_id) : '',
     price: service?.price ?? '',
-    currency: service?.currency || 'UZS',
+    // A persisted unknown currency is not the new-service default.
+    currency: service ? service.currency ?? '' : 'UZS',
     duration_minutes: service?.duration_minutes || 30,
     doctor_id: service?.doctor_id ? String(service.doctor_id) : '',
     active: service?.active !== undefined ? service.active : true,
@@ -1432,6 +1486,13 @@ const ServiceForm = ({ service, categories, doctors, queueProfiles = [], setMess
     is_consultation: service?.is_consultation || false,
     allow_doctor_price_override: service?.allow_doctor_price_override || false
   });
+
+  // Keep the source lexeme until validation. Native number inputs can expose an
+  // empty value for badInput; that is not an intentional clear.
+  const rawPrice = formData.price;
+  const priceIsEmpty = rawPrice == null || rawPrice === '';
+  const draftPrice = priceIsEmpty ? null : parseExactPrice(typeof rawPrice === 'number' ? String(rawPrice) : rawPrice);
+  const invalidPricePrecision = priceBadInput || (!priceIsEmpty && (draftPrice === null || draftPrice < 0));
 
   // Only an explicit refresh changes the editor's monetary baseline. Carry
   // the currently edited values forward, but adopt fresh untouched values, so
@@ -1443,8 +1504,8 @@ const ServiceForm = ({ service, categories, doctors, queueProfiles = [], setMess
     if (draftBaseline && service) {
       setFormData({
         ...formData,
-        price: sameServicePrice(formData.price, draftBaseline.price) ? service.price ?? '' : formData.price,
-        currency: formData.currency === (draftBaseline.currency || 'UZS') ? service.currency || 'UZS' : formData.currency
+        price: !invalidPricePrecision && sameServicePrice(draftPrice, draftBaseline.price) ? service.price ?? '' : formData.price,
+        currency: formData.currency === (draftBaseline.currency ?? '') ? service.currency ?? '' : formData.currency
       });
       setShowPreview(false);
     }
@@ -1452,11 +1513,17 @@ const ServiceForm = ({ service, categories, doctors, queueProfiles = [], setMess
 
   // Compare with the editor's original monetary values, not the live table.
   // Keep null/zero distinct and omit monetary fields on unrelated edits.
-  const priceChanged = Boolean(service && !sameServicePrice(formData.price, service.price));
-  const currencyChanged = Boolean(service && formData.currency !== (service.currency || 'UZS'));
+  const priceChanged = Boolean(service && !invalidPricePrecision && !sameServicePrice(draftPrice, service.price));
+  const currencyChanged = Boolean(service && formData.currency !== (service.currency ?? ''));
+  // Protect a manual monetary draft without invoking the save/preview flow.
+  // Invalid source text can represent an unsaved edit even when parsing yields null.
+  const dirtyPriceDraft = priceBadInput || (invalidPricePrecision
+    ? String(rawPrice ?? '') !== String(service?.price ?? '')
+    : !sameServicePrice(draftPrice, service?.price ?? null));
+  useBeforeUnload(dirtyPriceDraft || formData.currency !== (service ? service.currency ?? '' : 'UZS'));
   const missingPriceRevision = Boolean(service && (priceChanged || currencyChanged) && !isPriceSnapshot(service as ServiceItem));
   const needsPriceRefresh = isPriceConflict || missingPriceRevision;
-  const isSubmitBlocked = isSaving || isPriorServiceSaving || isSaveOutcomeUnknown || needsPriceRefresh || isPriceRefreshing;
+  const isSubmitBlocked = isSaving || isPriorServiceSaving || isSaveOutcomeUnknown || needsPriceRefresh || isPriceRefreshing || invalidPricePrecision;
 
   // State для проверки дубликатов
   const [codeWarning, setCodeWarning] = useState('');
@@ -1569,7 +1636,7 @@ const ServiceForm = ({ service, categories, doctors, queueProfiles = [], setMess
       // code parsed formData.code for price/category_id/doctor_id/duration,
       // so every save turned price and foreign keys into NaN (null in JSON)
       // and reset duration_minutes to 30 regardless of the user's input.
-      price: formData.price == null || formData.price === '' ? null : parseFloat(String(formData.price)),
+      price: draftPrice,
       category_id: formData.category_id ? parseInt(String(formData.category_id), 10) : null,
       doctor_id: formData.doctor_id ? parseInt(String(formData.doctor_id), 10) : null,
       duration_minutes: parseInt(String(formData.duration_minutes ?? ''), 10) || 30,
@@ -1778,9 +1845,15 @@ const ServiceForm = ({ service, categories, doctors, queueProfiles = [], setMess
                   disabled={isSaving}
                 type="number"
                 value={formData.price as string}
+                error={invalidPricePrecision}
+                aria-describedby={invalidPricePrecision ? priceInputErrorId : undefined}
+                onInput={(e) => {
+                  if (!isSaving) setPriceBadInput(e.currentTarget.validity.badInput);
+                }}
                 onChange={(e) => {
-                  const price = parseFloat(e.target.value);
-                  handleChange('price', Number.isNaN(price) ? '' : price);
+                  if (isSaving) return;
+                  setPriceBadInput(e.target.validity.badInput);
+                  handleChange('price', e.target.value);
                 }}
                 min="0"
                 step="0.01"
@@ -1792,6 +1865,8 @@ const ServiceForm = ({ service, categories, doctors, queueProfiles = [], setMess
 
                   key={isSaving ? 'pending' : 'ready'}
                 value={formData.currency as string}
+                placeholder="—"
+                aria-label={t('admin2.sbe_field_currency')}
                 // RQ-06.b: canonical onValueChange — the legacy onChange emitted
                 // an event object, so String(value) sent the literal '[object
                 // Object]' currency to the API.
@@ -1802,6 +1877,11 @@ const ServiceForm = ({ service, categories, doctors, queueProfiles = [], setMess
                 }
                 className="admin-input-min-w-80" />
               </div>
+              {invalidPricePrecision && (
+                <div id={priceInputErrorId}>
+                  <Alert type="error" description={t('admin2.sc_price_exact_format_error')} />
+                </div>
+              )}
             </div>
 
             <div>
@@ -1944,7 +2024,7 @@ const ServiceForm = ({ service, categories, doctors, queueProfiles = [], setMess
             </Button>
             {isPriorServiceSaving && <span role="status">{t('admin2.sitepub_saving')}</span>}
             <Button type="submit" disabled={isSubmitBlocked} aria-busy={isSaving || isPriorServiceSaving || isPriceRefreshing}
-              aria-describedby={isSaveOutcomeUnknown ? unknownSaveWarningId : needsPriceRefresh ? priceConflictWarningId : undefined}>
+              aria-describedby={isSaveOutcomeUnknown ? unknownSaveWarningId : needsPriceRefresh ? priceConflictWarningId : invalidPricePrecision ? priceInputErrorId : undefined}>
               <Save size={16} className="mr-2" />
               {t('admin2.sc_form_save_btn')}
             </Button>
@@ -1957,8 +2037,8 @@ const ServiceForm = ({ service, categories, doctors, queueProfiles = [], setMess
         <div className="admin-modal-overlay">
           <div className="admin-modal-body-catalog-800">
             <ServiceChangesPreview
-              oldService={service}
-              newService={formData}
+              oldService={service ? { ...service, currency: service.currency ?? '' } : service}
+              newService={{ ...formData, price: service && !priceChanged ? service.price : draftPrice }}
               onConfirm={handleConfirmSave}
               onCancel={() => setShowPreview(false)}
             />

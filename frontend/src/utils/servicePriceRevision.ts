@@ -30,6 +30,19 @@ export function sameServicePrice(a: unknown, b: unknown): boolean {
   return left !== undefined && left === comparablePrice(b);
 }
 
+// Validate the original input before Number can underflow or round it.
+// One decimal separator, no grouping; preserve the existing sign policy.
+export function parseExactPrice(raw: unknown): number | null {
+  if (typeof raw !== 'string') return null;
+  const parts = /^([+-]?)(?:(\d+)(?:[.,](\d{0,2}))?|[.,](\d{1,2}))$/.exec(raw);
+  if (!parts || parts[0] !== raw) return null;
+  const whole = (parts[2] || '').replace(/^0+/, '') || '0';
+  if (whole.length > 10) return null;
+  const fraction = parts[3] ?? parts[4] ?? '';
+  const value = Number(whole + '.' + fraction.padEnd(2, '0'));
+  return parts[1] === '-' && value !== 0 ? -value : value;
+}
+
 export function hasPriceChangeKeys(updates: Record<string, unknown>): boolean {
   return Object.hasOwn(updates, 'price') || Object.hasOwn(updates, 'currency');
 }

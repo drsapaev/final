@@ -154,4 +154,106 @@ describe('ServiceCatalog list filters deliver real values (RQ-06.c)', () => {
     expect(screen.getByText('Синтетическая услуга А')).toBeInTheDocument();
     expect(screen.getByText('Синтетическая услуга Б')).toBeInTheDocument();
   });
+
+  it('selects exactly the visible services and preserves the hidden selection when clearing them', async () => {
+    const user = userEvent.setup();
+    await renderCatalog();
+
+    const header = () => screen.getByRole('checkbox', { name: 'Select all filtered services' });
+    const rowA = () => screen.getByRole('checkbox', { name: 'Select service Синтетическая услуга А' });
+    const rowB = () => screen.getByRole('checkbox', { name: 'Select service Синтетическая услуга Б' });
+
+    await user.click(rowA());
+    expect(rowA()).toHaveAttribute('aria-checked', 'true');
+    expect(header()).toHaveAttribute('aria-checked', 'false');
+
+    // One hidden selection and one visible row must not look like a full selection.
+    await pickFilterOption(user, 'Все специальности', 'Дерматология');
+    expect(screen.queryByRole('checkbox', { name: 'Select service Синтетическая услуга А' })).not.toBeInTheDocument();
+    expect(rowB()).toHaveAttribute('aria-checked', 'false');
+    expect(header()).toHaveAttribute('aria-checked', 'false');
+    await user.click(header());
+    expect(rowB()).toHaveAttribute('aria-checked', 'true');
+    expect(header()).toHaveAttribute('aria-checked', 'true');
+
+    // Restore all and confirm both exact IDs remain selected.
+    await pickFilterOption(user, 'Дерматология', 'Все специальности');
+    expect(rowA()).toHaveAttribute('aria-checked', 'true');
+    expect(rowB()).toHaveAttribute('aria-checked', 'true');
+    expect(header()).toHaveAttribute('aria-checked', 'true');
+
+    // Clearing only the filtered row leaves the hidden selection untouched.
+    await pickFilterOption(user, 'Все специальности', 'Дерматология');
+    expect(header()).toHaveAttribute('aria-checked', 'true');
+    header().focus();
+    await user.keyboard(' ');
+    expect(rowB()).toHaveAttribute('aria-checked', 'false');
+    expect(header()).toHaveAttribute('aria-checked', 'false');
+    await pickFilterOption(user, 'Дерматология', 'Все специальности');
+    expect(rowA()).toHaveAttribute('aria-checked', 'true');
+    expect(rowB()).toHaveAttribute('aria-checked', 'false');
+    expect(header()).toHaveAttribute('aria-checked', 'false');
+    expect(api.post).not.toHaveBeenCalled();
+    expect(api.put).not.toHaveBeenCalled();
+    expect(api.delete).not.toHaveBeenCalled();
+  });
+
+  it('shows how many selected services are hidden by the current filter', async () => {
+    const user = userEvent.setup();
+    await renderCatalog();
+    await user.click(screen.getByRole('checkbox', { name: 'Select service Синтетическая услуга А' }));
+    expect(screen.getByRole('button', { name: 'Редактировать (1)' })).toBeInTheDocument();
+    expect(screen.queryByText('Скрыто фильтром: 1', { exact: false })).not.toBeInTheDocument();
+
+    await pickFilterOption(user, 'Все специальности', 'Дерматология');
+    expect(screen.getByRole('button', { name: /Редактировать \(1\).*Скрыто фильтром: 1/ })).toBeInTheDocument();
+    await user.click(screen.getByRole('checkbox', { name: 'Select all filtered services' }));
+    expect(screen.getByRole('button', { name: /Редактировать \(2\).*Скрыто фильтром: 1/ })).toBeInTheDocument();
+
+    await pickFilterOption(user, 'Дерматология', 'Все специальности');
+    expect(screen.getByRole('button', { name: 'Редактировать (2)' })).toBeInTheDocument();
+    expect(screen.queryByText('Скрыто фильтром: 1', { exact: false })).not.toBeInTheDocument();
+    expect(api.post).not.toHaveBeenCalled();
+    expect(api.put).not.toHaveBeenCalled();
+  });
+
+  it('counts only services still present after refresh, preserving selections if they return', async () => {
+    const user = userEvent.setup();
+    await renderCatalog();
+    const editButton = (count: number) => screen.getByRole('button', { name: `Редактировать (${count})` });
+
+    await user.click(screen.getByRole('checkbox', { name: 'Select all filtered services' }));
+    expect(editButton(2)).toBeInTheDocument();
+
+    const refresh = async (rows: typeof syntheticServices) => {
+      vi.mocked(api.get).mockResolvedValueOnce({ data: rows } as never);
+      await user.click(screen.getByRole('button', { name: 'Обновить' }));
+      await screen.findByRole('button', { name: 'Обновить' });
+    };
+
+    // A is missing, not merely hidden by an active filter. B remains selected.
+    await refresh([syntheticServices[1]]);
+    await waitFor(() => expect(editButton(1)).toBeInTheDocument());
+    expect(screen.queryByText('Синтетическая услуга А')).not.toBeInTheDocument();
+    expect(screen.queryByText(/Скрыто фильтром:/)).not.toBeInTheDocument();
+    await user.click(editButton(1));
+    expect(screen.getByText('Выбрано услуг: 1')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Обновить 1 услуг' })).toBeDisabled();
+    await user.click(screen.getByRole('button', { name: 'Отменить' }));
+
+    // None of the selected services are actionable: no empty batch can be opened.
+    await refresh([]);
+    await waitFor(() => expect(screen.queryByRole('checkbox', { name: 'Select service Синтетическая услуга Б' })).not.toBeInTheDocument());
+    expect(screen.queryByRole('button', { name: /Редактировать \(\d+\)/ })).not.toBeInTheDocument();
+    expect(screen.queryByText(/Скрыто фильтром:/)).not.toBeInTheDocument();
+
+    // Refresh does not rewrite the underlying Set; returning services remain selected.
+    await refresh(syntheticServices);
+    await waitFor(() => expect(editButton(2)).toBeInTheDocument());
+    expect(screen.getByRole('checkbox', { name: 'Select service Синтетическая услуга А' })).toHaveAttribute('aria-checked', 'true');
+    expect(screen.getByRole('checkbox', { name: 'Select service Синтетическая услуга Б' })).toHaveAttribute('aria-checked', 'true');
+    expect(api.post).not.toHaveBeenCalled();
+    expect(api.put).not.toHaveBeenCalled();
+    expect(api.delete).not.toHaveBeenCalled();
+  });
 });
