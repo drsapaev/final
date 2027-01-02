@@ -446,12 +446,15 @@ export default function PatientBookingPage() {
   const [recoveryLoading, setRecoveryLoading] = useState(false);
   const resumeConsumed = useRef(false);
   const optionsRequestGeneration = useRef(0);
-  const committedOptionsLocale = useRef(locale);
+  const committedOptionsLocale = useRef<PublicBookingLocale | null>(null);
   // A previous language's policy refresh must not publish after a committed
   // navigation, even before the new locale's passive read effect starts.
   useLayoutEffect(() => {
     committedOptionsLocale.current = locale;
-    return () => { optionsRequestGeneration.current += 1; };
+    return () => {
+      committedOptionsLocale.current = null;
+      optionsRequestGeneration.current += 1;
+    };
   }, [locale]);
   const availabilityRequestGeneration = useRef(0);
   const recoveryRequestGeneration = useRef(0);
@@ -804,11 +807,14 @@ export default function PatientBookingPage() {
         const code = getPublicBookingErrorCode(requestError);
         setErrorKey(getErrorMessageKey(code));
         if (code === 'booking_settings_version_conflict' || code === 'booking_mode_changed') {
+          // The already-sent attempt's definitive recovery cleanup above still
+          // runs, but an unmounted page no longer owns a catalog refresh.
+          const refreshLocale = committedOptionsLocale.current;
+          if (refreshLocale === null) return;
           setNeedsPolicyReview(true);
           setPolicyAcknowledgedVersion(null);
           setNoticeKey('policyChanged');
           setErrorKey(null);
-          const refreshLocale = committedOptionsLocale.current;
           const requestGeneration = ++optionsRequestGeneration.current;
           const isCurrentPolicyRefresh = () => requestGeneration === optionsRequestGeneration.current
             && refreshLocale === committedOptionsLocale.current;

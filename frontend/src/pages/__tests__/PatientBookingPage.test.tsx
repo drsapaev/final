@@ -461,6 +461,131 @@ describe('PatientBookingPage', () => {
     expect(mockedCreateRequest).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps the newest Russian catalog when a pending 409 refresh spans RU to UZ to RU', async () => {
+    const catalog = (settings_version: number, label: string): Awaited<ReturnType<typeof getPublicBookingOptions>> => ({
+      ...OPTIONS,
+      settings_version,
+      services: [{ slug: 'cardiology', name: `SYNTHETIC ${label} service` }],
+      doctors: [{ slug: 'doctor-one', name: `SYNTHETIC ${label} doctor` }],
+    });
+    const oldRefresh = deferred<Awaited<ReturnType<typeof getPublicBookingOptions>>>();
+    renderPage('/ru/booking');
+    await chooseSlot();
+    const beforeSubmit = mockedOptions.mock.calls.length;
+    mockedOptions.mockResolvedValueOnce(OPTIONS as never).mockReturnValueOnce(oldRefresh.promise);
+    mockedCreateRequest.mockRejectedValueOnce({
+      isAxiosError: true,
+      response: { status: 409, data: { detail: { code: 'booking_settings_version_conflict' } } },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Отправить заявку' }));
+    await waitFor(() => expect(mockedOptions).toHaveBeenCalledTimes(beforeSubmit + 2));
+    expect(mockedOptions).toHaveBeenLastCalledWith('ru');
+
+    mockedOptions.mockResolvedValueOnce(catalog(3, 'intermediate UZ')).mockResolvedValue(catalog(4, 'current RU'));
+    mockedAvailability.mockImplementation(async ({ date }) => ({
+      date,
+      timezone: 'Asia/Tashkent',
+      settings_version: mockedOptions.mock.calls.at(-1)?.[0] === 'ru' ? 4 : 3,
+      slots: ['09:00:00'],
+    }) as never);
+
+    fireEvent.click(screen.getByRole('link', { name: 'O‘zbekcha' }));
+    expect(await screen.findByLabelText('Xizmat')).toHaveTextContent('SYNTHETIC intermediate UZ service');
+    expect(screen.getByLabelText('Shifokor')).toHaveTextContent('SYNTHETIC intermediate UZ doctor');
+    fireEvent.click(screen.getByRole('link', { name: 'Русский' }));
+    expect(await screen.findByLabelText('Услуга')).toHaveTextContent('SYNTHETIC current RU service');
+    expect(screen.getByLabelText('Врач')).toHaveTextContent('SYNTHETIC current RU doctor');
+
+    await act(async () => { oldRefresh.resolve(catalog(2, 'obsolete RU')); });
+    expect(screen.getByLabelText('Услуга')).toHaveTextContent('SYNTHETIC current RU service');
+    expect(screen.getByLabelText('Врач')).toHaveTextContent('SYNTHETIC current RU doctor');
+    expect(screen.getByLabelText('Услуга')).not.toHaveTextContent('SYNTHETIC obsolete RU service');
+    expect(screen.getByRole('checkbox', { name: 'Я проверил(а) обновлённые условия и хочу продолжить.' })).not.toBeChecked();
+    expect(screen.getByRole('button', { name: 'Отправить заявку' })).toBeDisabled();
+    expect(mockedOptions.mock.calls.slice(beforeSubmit).map(([requestedLocale]) => requestedLocale)).toEqual(['ru', 'ru', 'uz-Latn', 'ru']);
+    expect(mockedSubmitRecovery).toHaveBeenCalledTimes(1);
+    expect(mockedCreateRequest).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not start a policy options read for a 409 received after the booking page unmounts', async () => {
+    const lateResponse = deferred<void>();
+    const { unmount } = renderPage('/ru/booking');
+    await chooseSlot();
+    mockedCreateRequest.mockImplementationOnce(async () => {
+      await lateResponse.promise;
+      throw {
+        isAxiosError: true,
+        response: { status: 409, data: { detail: { code: 'booking_settings_version_conflict' } } },
+      };
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Отправить заявку' }));
+    await waitFor(() => expect(mockedCreateRequest).toHaveBeenCalledTimes(1));
+    const optionsReads = mockedOptions.mock.calls.length;
+    expect(mockedResolveRecovery).not.toHaveBeenCalled();
+
+    unmount();
+    await act(async () => { lateResponse.resolve(); });
+
+    // The already sent definitive attempt still has its exact recovery record
+    // resolved. Leaving the page must not start a now-unowned options refresh.
+    expect(mockedResolveRecovery).toHaveBeenCalledTimes(1);
+    expect(mockedSubmitRecovery).toHaveBeenCalledTimes(1);
+    expect(mockedCreateRequest).toHaveBeenCalledTimes(1);
+    expect(mockedOptions).toHaveBeenCalledTimes(optionsReads);
+  });
+
+  it('keeps remounted StrictMode booking options independent of the old 409 and refreshes the live page normally', async () => {
+    const lateResponse = deferred<void>();
+    const first = renderPage('/ru/booking');
+    await chooseSlot();
+    const policyConflict = {
+      isAxiosError: true,
+      response: { status: 409, data: { detail: { code: 'booking_settings_version_conflict' } } },
+    };
+    mockedCreateRequest.mockImplementationOnce(async () => {
+      await lateResponse.promise;
+      throw policyConflict;
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Отправить заявку' }));
+    await waitFor(() => expect(mockedCreateRequest).toHaveBeenCalledTimes(1));
+
+    first.unmount();
+    render(
+      <React.StrictMode>
+        <MemoryRouter initialEntries={['/booking']}>
+          <PatientBookingPage />
+        </MemoryRouter>
+      </React.StrictMode>,
+    );
+    await chooseSlot('uz-Latn');
+    const liveReads = mockedOptions.mock.calls.length;
+    await act(async () => { lateResponse.resolve(); });
+    expect(mockedOptions).toHaveBeenCalledTimes(liveReads);
+    expect(mockedResolveRecovery).toHaveBeenCalledTimes(1);
+    expect(mockedSubmitRecovery).toHaveBeenCalledTimes(1);
+    expect(screen.getByLabelText('Xizmat')).toHaveValue('cardiology');
+
+    const currentCatalog: Awaited<ReturnType<typeof getPublicBookingOptions>> = {
+      ...OPTIONS,
+      settings_version: 2,
+      services: [{ slug: 'cardiology', name: 'SYNTHETIC remounted current service' }],
+      doctors: [{ slug: 'doctor-one', name: 'SYNTHETIC remounted current doctor' }],
+    };
+    mockedOptions.mockResolvedValueOnce(OPTIONS as never).mockResolvedValueOnce(currentCatalog);
+    mockedCreateRequest.mockRejectedValueOnce(policyConflict);
+    const submit = screen.getByRole('button', { name: 'So‘rov yuborish' });
+    await waitFor(() => expect(submit).toBeEnabled());
+    fireEvent.click(submit);
+    await waitFor(() => expect(screen.getByLabelText('Xizmat')).toHaveTextContent('SYNTHETIC remounted current service'));
+    expect(screen.getByLabelText('Shifokor')).toHaveTextContent('SYNTHETIC remounted current doctor');
+    expect(mockedOptions.mock.calls.slice(liveReads).map(([requestedLocale]) => requestedLocale)).toEqual(['uz-Latn', 'uz-Latn']);
+    expect(screen.getByRole('checkbox', { name: 'Yangilangan shartlarni tekshirdim va davom etmoqchiman.' })).not.toBeChecked();
+    expect(screen.getByRole('button', { name: 'So‘rov yuborish' })).toBeDisabled();
+    expect(mockedResolveRecovery).toHaveBeenCalledTimes(2);
+    expect(mockedSubmitRecovery).toHaveBeenCalledTimes(2);
+    expect(mockedCreateRequest).toHaveBeenCalledTimes(2);
+  });
+
   it('persists the exact serialized request before sending the mutation', async () => {
     const order: string[] = [];
     mockedCreateRecovery.mockImplementationOnce(async (input) => {
