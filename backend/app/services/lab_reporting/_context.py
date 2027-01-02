@@ -176,9 +176,11 @@ class ContextMixin(LabReportingServiceMixinBase):
             return order, False
         if visit_id is not None:
             # Collection may provision the same order before a report exists.
-            self.db.execute(
+            locked_visit_id = self.db.execute(
                 select(Visit.id).where(Visit.id == visit_id).with_for_update(key_share=True)
-            )
+            ).scalar_one_or_none()
+            if locked_visit_id is None:
+                raise LabReportingDomainError(404, "Visit not found")
             orders = self.repository.find_active_orders_by_visit_and_patient(
                 visit_id=visit_id,
                 patient_id=patient_id,
