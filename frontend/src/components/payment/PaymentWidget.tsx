@@ -180,6 +180,10 @@ const PaymentWidget = ({
   const pollingSessionRef = useRef(0);
   // A request belongs to this particular mounted widget, not its parent dialog.
   const mountedLifetimeRef = useRef<symbol | null>(null);
+  // The automatic poll and a manual status check may settle together.
+  // Claim the paid callback synchronously for this payment before notifying
+  // the parent; another payment in this mounted widget keeps its own claim.
+  const notifiedPaidStatusIdsRef = useRef(new Set<string>());
 
   // Иконки провайдеров — UX Audit #4 regression fix: brand colors в CSS-классах.
   const providerIcons = {
@@ -559,11 +563,15 @@ const PaymentWidget = ({
         );
 
         if (nextStatus === 'paid' && onSuccess) {
-          onSuccess({
-            ...currentPaymentData,
-            ...(response.data as Record<string, unknown>),
-            status: response.data.status
-          });
+          const notificationId = String(paymentId);
+          if (!notifiedPaidStatusIdsRef.current.has(notificationId)) {
+            notifiedPaidStatusIdsRef.current.add(notificationId);
+            onSuccess({
+              ...currentPaymentData,
+              ...(response.data as Record<string, unknown>),
+              status: response.data.status
+            });
+          }
         }
         return nextStatus;
       }

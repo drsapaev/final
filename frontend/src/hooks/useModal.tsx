@@ -9,7 +9,7 @@
 import { useState, useCallback, useRef, useEffect } from 'react';
 
 // Хук для управления модальными окнами
-export const useModal = (initialOpen = false) => {
+export const useModal = (initialOpen = false, closeDeadline: 'latest' | 'first' = 'first') => {
   const [isOpen, setIsOpen] = useState(initialOpen);
   const [isAnimating, setIsAnimating] = useState(false);
   const [selectedItem, setSelectedItem] = useState(null);
@@ -33,14 +33,17 @@ export const useModal = (initialOpen = false) => {
   const closeModal = useCallback(() => {
     setIsAnimating(false);
     setLoading(false);
-    // Keep the first close deadline; reopening cancels it for this instance.
-    if (closeTimer.current !== null) return;
+    // Preserve main's first close deadline by default. Reopening cancels
+    // the pending timer for this instance; callers may explicitly opt into
+    // restarting a close animation instead.
+    if (closeDeadline === 'first' && closeTimer.current !== null) return;
+    cancelCloseTimer();
     closeTimer.current = setTimeout(() => {
       closeTimer.current = null;
       setIsOpen(false);
       setSelectedItem(null);
     }, 300);
-  }, []);
+  }, [cancelCloseTimer, closeDeadline]);
 
   const toggleModal = useCallback((item = null) => {
     if (isOpen) {
